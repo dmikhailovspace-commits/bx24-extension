@@ -495,6 +495,20 @@
 				facts[field] = value == null ? (field === 'deadline' ? '' : null) : value;
 			}
 		}
+		// Participant expansions can be the only returned evidence for a role.
+		// Keep missing roles unknown and store just IDs from the user cards.
+		for (const [field, expanded] of [['accomplices','accomplicesData'],['auditors','auditorsData']]) {
+			if ((task[field] ?? task[field.toUpperCase()]) != null) continue;
+			const cards = task[expanded];
+			if (cards && typeof cards === 'object') {
+				facts[field] = Object.values(cards).map(card => normalizeAutomationId(card) || null);
+			}
+		}
+		for (const [field, api, card] of [['responsibleId','RESPONSIBLE_ID','responsible'],['createdBy','CREATED_BY','creator']]) {
+			if ((task[field] ?? task[api]) != null) continue;
+			const id = normalizeAutomationId(task[card]);
+			if (id) facts[field] = id;
+		}
 		return facts;
 	}
 	function normalizeAutomationId(value, allowZero = false) {

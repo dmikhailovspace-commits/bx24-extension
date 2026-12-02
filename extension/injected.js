@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.14';
+	window.__ANITREC_RUNNING__ = '9.0.15';
 
-	const VER = '9.0.14';
+	const VER = '9.0.15';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -3254,7 +3254,7 @@
 		}
 		if (!found) return null;
 		if (!_dialogNativeCounterContext) {
-			const context = _dialogNativeCounterContext = { ...found, states: new Map(), dirty: true, cleared: false };
+			const context = _dialogNativeCounterContext = { ...found, states: new Map(), dirty: true, clearedIds: new Set() };
 			context.readRecovery = _bindDialogVisibleReadRecovery(context);
 			context.unsubscribe = context.store.subscribe(mutation => {
 				if (!/^(?:counters\/|messages\/anchors\/)/.test(mutation?.type || '')) return;
@@ -3262,7 +3262,18 @@
 				context.readRecovery?.schedule();
 				// Vuex emits mutations: clearById/clearByRecentType actions commit
 				// counters/delete. Remember those removals instead of reviving cache.
-				if (/^counters\/(?:clear|delete$)/.test(mutation.type)) context.cleared = true;
+				if (/^counters\/(?:clear|delete$)/.test(mutation.type)) {
+					const collection = context.store.state.counters.collection;
+					const rememberRemoval = id => {
+						if (collection[id]) return;
+						context.clearedIds.add(id);
+						const parent = context.states.get(id)?.parentId;
+						if (parent && !collection[parent]) context.clearedIds.add(parent);
+					};
+					const id = Number(mutation.payload?.chatId ?? mutation.payload);
+					if (mutation.type === 'counters/delete' && id > 0) rememberRemoval(String(id));
+					else for (const id of context.states.keys()) rememberRemoval(id);
+				}
 				context.dirty = true;
 				if (context.timer) return;
 				context.timer = setTimeout(() => {
@@ -3291,19 +3302,22 @@
 		const collection = context.store.state.counters.collection;
 		if (context.dirty || context.collection !== collection) {
 			const states = new Map();
-			Object.values(collection).forEach(record => {
-				if (!(Number(record?.chatId) > 0) || !Number.isFinite(record.counter) || typeof record.isMarkedAsUnread !== 'boolean') return;
-				states.set(String(record.chatId), { count: Math.max(0, record.counter), later: record.isMarkedAsUnread });
-			});
-			// Only an explicit native clear can turn a missing model record into zero.
-			// An uninitialised/partial model must not erase the persisted catalog.
-			if (context.cleared) context.states.forEach((_value, id) => {
-				if (!states.has(id)) states.set(id, { count: 0, later: false });
-			});
-			Object.values(collection).forEach(record => {
-				const parent = states.get(String(record?.parentChatId));
-				if (parent && Number.isFinite(record.counter)) parent.count += Math.max(0, record.counter);
-			});
+			const records = Object.values(collection);
+			for (const record of records) {
+				if (!(Number(record?.chatId) > 0) || !Number.isFinite(record.counter) || typeof record.isMarkedAsUnread !== 'boolean') continue;
+				const id = String(record.chatId);
+				states.set(id, { count: Math.max(0, record.counter), later: record.isMarkedAsUnread, parentId: Number(record.parentChatId) > 0 ? String(record.parentChatId) : '' });
+				context.clearedIds.delete(id);
+			}
+			for (const id of context.clearedIds) states.set(id, { count: 0, later: false });
+			for (const record of records) {
+				if (!(Number(record?.parentChatId) > 0) || !Number.isFinite(record.counter)) continue;
+				const id = String(record.parentChatId);
+				// Bitrix can load a thread before its parent has a counter record.
+				const parent = states.get(id) || { count: 0, later: false };
+				parent.count += Math.max(0, record.counter);
+				states.set(id, parent);
+			}
 			context.states = states; context.collection = collection; context.dirty = false;
 		}
 		return context;
@@ -3585,6 +3599,7 @@
 		if (!snapshot?.states) return false;
 		_ensureDialogRecentMandatoryMeta(target, mandatory);
 		let changed = false;
+		const counterContext = _getDialogNativeCounterContext();
 		_getDialogRecentUniqueMeta(target).forEach(meta => {
 			const before = changedOnly ? [meta.unreadCount, meta.hasUnread, meta.hasLater, meta.hasMention] : null;
 			const beforeFreshness = changedOnly ? [meta.counterFetchedAt, meta.counterConfirmedAt, meta.counterStale] : null;
@@ -3601,7 +3616,7 @@
 			};
 			// Messenger v2 owns the counters rendered by Bitrix, including task chats,
 			// reminders and child counters absent from the legacy REST projection.
-			const native = _getDialogNativeCounterMeta(meta.id);
+			const native = _getDialogNativeCounterMeta(meta.id, counterContext);
 			if (native) {
 				Object.assign(meta, native, { counterFetchedAt: Date.now(), counterConfirmedAt: Date.now(), counterStale: false });
 				markChanged();
@@ -3659,15 +3674,15 @@
 		}
 		if (_dialogCounterReconcileFlight || (_dialogCounterReconcileAttemptAt > 0 &&
 			Date.now() - _dialogCounterReconcileAttemptAt < _DIALOG_COUNTER_RECONCILE_MS)) return;
-		// A saved positive counter with a currently read native row is the stale
-		// badge case. Healthy lists need no network request or catalog mutation.
+		// A missed mutation can leave either a stale badge or a saved zero.
 		const sourceRows = _getDialogNativeSourceRows(findContainer());
 		if (!sourceRows.some(row => {
 			if (row.classList?.contains('pena-native-managed-row')) return false;
 			const id = normId(getChatIdFromElement(row));
 			const stored = id && _getDialogRecentMeta(id);
-			if (!stored?.hasUnread || !(Number(stored.unreadCount) > 0)) return false;
-			return !_isDialogControlUnreadMeta(_getCachedDialogControlElementMeta(row));
+			if (!stored) return false;
+			const visible = _getCachedDialogControlElementMeta(row);
+			return _isDialogControlUnreadMeta(stored) !== _isDialogControlUnreadMeta(visible);
 		})) return;
 		_dialogCounterReconcileAttemptAt = Date.now();
 		const flight = _fetchDialogCounterSnapshot().then(snapshot => {
@@ -6653,7 +6668,7 @@
 				hasMention: !!dom.hasMention,
 				unreadCount: Math.max(0, Number(dom.unreadCount) || 0),
 				counterStale: false,
-				isTask: isTaskMode,
+				isTask: isTaskMode || existing.isTask === true,
 				availability: 'available',
 				availabilityReason: '',
 				availabilityCheckedAt: fetchedAt,
@@ -6661,7 +6676,7 @@
 				fetchedAt,
 				catalogSource: 'native-scroll'
 			});
-			if (existingCounterIsPostStart) {
+			if (existingCounterIsPostStart || Number(existing.counterConfirmedAt) > 0) {
 				// The DOM badge belongs to an older recycled row snapshot. A counter API or
 				// live head update received during this pass is authoritative even when the
 				// final counter recheck is temporarily unavailable.
@@ -8576,7 +8591,8 @@
 			if (!id) return false;
 			const meta = _getDialogRecentMeta(id);
 			const nativeRank = Number(meta?.nativeRecentRank);
-			return !meta || !(Number(meta.recentListFetchedAt) > 0) || !Number.isFinite(nativeRank) || nativeRank < 0;
+			return !meta || (mode === 'tasks' && meta.isTask !== true) ||
+				!(Number(meta.recentListFetchedAt) > 0) || !Number.isFinite(nativeRank) || nativeRank < 0;
 		});
 		if (!missingRows.length) {
 			return { count: _countDialogRecentMeta(), skipped: true, knownWindow: true };
@@ -8658,9 +8674,18 @@
 				// during the yield. Only publish records whose original is still current.
 				const accepted = new Map();
 				for (const [key, meta] of patch) {
-					if (_dialogRecentMeta.get(meta.id) === baseline.get(meta.id) &&
-						_dialogRecentMeta.get(key) === baseline.get(key)) accepted.set(key, meta);
-					else run.checkAgain = true;
+					const live = _dialogRecentMeta.get(meta.id);
+					if (live !== baseline.get(meta.id) || _dialogRecentMeta.get(key) !== baseline.get(key)) {
+						run.checkAgain = true;
+						continue;
+					}
+					// Counter callbacks also update records in place between slices.
+					if (live && Number(live.counterFetchedAt) >= state.startedAt) {
+						for (const field of ['unreadCount','hasUnread','hasMention','hasLater','lastReadMessageId','counterFetchedAt','counterConfirmedAt','counterStale']) {
+							if (live[field] !== undefined) meta[field] = live[field];
+						}
+					}
+					accepted.set(key, meta);
 				}
 				if (accepted.size) {
 					for (const [key, meta] of accepted) _dialogRecentMeta.set(key, meta);

@@ -25,7 +25,7 @@ const context=vm.createContext({
  _markDialogRecentRepositoryDirty:()=>{},
  _invalidateDialogControlDomReadCache:()=>{},_getDialogNativeSourceRows:()=>[],
  findContainer:()=>null,_getCachedDialogControlElementMeta:()=>null,
- getChatIdFromElement:()=>'',_isDialogControlUnreadMeta:()=>false,
+ getChatIdFromElement:()=>'',_isDialogControlUnreadMeta:meta=>!!(meta?.hasUnread||meta?.hasLater||meta?.hasMention||meta?.unreadCount),
  _getDialogRecentMeta:id=>context._dialogRecentMeta.get(id),
  _dialogNativeStatusRefreshRequest:null,
  _isDialogNativeSourceGenerationCurrent:()=>true,
@@ -35,7 +35,7 @@ const context=vm.createContext({
  _getDialogRecentUniqueMeta:target=>[...new Set(target.values())],
  _isDialogControlFolder:item=>item.type==='folder',_isDialogControlItemUnavailable:()=>false,
  _getDialogControlItemLiveMeta:item=>context._dialogRecentMeta.get(item.id),
- _getDialogNativeCounterMeta:()=>null,
+ _getDialogNativeCounterContext:()=>null,_getDialogNativeCounterMeta:()=>null,
  _callBxRestPageWithTimeout:()=>new Promise(resolve=>release=resolve),
  _parseDialogCounterSnapshot:data=>({...data,fetchedAt:now})
 });
@@ -146,6 +146,11 @@ await phase('lazy wake clears a restored stale badge once and skips healthy list
  context._scheduleDialogCounterReconcile();assert.equal(requests,1,'The two-minute interval should suppress a second request');
  now+=120001;context._scheduleDialogCounterReconcile();await context._dialogCounterReconcileFlight;
  assert.equal(requests,1);assert.equal(writes,1);assert.equal(paints,1);
+ context._getCachedDialogControlElementMeta=()=>({hasUnread:true,unreadCount:2});
+ context._getDialogNativeSourceRows=()=>[{id:'user490'}];
+ context._parseDialogCounterSnapshot=()=>({...snapshot(0,{fetchedAt:now}),states:new Map([['user490',{unreadCount:2,countSeen:true,manualSeen:true}]])});
+ context._scheduleDialogCounterReconcile();await context._dialogCounterReconcileFlight;
+ assert.equal(requests,2);assert.equal(clean.unreadCount,2);assert.equal(paints,2);
  context._dialogRecentRepositoryReady=false;
 });
 const report={sourceSha256:createHash('sha256').update(source).digest('hex'),phases};

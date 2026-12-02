@@ -17,6 +17,10 @@ const source = raw.replace('\tasync function boot() {', `\tasync function boot()
       _setDialogRecentMeta(_dialogRecentMeta, {...record, unreadCount: 0, hasUnread: false,
         counterFetchedAt: Date.now() + 1000, lastReadMessageId: 992233});
       window.injectedReceiptId = id;
+      const incomingId = normId(getChatIdFromElement(args[4][1]));
+      const live = _getDialogRecentMeta(incomingId);
+      Object.assign(live,{unreadCount:7,hasUnread:true,counterFetchedAt:Date.now(),counterConfirmedAt:Date.now()});
+      window.injectedIncomingId = incomingId;
     }
     return result;
   };
@@ -327,13 +331,15 @@ try {
     await largePage.goto(server.baseUrl + '/tests/native-consistency-harness.html?mode=tasks&lazyNative=1&nativeCatalog=1&nativeFirst=1&passThrough=1&eager=0&lazy=1&lazyChunk=150&catalogRows=240&nativeService=1');
     await largePage.locator('.task-host .pena-native-folder-switcher').waitFor();
     await largePage.waitForFunction(() => window.__PENA_RECENT_SYNC__?.gateReady);
-    await largePage.evaluate(() => { window.injectReadReceipt=true; lazyAudit.assign('chat1239'); lazyAudit.folder('folder:test'); });
+    await largePage.evaluate(() => { for (let id=1000; id<=1239; id++) if (!lazyAudit.meta('chat'+id)) lazyAudit.seed({id:'chat'+id,isTask:true,availability:'available'});
+      window.injectReadReceipt=true; lazyAudit.assign('chat1239'); lazyAudit.folder('folder:test'); });
     await largePage.locator('.task-host [data-id="chat1239"]').waitFor({state:'visible'});
     await largePage.waitForFunction(() => window.injectedReceiptId && lazyAudit.meta('chat1239')?.recentListFetchedAt && !lazyAudit.active());
     const receipt = await largePage.evaluate(() => lazyAudit.meta(window.injectedReceiptId));
     assert.equal(receipt.unreadCount, 0);
     assert.equal(receipt.lastReadMessageId, 992233, 'A read receipt arriving between capture slices must survive the commit');
-    report.phases.push({mode:'tasks',status:'PASS',largePage:true,concurrentReadReceipt:true});
+    assert.equal(await largePage.evaluate(()=>lazyAudit.meta(window.injectedIncomingId)?.unreadCount),7,'A live counter updated in place must survive the pending native capture');
+    report.phases.push({mode:'tasks',status:'PASS',largePage:true,concurrentReadReceipt:true,concurrentIncoming:true});
   } finally { await largePage.close(); }
   console.log('PASS native lazy list: chats/tasks, native rows, native service pagination without scroll or blocking, remote search, counters, multi-select and unique view');
 } finally {

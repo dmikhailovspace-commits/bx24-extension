@@ -221,6 +221,15 @@ try {
   await page.evaluate(()=>{testCounterStore.state.counters.collection[225]={chatId:225,counter:4,isMarkedAsUnread:false};testCounterStore.mention=false;testCounterStore.emit('counters/setCounters');});
   await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===4);
   assert.equal(await count(),'4');
+  // Some pages provide a thread counter before creating its parent record.
+  await page.evaluate(()=>{delete testCounterStore.state.counters.collection[225];testCounterStore.state.counters.collection[226]={chatId:226,parentChatId:225,counter:6,isMarkedAsUnread:false};testCounterStore.emit('counters/setCounters');});
+  await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===6);
+  assert.equal(await count(),'6');
+  await page.evaluate(()=>{testCounterStore.state.counters.collection[226].counter=0;testCounterStore.emit('counters/setCounters');});
+  await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===0);
+  assert.equal(await count(),'0');
+  await page.evaluate(()=>{testCounterStore.state.counters.collection[225]={chatId:225,counter:4,isMarkedAsUnread:false};testCounterStore.emit('counters/setCounters');});
+  await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===4);
   // Vuex subscribers receive the mutation (delete), not the clearById action.
   await page.evaluate(()=>{delete testCounterStore.state.counters.collection[225];testCounterStore.emit('counters/delete');});
   await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===0&&!folderProbe.get('chat225').hasLater);

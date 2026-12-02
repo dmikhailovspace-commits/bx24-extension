@@ -56,6 +56,20 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
+ await scenario('owner assignment after an earlier participant rule with expanded REST roles',async page=>{
+  await page.evaluate(()=>{
+   const rule=(id,field,value,folderId)=>({id,enabled:true,folderId,match:'all',conditions:[{field,op:'eq',value}]});
+   localStorage.setItem(liveRules.key('tasks'),JSON.stringify({version:1,rules:[
+    rule('participant','accomplices','12','folder:live-a'),rule('owner','responsibleId','7','folder:live-b')
+   ]}));
+   liveTaskRecords['88012']={id:'88012',chatId:'99012',responsibleId:'7',accomplicesData:[],title:'Assigned task'};
+   liveEmit('88012',{},'task_add');
+  });
+  await placed(page,'chat99012','folder:live-b');
+  assert.deepEqual(await page.evaluate(()=>liveRequests.filter(id=>id==='88012')),['88012']);
+  await page.evaluate(()=>{liveTaskRecords['88012'].accomplicesData={'12':{id:'12'}};liveEmit('88012');});
+  await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id,r])=>id==='chat99012'&&r.ticket.to==='folder:live-a'));
+ });
  await scenario('missed Pull refreshes a previously assigned task on resume',async page=>{
   await page.evaluate(()=>{
    liveSeed('chat99006','88006');
@@ -151,6 +165,8 @@ try{
  });
  await scenario('native arrival without a task ID resolves the chat and assigns it',async page=>{
   await page.evaluate(()=>{
+   // The ordinary recent feed can discover this chat before the task list mounts.
+   liveRules.seed({id:'chat99003',isTask:false,nativeRecentRank:1,recentListFetchedAt:Date.now(),availability:'available'});
    liveTaskRecords['88003']={id:'88003',chatId:'99003',title:'Native new task',status:'3'};
    const list=document.querySelector('.task-host .bx-im-list-container-task__elements');
    const row=list.querySelector('[data-id]').cloneNode(true);row.dataset.id='chat99003';row.removeAttribute('data-task-id');
