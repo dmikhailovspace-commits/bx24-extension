@@ -8,6 +8,8 @@
 
 Промежуточный тег 9.0.17 сохранён. Его сборка остановлена до публикации после уточнения сценария.
 
+4 декабря 2026 года опубликован [релиз 9.0.18](https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.18) из коммита 485e48f3f83da76c2d011635cbd770366c88026c. Локально прошли 16/16 наборов. [GitHub Actions](https://github.com/dmikhailovspace-commits/bx24-extension/actions/runs/47224086894) проверил исходники, Windows EXE, Universal DMG и ZIP для Chrome. После скачивания сверены восемь хешей GitHub и четыре файла SHA-256. Штатный скрипт подтвердил 9.0.18 в публичном канале автообновления. В общей папке Яндекс Диска после повторного открытия проверены шесть файлов 9.0.18. Chrome Web Store принял пакет на проверку с автоматической публикацией после одобрения.
+
 ## 9.0.16 — распределение задач после импорта настроек
 
 При импорте снимок исключает существующие диалоги из первого назначения до явного распределения. Импорт больше не помечает каждый диалог как вручную оставленный без папки. Новый экспорт переносит известную отметку для диалога без папки.
@@ -242,8 +244,8 @@ Windows EXE, Universal DMG и Chrome ZIP опубликованы. Коммит 
 - Release date: **2026-12-04**
 - Runtime files: **19**
 - Regression suites: **106**
-- Windows artifact: _not built_
-- macOS artifact: _not built_
+- Windows artifact: `dist/BX24_Chat_Sorter_Windows_v9.0.18.exe` - SHA-256: `9C7D18DCF775C7EDE6BABEDAE8A5B4FC9967AD9FC7322CB61D12FE450339E680`
+- macOS artifact: `dist/BX24_Chat_Sorter_macOS_Universal_v9.0.18.dmg` - SHA-256: `6C463A71E7B6F1C531D2609DCE3FFF1CDBD84E3CE15B4E22D80BD60E71B0B230`
 <!-- AUTO:END -->
 
 ## Текущая правка: плавное раскрытие и краткая обратная связь — 08.11.2026, предпросмотр 8.0.67
