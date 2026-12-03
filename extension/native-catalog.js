@@ -648,6 +648,10 @@
 					if (typeof x.automationHandled !== 'boolean') fail();
 					item.automationHandled = x.automationHandled;
 				}
+				if (item.type !== 'folder' && !item.folderId && x.manualUnassigned !== undefined) {
+					if (typeof x.manualUnassigned !== 'boolean') fail();
+					if (x.manualUnassigned) item.manualUnassigned = item.automationHandled = true;
+				}
 				// Ordinary chat records carry taskId: '' in the shared runtime.
 				if (x.taskId != null && x.taskId !== '') { item.taskId=String(x.taskId); if (!/^[1-9]\d*$/.test(item.taskId)) fail(); }
 				if (item.type !== 'folder' && !/^(chat|user)[1-9]\d*$/.test(item.id)) fail();
@@ -705,6 +709,9 @@
 	function mergeSortingTransfer(local, incoming) {
 		const merge = (a,b) => { const map=new Map(a.map(x=>[x.id,{...x}])); for(const x of b)map.set(x.id,{...map.get(x.id),...x});return [...map.values()]; };
 		const items = merge(local.items,incoming.items);
+		for (const item of items) {
+			if (item.folderId) delete item.manualUnassigned;
+		}
 		return {items,segments:merge(local.segments,incoming.segments),
 			automation:{...incoming.automation,autoAcceptTransfers:false,excludedIds:[...new Set([...incoming.automation.excludedIds,...items.filter(x=>x.type!=='folder').map(x=>x.id)])]},
 			locks:[...new Set([...local.locks,...incoming.locks])]};

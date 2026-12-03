@@ -174,7 +174,7 @@ try{
   await page.getByLabel('Папка назначения').selectOption('folder:test');
   assert.match(await check(page),/Будут перенесены автоматически: [1-9]/);
  });
- await phase('A manually unassigned handled dialog is neither moved nor advertised for review',async page=>{
+ await phase('One explicit distribution recovers legacy import flags after a read-only preview',async page=>{
   await page.evaluate(()=>{
    const api=previewRace,items=api.items('tasks'),item=items.find(x=>x.taskId);window.rootHandledId=item.id;
    item.folderId='';item.automationHandled=true;api.save('tasks',items);
@@ -183,8 +183,10 @@ try{
   });
   await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();assert.equal(await page.locator('.pena-automation-ticket:not(.pena-automation-locked)').count(),0);
   await page.getByRole('tab',{name:'Правила',exact:true}).click();await page.getByLabel('Распределить уже существующие диалоги').check();
-  const text=await check(page);assert.match(text,/Сейчас будут распределены: 0/);assert.match(text,/Останутся без папки: 1/);assert.doesNotMatch(text,/Требуют подтверждения переноса/);
+  const text=await check(page);assert.match(text,/Сейчас будут распределены: 1/);assert.match(text,/со старой отметкой: 1/);assert.doesNotMatch(text,/Требуют подтверждения переноса/);
   assert.equal(await page.evaluate(()=>previewRace.items('tasks').find(x=>x.id===rootHandledId).folderId),'');
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.waitForFunction(()=>previewRace.items('tasks').find(x=>x.id===rootHandledId).folderId==='folder:test');
  });
  assert.deepEqual(errors,[]);
 }finally{

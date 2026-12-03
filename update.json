@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.16",
-  "release_date": "2026-12-03",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.16",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.16",
+  "version": "9.0.17",
+  "release_date": "2026-12-04",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.17",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.17",
   "extension_files": [
-    "worker-v9_0_16.js",
+    "worker-v9_0_17.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,11 +33,11 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.16/extension/injected.js",
-  "changelog": "Исправлена сортировка диалогов без папки после переноса настроек.",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.17/extension/injected.js",
+  "changelog": "Упрощено распределение существующих диалогов по правилам.",
   "release_notes": [
-    "После импорта задачи без папки снова участвуют в распределении при выборе существующих диалогов.",
-    "В правилах можно повторно распределить диалоги, ранее оставленные без папки. Исключения и пропущенные предложения учитываются."
+    "Существующие диалоги после импорта распределяются одной командой в правилах.",
+    "Если вы вручную убрали диалог из папки в этой версии, повторная сортировка оставит его без папки."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",

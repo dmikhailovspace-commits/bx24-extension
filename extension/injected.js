@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.16';
+	window.__ANITREC_RUNNING__ = '9.0.17';
 
-	const VER = '9.0.16';
+	const VER = '9.0.17';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -12818,7 +12818,7 @@ if (_presetChannel) {
 					: !effectiveFolderSegmentId;
 				if (!folderAllowed) {
 					const nextColumn = parentFolder ? _getDialogControlRootColumn(parentFolder, items) : _getDialogControlRootColumn(item, items);
-					delete item.folderId;
+					_removeManualFolderPlacement(item);
 					item.column = nextColumn;
 					changed = true;
 				}
@@ -13158,7 +13158,7 @@ if (_presetChannel) {
 				const item=source[i],folder=_isDialogControlFolder(item);
 				if(folder)folders.add(item.id);
 				// Copy only portable fields; message/catalog metadata never enters this job.
-				items.push({id:item.id,type:item.type,title:item.title,folderId:folder?'':placement.folderOf(item),segmentId:placement.segmentOf(item),color:item.color,colorMode:item.colorMode,icon:item.icon,taskId:item.taskId,automationHandled:item.automationHandled});
+				items.push({id:item.id,type:item.type,title:item.title,folderId:folder?'':placement.folderOf(item),segmentId:placement.segmentOf(item),color:item.color,colorMode:item.colorMode,icon:item.icon,taskId:item.taskId,automationHandled:item.automationHandled,manualUnassigned:item.manualUnassigned});
 				if(i%128===0){progress(5+modeIndex*15+Math.round(i/Math.max(1,source.length)*15));await checkpoint();}
 			}
 			const automation=_readDialogAutomationConfig(mode);
@@ -13646,7 +13646,7 @@ if (_presetChannel) {
 				// Only a real assignment/manual action or activation snapshot blocks it.
 				if (record.dismissedSig) continue;
 			}
-			if (item.folderId || item.automationHandled || excluded.has(item.id)) continue;
+			if (item.folderId || item.manualUnassigned || item.automationHandled || excluded.has(item.id)) continue;
 			if (!decision?.folderId) continue;
 			changed++;
 			if (previewRules) continue;
@@ -14098,6 +14098,7 @@ if (_presetChannel) {
 				if (accept) {
 					const moved = {...item,folderId:ticket.to,automationHandled:true,automationRuleId:ticket.ruleId};
 					if (ticket.to) moved.segmentId = byId.get(ticket.to).segmentId || '';
+					else moved.manualUnassigned = true;
 					delete moved.column; delete moved.columnIndex;
 					updates.set(id,moved);
 					record.placement = ticket.to;
@@ -14321,17 +14322,15 @@ if (_presetChannel) {
 		const existingLabel=node('label',null,bottom);existingLabel.className='pena-automation-existing';
 		const includeExisting=node('input',null,existingLabel);includeExisting.type='checkbox';includeExisting.checked=false;
 		existingLabel.append(document.createTextNode('Распределить уже существующие диалоги'));
-		const retryLabel=node('label',null,bottom);
-		retryLabel.className='pena-automation-existing';
-		retryLabel.hidden=true;
-		const retryUnassigned=node('input',null,retryLabel);
-		retryUnassigned.type='checkbox';
-		retryLabel.append(document.createTextNode('Включить ранее оставленные без папки'));
+		const hint=node('p','Новые диалоги распределяются автоматически.',bottom);
+		hint.className='pena-automation-hint';
 		includeExisting.addEventListener('change',()=>{
-			retryLabel.hidden=!includeExisting.checked;
-			if(!includeExisting.checked)retryUnassigned.checked=false;
+			const hasLegacy=includeExisting.checked && _getDialogControlItemsForMode(mode).some(item=>
+				!_isDialogControlFolder(item) && !item.folderId && item.automationHandled && !item.manualUnassigned);
+			hint.textContent=hasLegacy
+				? 'В старой версии импорт и ручное снятие папки записывались одинаково. Такие диалоги тоже могут попасть в папки. Нажмите «Проверить», чтобы увидеть количество.'
+				: 'Новые диалоги распределяются автоматически.';
 		});
-		node('p','Без галочки — автоматически распределяются только новые диалоги. Конфликты с ручным размещением появятся в «Пересортировке».',bottom).className='pena-automation-hint';
 		const status = node('div','',bottom); status.className='pena-automation-status';status.setAttribute('role','status');
 		panel.addEventListener('input',()=>{status.replaceChildren();});
 		panel.addEventListener('change',()=>{status.replaceChildren();});
@@ -14533,7 +14532,7 @@ if (_presetChannel) {
 				}
 			}
 			if(!current())return;
-			const matches=[];let pending=0,distribute=0,confirm=0,unchanged=0,protectedCount=0,skipped=0,keptUnassigned=0;
+			const matches=[];let pending=0,distribute=0,confirm=0,unchanged=0,protectedCount=0,skipped=0,keptUnassigned=0,legacyUnassigned=0;
 			const locked=_dialogAutomationLocks(mode);
 			const fields = [...new Set(rules.filter(rule=>rule.enabled).flatMap(rule=>rule.conditions.map(condition=>condition.field)))];
 			const signature = JSON.stringify(_dialogAutomationSemanticRules(rules,model));
@@ -14554,12 +14553,16 @@ if (_presetChannel) {
 				else if(decision?.folderId && item.folderId===decision.folderId)unchanged++;
 				else if(record.dismissedSig)skipped++;
 				else if(decision?.folderId && !item.folderId) {
-					if(item.automationHandled && !retryUnassigned.checked)keptUnassigned++;
-					else distribute++;
+					if(item.manualUnassigned)keptUnassigned++;
+					else {
+						distribute++;
+						if(item.automationHandled)legacyUnassigned++;
+					}
 				}
 			}
 			status.replaceChildren();node('strong',`Совпадений: ${matches.length}`,status);
 			node('span',includeExisting.checked?`Сейчас будут распределены: ${distribute}.`:'Диалоги без папки останутся на месте.',status);
+			if(includeExisting.checked && legacyUnassigned)node('span',`Из них со старой отметкой: ${legacyUnassigned}. В прежней версии импорт и ручное снятие папки записывались одинаково.`,status);
 			if(unchanged)node('span',`Уже в нужной папке: ${unchanged}.`,status);
 			if(confirm)node('span',_readDialogAutomationConfig(mode).autoAcceptTransfers === true
 				? `Будут перенесены автоматически: ${confirm}.`
@@ -14590,7 +14593,7 @@ if (_presetChannel) {
 				if(!valid())throw new Error('Папка назначения удалена. Выберите другую папку.');
 				const config={version:1,rules,excludedIds:includeExisting.checked?[]:ids,activatedAt:Date.now(),autoAcceptTransfers:_readDialogAutomationConfig(mode).autoAcceptTransfers===true};
 				const entries=[[key,JSON.stringify(config)]];
-				if(includeExisting.checked && retryUnassigned.checked){
+				if(includeExisting.checked){
 					const itemKey=_LS_DIALOG_CONTROL+'.'+mode;
 					const raw=localStorage.getItem(itemKey);
 					const items=JSON.parse(raw || '[]');
@@ -14598,7 +14601,7 @@ if (_presetChannel) {
 					const reviews=JSON.parse(localStorage.getItem(key+'.review')||'{}').records||{};
 					let changed=false;
 					for(const item of items){
-						if(_isDialogControlFolder(item)||item.folderId||!item.automationHandled||locks.has(item.id)||reviews[item.id]?.dismissedSig)continue;
+						if(_isDialogControlFolder(item)||item.folderId||item.manualUnassigned||!item.automationHandled||locks.has(item.id)||reviews[item.id]?.dismissedSig)continue;
 						delete item.automationHandled;
 						changed=true;
 					}
@@ -14918,7 +14921,7 @@ if (_presetChannel) {
 		if (!moved || !target || moved === target) return false;
 		if (_isDialogControlFolder(moved) && !_isDialogControlFolder(target) && target.folderId) return false;
 		if (!_isDialogControlFolder(moved)) {
-			if (_isDialogControlFolder(target) || !target.folderId) delete moved.folderId;
+			if (_isDialogControlFolder(target) || !target.folderId) _removeManualFolderPlacement(moved);
 			else moved.folderId = target.folderId;
 		}
 		if (_isDialogControlFolder(moved) || !moved.folderId) {
@@ -14972,6 +14975,11 @@ if (_presetChannel) {
 		return true;
 	}
 
+	function _removeManualFolderPlacement(item) {
+		if (item.folderId) item.manualUnassigned = true;
+		delete item.folderId;
+	}
+
 	function _moveDialogControlItemOutOfFolder(itemId, column = null) {
 		const items = _getDialogControlItems();
 		const item = items.find(x => String(x.id) === String(itemId));
@@ -14981,7 +14989,7 @@ if (_presetChannel) {
 		const lastChildIdx = items.reduce((last, x, idx) => String(x.folderId || '') === folderId ? idx : last, folderIdx);
 		const fromIdx = items.indexOf(item);
 		if (fromIdx >= 0) items.splice(fromIdx, 1);
-		delete item.folderId;
+		_removeManualFolderPlacement(item);
 		item.column = column == null ? _normalizeDialogControlColumn(item.column || 1) : _normalizeDialogControlColumn(column);
 		const adjustedLast = fromIdx >= 0 && fromIdx < lastChildIdx ? lastChildIdx - 1 : lastChildIdx;
 		items.splice(Math.max(0, adjustedLast + 1), 0, item);
@@ -14997,7 +15005,7 @@ if (_presetChannel) {
 		if (!item || _isDialogControlFolder(item) || !item.folderId) return false;
 		const fromIdx = items.indexOf(item);
 		if (fromIdx >= 0) items.splice(fromIdx, 1);
-		delete item.folderId;
+		_removeManualFolderPlacement(item);
 		item.column = column == null ? _normalizeDialogControlColumn(item.column || 1) : _normalizeDialogControlColumn(column);
 		items.push(item);
 		_dialogControlItems[_pMode()] = items;
@@ -15030,7 +15038,7 @@ if (_presetChannel) {
 				delete item.column;
 				delete item.columnIndex;
 			} else {
-				delete item.folderId;
+				_removeManualFolderPlacement(item);
 				item.column = _getDialogControlRootColumn(target, items);
 			}
 		});
@@ -15081,7 +15089,7 @@ if (_presetChannel) {
 		let changed = false;
 		moved.forEach(item => {
 			if (item.folderId) {
-				delete item.folderId;
+				_removeManualFolderPlacement(item);
 				changed = true;
 			}
 			if (nextSegmentId) {
@@ -15150,7 +15158,7 @@ if (_presetChannel) {
 		const remaining = items.filter(item => !(!_isDialogControlFolder(item) && idSet.has(String(item.id))));
 		const nextColumn = column == null ? 1 : _normalizeDialogControlColumn(column);
 		moved.forEach(item => {
-			delete item.folderId;
+			_removeManualFolderPlacement(item);
 			item.column = nextColumn;
 		});
 		remaining.push(...moved);
@@ -15171,7 +15179,7 @@ if (_presetChannel) {
 		const nextColumn = column == null ? 1 : _normalizeDialogControlColumn(column);
 		const remaining = items.filter(item => !(!_isDialogControlFolder(item) && idSet.has(String(item.id))));
 		moved.forEach(item => {
-			delete item.folderId;
+			_removeManualFolderPlacement(item);
 			item.column = nextColumn;
 		});
 		const insertIdx = remaining.findIndex(item => !(!_isDialogControlFolder(item) && item.folderId) && _getDialogControlRootColumn(item, remaining) === nextColumn);
@@ -15191,7 +15199,7 @@ if (_presetChannel) {
 		const folderColumn = _getDialogControlRootColumn(folder, items);
 		items.forEach(item => {
 			if (!_isDialogControlFolder(item) && String(item.folderId || '') === id) {
-				delete item.folderId;
+				_removeManualFolderPlacement(item);
 				item.column = folderColumn;
 			}
 		});
@@ -24740,6 +24748,7 @@ if (_presetChannel) {
 			}
 			if (remoteHas) result[field] = remote[field];
 		});
+		if (result.folderId) delete result.manualUnassigned;
 		return result;
 	}
 
@@ -24804,6 +24813,7 @@ if (_presetChannel) {
 			const baseRaw = _dialogControlStorageRaw[m];
 			const previousFolders = new Map(JSON.parse(baseRaw || '[]').filter(item => item.type !== 'folder').map(item => [String(item.id), item.folderId || '']));
 			for (const item of localItems) {
+				if (item.folderId && item.manualUnassigned) delete item.manualUnassigned;
 				if (item.type !== 'folder' && previousFolders.get(String(item.id)) && previousFolders.get(String(item.id)) !== (item.folderId || '')) item.automationHandled = true;
 			}
 			if (baseRaw != null && storedRaw !== baseRaw) {

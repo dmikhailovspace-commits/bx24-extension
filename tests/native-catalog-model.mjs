@@ -517,6 +517,13 @@ console.log('ok - physical tail anchors survive DOM presentation reordering');
  protectedCopy.modes.chats.items[1].automationHandled=true;
  const portable=catalog.sortingTransfer(protectedCopy,input.scope).modes.chats;
  assert.equal(catalog.mergeSortingTransfer(local,portable).items.find(x=>x.id==='chat42').automationHandled,true);
+ assert.equal(portable.items[1].manualUnassigned,undefined);
+ protectedCopy.modes.chats.items[1].manualUnassigned=true;
+ const manual=catalog.sortingTransfer(protectedCopy,input.scope).modes.chats;
+ assert.equal(catalog.mergeSortingTransfer(local,manual).items[0].manualUnassigned,true);
+ assert.equal(catalog.mergeSortingTransfer(manual,result.modes.chats).items[1].manualUnassigned,undefined);
+ protectedCopy.modes.chats.items[1].manualUnassigned='false';
+ assert.throws(()=>catalog.sortingTransfer(protectedCopy,input.scope));
  assert.deepEqual(merged.locks,['chat77','chat42']);assert.equal(merged.segments.length,2);
  console.log('ok - scoped sorting transfer round trip, validation, private-field exclusion and safe merge');
 }
