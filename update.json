@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.17",
+  "version": "9.0.18",
   "release_date": "2026-12-04",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.17",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.17",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.18",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.18",
   "extension_files": [
-    "worker-v9_0_17.js",
+    "worker-v9_0_18.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,11 +33,11 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.17/extension/injected.js",
-  "changelog": "Упрощено распределение существующих диалогов по правилам.",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.18/extension/injected.js",
+  "changelog": "Ручной перенос учитывает приоритет правил и подтверждённые исключения.",
   "release_notes": [
-    "Существующие диалоги после импорта распределяются одной командой в правилах.",
-    "Если вы вручную убрали диалог из папки в этой версии, повторная сортировка оставит его без папки."
+    "При ручном переносе диалога с подходящим правилом видно, какое правило сработало. Подтверждение добавляет диалог в исключения.",
+    "Без подходящего правила диалог переносится сразу. Когда подходящее правило появится, оно распределит диалог автоматически."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",

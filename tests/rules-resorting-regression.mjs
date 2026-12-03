@@ -26,6 +26,13 @@ check('Manual mode creates a proposal; enabling auto accepts it once and updates
  const f=fixture();assert.equal(f.apply(),0);assert.equal(f.tickets().length,1);assert.equal(f.item.folderId,'folder:a');
  f.config(true);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');assert.equal(f.item.segmentId,'group:b');assert.equal(f.tickets().length,0);assert.equal(f.apply(),0);
 });
+check('A manual placement without a match follows its first future rule, even from a folder',()=>{
+ const f=fixture();f.item.awaitingFirstRule=true;f.config(false,[]);assert.equal(f.apply(),0);
+ assert.equal(f.item.folderId,'folder:a');f.config();
+ assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
+ assert.equal(f.item.awaitingFirstRule,undefined);assert.equal(f.tickets().length,0);
+ assert.equal(f.apply(),0);
+});
 check('Disabling auto restores confirmation for subsequent changes',()=>{
  const f=fixture();f.config(true);f.apply();f.config(false,[{...titleRule,folderId:'folder:a'}]);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:b');assert.equal(f.tickets().length,1);
 });

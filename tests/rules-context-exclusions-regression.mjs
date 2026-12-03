@@ -5,7 +5,7 @@ import {startHarnessServer} from './lib/harness-server.mjs';
 const {chromium}=createRequire(import.meta.url)('playwright');
 const source=readFileSync('extension/injected.js','utf8');
 const instrumented=source.replace('\tasync function boot() {',`\tasync function boot() {
- window.__EXCLUSION_TEST__={key:()=>_dialogAutomationKey(_pMode()),selected:()=>[..._dialogControlMultiSelected],user:id=>_acceptCurrentBitrixUserId(id)};`);
+ window.__EXCLUSION_TEST__={key:()=>_dialogAutomationKey(_pMode()),selected:()=>[..._dialogControlMultiSelected],move:ids=>_moveDialogControlItemsToFolder(ids,"folder:test"),user:id=>_acceptCurrentBitrixUserId(id)};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true});
 const results=[];
 try{
@@ -41,6 +41,24 @@ try{
   const newKey=await page.evaluate(()=>__EXCLUSION_TEST__.key());assert.notEqual(newKey,key);
   assert.deepEqual(await locks(),[]);assert.equal(await page.evaluate(key=>localStorage.getItem(key+'.locks'),newKey),null);
   results.push({mode,case:'A menu opened under another user cannot write either identity',passed:true});
+  await page.evaluate(key=>{
+   const rule=name=>({id:name,name,enabled:true,folderId:'folder:test',match:'all',conditions:[{field:'title',op:'contains',value:'5'}]});
+   localStorage.setItem(key,JSON.stringify({version:1,rules:[rule('Высший'),rule('Нижний')],excludedIds:['chat5','chat77']}));
+   __EXCLUSION_TEST__.move(['chat5','chat77']);
+  },newKey);
+  const popup=page.getByRole('alertdialog',{name:'Перенести вручную?'}),confirm=popup.getByRole('button',{name:'Перенести',exact:true});
+  assert.match(await popup.innerText(),/№1 «Высший»/);
+  assert.doesNotMatch(await popup.innerText(),/Прямая строка/);
+  await page.evaluate(key=>{const config=JSON.parse(localStorage.getItem(key));config.rules.reverse();localStorage.setItem(key,JSON.stringify(config));},newKey);
+  await confirm.click();
+  assert.match(await popup.innerText(),/№1 «Нижний»/);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key+'.locks'),newKey),null);
+  await confirm.click();
+  const saved=await page.evaluate(({key,mode})=>({items:JSON.parse(localStorage.getItem('pena.dialogControl.v1.'+mode)),locks:JSON.parse(localStorage.getItem(key+'.locks'))}),{key:newKey,mode});
+  assert.deepEqual(saved.locks,['chat5']);
+  for(const id of ['chat5','chat77'])assert.equal(saved.items.find(x=>x.id===id).folderId,'folder:test');
+  assert.equal(saved.items.find(x=>x.id==='chat77').awaitingFirstRule,true);
+  results.push({mode,case:'Mixed move rechecks priority and excludes only the matching dialog',passed:true});
   assert.deepEqual(errors,[]);await page.close();
  }
  mkdirSync('tests/artifacts',{recursive:true});writeFileSync('tests/artifacts/rules-context-exclusions.json',JSON.stringify({passed:true,livePortal:false,cases:results},null,2));console.log(`PASS native context exclusions: ${results.length} real click / multiselect / scope cases`);

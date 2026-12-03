@@ -117,6 +117,15 @@ try {
 	assert.equal((await storedItems()).find(item=>item.id==='chat225').folderId,undefined);
 	await unsorted.click();
 	await assignedRow.waitFor({state:'visible'});
+	assert.equal((await storedItems()).find(item=>item.id==='chat225').awaitingFirstRule,true);
+	const rules=page.locator('.recent-host .pena-native-rules-button');
+	await rules.click();
+	await page.getByRole('button',{name:'Добавить правило',exact:true}).click();
+	await page.getByLabel('Значение условия').fill('225');
+	await page.getByLabel('Папка назначения').selectOption('folder:test');
+	await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+	await page.waitForFunction(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')).find(x=>x.id==='chat225')?.folderId==='folder:test');
+	assert.ok(!(await storedItems()).find(x=>x.id==='chat225').awaitingFirstRule);
 	assert.deepEqual(pageErrors, []);
 	console.log('PASS native folder DnD: aggregate reorder, no group binding, reload persistence, dialog unassign, no inherited color and unique view');
 } finally {
