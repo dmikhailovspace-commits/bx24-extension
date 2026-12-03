@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.15';
+	window.__ANITREC_RUNNING__ = '9.0.16';
 
-	const VER = '9.0.15';
+	const VER = '9.0.16';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -13158,7 +13158,7 @@ if (_presetChannel) {
 				const item=source[i],folder=_isDialogControlFolder(item);
 				if(folder)folders.add(item.id);
 				// Copy only portable fields; message/catalog metadata never enters this job.
-				items.push({id:item.id,type:item.type,title:item.title,folderId:folder?'':placement.folderOf(item),segmentId:placement.segmentOf(item),color:item.color,colorMode:item.colorMode,icon:item.icon,taskId:item.taskId});
+				items.push({id:item.id,type:item.type,title:item.title,folderId:folder?'':placement.folderOf(item),segmentId:placement.segmentOf(item),color:item.color,colorMode:item.colorMode,icon:item.icon,taskId:item.taskId,automationHandled:item.automationHandled});
 				if(i%128===0){progress(5+modeIndex*15+Math.round(i/Math.max(1,source.length)*15));await checkpoint();}
 			}
 			const automation=_readDialogAutomationConfig(mode);
@@ -14321,6 +14321,16 @@ if (_presetChannel) {
 		const existingLabel=node('label',null,bottom);existingLabel.className='pena-automation-existing';
 		const includeExisting=node('input',null,existingLabel);includeExisting.type='checkbox';includeExisting.checked=false;
 		existingLabel.append(document.createTextNode('Распределить уже существующие диалоги'));
+		const retryLabel=node('label',null,bottom);
+		retryLabel.className='pena-automation-existing';
+		retryLabel.hidden=true;
+		const retryUnassigned=node('input',null,retryLabel);
+		retryUnassigned.type='checkbox';
+		retryLabel.append(document.createTextNode('Включить ранее оставленные без папки'));
+		includeExisting.addEventListener('change',()=>{
+			retryLabel.hidden=!includeExisting.checked;
+			if(!includeExisting.checked)retryUnassigned.checked=false;
+		});
 		node('p','Без галочки — автоматически распределяются только новые диалоги. Конфликты с ручным размещением появятся в «Пересортировке».',bottom).className='pena-automation-hint';
 		const status = node('div','',bottom); status.className='pena-automation-status';status.setAttribute('role','status');
 		panel.addEventListener('input',()=>{status.replaceChildren();});
@@ -14544,7 +14554,7 @@ if (_presetChannel) {
 				else if(decision?.folderId && item.folderId===decision.folderId)unchanged++;
 				else if(record.dismissedSig)skipped++;
 				else if(decision?.folderId && !item.folderId) {
-					if(item.automationHandled)keptUnassigned++;
+					if(item.automationHandled && !retryUnassigned.checked)keptUnassigned++;
 					else distribute++;
 				}
 			}
@@ -14578,14 +14588,24 @@ if (_presetChannel) {
 				if(!current())return;
 				if(localStorage.getItem(key)!==base)throw new Error('Правила изменились в другом окне. Откройте настройки заново.');
 				if(!valid())throw new Error('Папка назначения удалена. Выберите другую папку.');
-				localStorage.setItem(key,JSON.stringify({version:1,rules,excludedIds:includeExisting.checked?[]:ids,activatedAt:Date.now(),autoAcceptTransfers:_readDialogAutomationConfig(mode).autoAcceptTransfers===true}));
-				// Saving unchanged rules must not reopen a skipped proposal. Only
-				// reset untouched unassigned baselines when explicitly distributing them.
-				if(includeExisting.checked){
-					const review=JSON.parse(localStorage.getItem(key+'.review')||'{}');
-					for(const item of _getDialogControlItemsForMode(mode))if(!_isDialogControlFolder(item)&&!item.folderId&&!item.automationHandled&&!review.records?.[item.id]?.dismissedSig)delete review.records?.[item.id];
-					if(review.records)localStorage.setItem(key+'.review',JSON.stringify(review));
+				const config={version:1,rules,excludedIds:includeExisting.checked?[]:ids,activatedAt:Date.now(),autoAcceptTransfers:_readDialogAutomationConfig(mode).autoAcceptTransfers===true};
+				const entries=[[key,JSON.stringify(config)]];
+				if(includeExisting.checked && retryUnassigned.checked){
+					const itemKey=_LS_DIALOG_CONTROL+'.'+mode;
+					const raw=localStorage.getItem(itemKey);
+					const items=JSON.parse(raw || '[]');
+					const locks=_dialogAutomationLocks(mode);
+					const reviews=JSON.parse(localStorage.getItem(key+'.review')||'{}').records||{};
+					let changed=false;
+					for(const item of items){
+						if(_isDialogControlFolder(item)||item.folderId||!item.automationHandled||locks.has(item.id)||reviews[item.id]?.dismissedSig)continue;
+						delete item.automationHandled;
+						changed=true;
+					}
+					if(changed)entries.push([itemKey,JSON.stringify(items)]);
 				}
+				if(entries.length>1)_commitSortingTransfer(entries);
+				else localStorage.setItem(key,entries[0][1]);
 				_syncDialogAutomationBadge();
 				close();_scheduleDialogAutomation();_showDialogDockToast('Правила сохранены', 'ok');
 			}catch(error){if(current())status.textContent=error.message||'Не удалось сохранить правила. Повторите попытку.';}

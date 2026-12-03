@@ -644,6 +644,10 @@
 				const item = { id:id(x.id), type:text(x.type || 'chat',40), title:text(x.title || '',500),
 					folderId:text(x.folderId || '',160),segmentId:text(x.segmentId || '',160),
 					color:text(x.color || '',100),colorMode:text(x.colorMode || '',40),icon:text(x.icon || '',40) };
+				if (item.type !== 'folder' && !item.folderId && x.automationHandled !== undefined) {
+					if (typeof x.automationHandled !== 'boolean') fail();
+					item.automationHandled = x.automationHandled;
+				}
 				// Ordinary chat records carry taskId: '' in the shared runtime.
 				if (x.taskId != null && x.taskId !== '') { item.taskId=String(x.taskId); if (!/^[1-9]\d*$/.test(item.taskId)) fail(); }
 				if (item.type !== 'folder' && !/^(chat|user)[1-9]\d*$/.test(item.id)) fail();
@@ -700,7 +704,7 @@
 
 	function mergeSortingTransfer(local, incoming) {
 		const merge = (a,b) => { const map=new Map(a.map(x=>[x.id,{...x}])); for(const x of b)map.set(x.id,{...map.get(x.id),...x});return [...map.values()]; };
-		const items = merge(local.items,incoming.items).map(x=>x.type==='folder'?x:{...x,automationHandled:true});
+		const items = merge(local.items,incoming.items);
 		return {items,segments:merge(local.segments,incoming.segments),
 			automation:{...incoming.automation,autoAcceptTransfers:false,excludedIds:[...new Set([...incoming.automation.excludedIds,...items.filter(x=>x.type!=='folder').map(x=>x.id)])]},
 			locks:[...new Set([...local.locks,...incoming.locks])]};

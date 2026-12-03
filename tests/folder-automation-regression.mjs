@@ -141,6 +141,17 @@ try {
  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
  await page.waitForTimeout(500);
  assert.equal((await items()).find(item=>item.id==='chat5')?.folderId||'','');
+ await open();
+ const retry=page.getByLabel('Включить ранее оставленные без папки');
+ assert.equal(await retry.isVisible(),false);
+ await page.getByLabel('Распределить уже существующие диалоги').check();
+ await page.getByRole('button',{name:'Проверить',exact:true}).click();
+ assert.match(await page.locator('.pena-automation-status').innerText(),/Останутся без папки: 1/);
+ await retry.check();
+ await page.getByRole('button',{name:'Проверить',exact:true}).click();
+ assert.match(await page.locator('.pena-automation-status').innerText(),/распределены: 1/);
+ await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+ await page.waitForFunction(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')).find(x=>x.id==='chat5').folderId==='folder:test');
  await page.reload();
  await page.locator('.recent-host .pena-native-folder-switcher').waitFor();
  await open();
