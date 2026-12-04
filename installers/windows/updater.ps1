@@ -305,7 +305,7 @@ function Publish-StagedRelease($StageDir, $ExpectedVersion, $ExpectedFiles) {
         try {
             Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction Stop
         } catch {
-            Log "Предыдущая версия оставлена для отложенной очистки: $backupDir"
+            Log "Резервная папка ожидает очистки: $backupDir"
         }
     }
 }

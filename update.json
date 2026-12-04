@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.18",
+  "version": "9.0.19",
   "release_date": "2026-12-04",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.18",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.18",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.19",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.19",
   "extension_files": [
-    "worker-v9_0_18.js",
+    "worker-v9_0_19.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,11 +33,10 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.18/extension/injected.js",
-  "changelog": "Ручной перенос учитывает приоритет правил и подтверждённые исключения.",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.19/extension/injected.js",
+  "changelog": "Уточнены подсказки при распределении диалогов.",
   "release_notes": [
-    "При ручном переносе диалога с подходящим правилом видно, какое правило сработало. Подтверждение добавляет диалог в исключения.",
-    "Без подходящего правила диалог переносится сразу. Когда подходящее правило появится, оно распределит диалог автоматически."
+    "В правилах кнопка «Проверить» показывает, сколько диалогов попадёт в папки при сохранении."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",

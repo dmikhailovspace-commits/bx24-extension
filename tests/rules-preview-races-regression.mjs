@@ -183,7 +183,7 @@ try{
   });
   await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();assert.equal(await page.locator('.pena-automation-ticket:not(.pena-automation-locked)').count(),0);
   await page.getByRole('tab',{name:'Правила',exact:true}).click();await page.getByLabel('Распределить уже существующие диалоги').check();
-  const text=await check(page);assert.match(text,/Сейчас будут распределены: 1/);assert.match(text,/со старой отметкой: 1/);assert.doesNotMatch(text,/Требуют подтверждения переноса/);
+  const text=await check(page);assert.match(text,/Сейчас будут распределены: 1/);assert.doesNotMatch(text,/со старой отметкой|в (старой|прежней) версии/i);assert.doesNotMatch(text,/Требуют подтверждения переноса/);
   assert.equal(await page.evaluate(()=>previewRace.items('tasks').find(x=>x.id===rootHandledId).folderId),'');
   await page.getByRole('button',{name:'Сохранить',exact:true}).click();
   await page.waitForFunction(()=>previewRace.items('tasks').find(x=>x.id===rootHandledId).folderId==='folder:test');

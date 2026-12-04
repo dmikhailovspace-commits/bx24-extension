@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.18';
+	window.__ANITREC_RUNNING__ = '9.0.19';
 
-	const VER = '9.0.18';
+	const VER = '9.0.19';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -10785,7 +10785,7 @@ const _modeFiltersCache = {};
 // в?Ђв?Р‚ Пресеты фильтров (раздельные для "чатов" и "чатов задач") в?Ђв?Ђв?Ђв?Ђв?Ђв?Ђв?Ђв?Ђв?Ђв?Ђв?Р‚
 const _LS_PRESETS_CHATS = 'pena.presets.chats';
 const _LS_PRESETS_TASKS = 'pena.presets.tasks';
-// Сбрасываем устаревший ключ (до v2.6)
+// Удаляем общий ключ пресетов для чатов и задач.
 try { localStorage.removeItem('pena.presets'); } catch {}
 // Кеш массивов пресетов ? загружаются лениво при первом обращении к режиму
 const _presetsData = { chats: null, tasks: null };
@@ -14331,7 +14331,7 @@ if (_presetChannel) {
 			const hasLegacy=includeExisting.checked && _getDialogControlItemsForMode(mode).some(item=>
 				!_isDialogControlFolder(item) && !item.folderId && item.automationHandled);
 			hint.textContent=hasLegacy
-				? 'В старой версии импорт и ручное снятие папки записывались одинаково. Такие диалоги тоже могут попасть в папки. Нажмите «Проверить», чтобы увидеть количество.'
+				? 'Правила могут распределить диалоги, которые вы вручную убрали из папок. Нажмите «Проверить», чтобы увидеть результат.'
 				: 'Новые диалоги распределяются автоматически.';
 		});
 		const status = node('div','',bottom); status.className='pena-automation-status';status.setAttribute('role','status');
@@ -14535,7 +14535,7 @@ if (_presetChannel) {
 				}
 			}
 			if(!current())return;
-			const matches=[];let pending=0,distribute=0,confirm=0,unchanged=0,protectedCount=0,skipped=0,legacyUnassigned=0,firstAssignments=0;
+			const matches=[];let pending=0,distribute=0,confirm=0,unchanged=0,protectedCount=0,skipped=0,firstAssignments=0;
 			const locked=_dialogAutomationLocks(mode);
 			const fields = [...new Set(rules.filter(rule=>rule.enabled).flatMap(rule=>rule.conditions.map(condition=>condition.field)))];
 			const signature = JSON.stringify(_dialogAutomationSemanticRules(rules,model));
@@ -14558,12 +14558,10 @@ if (_presetChannel) {
 				else if(record.dismissedSig)skipped++;
 				else if(decision?.folderId && !item.folderId) {
 					distribute++;
-					if(item.automationHandled)legacyUnassigned++;
 				}
 			}
 			status.replaceChildren();node('strong',`Совпадений: ${matches.length}`,status);
 			node('span',includeExisting.checked?`Сейчас будут распределены: ${distribute}.`:'Диалоги без папки останутся на месте.',status);
-			if(includeExisting.checked && legacyUnassigned)node('span',`Из них со старой отметкой: ${legacyUnassigned}. В прежней версии импорт и ручное снятие папки записывались одинаково.`,status);
 			if(firstAssignments)node('span',`Впервые подошло правило: ${firstAssignments}. Будут распределены автоматически.`,status);
 			if(unchanged)node('span',`Уже в нужной папке: ${unchanged}.`,status);
 			if(confirm)node('span',_readDialogAutomationConfig(mode).autoAcceptTransfers === true
@@ -15671,10 +15669,7 @@ if (_presetChannel) {
 		if (!_isPenaExtensionEnabled()) return false;
 		const key = _dialogControlNativeModeKey();
 		if (!_dialogControlNativeModeMigrated.has(key)) try {
-			// The detached catalog was removed. Older releases could leave this flag
-			// at "0", which disabled the only remaining folders/sorting/time panel on
-			// an otherwise enabled extension. Migrate every existing profile to the
-			// native Bitrix list instead of preserving that dead-end state.
+			// Keep folders, sorting and time controls enabled in the native Bitrix list.
 			if (localStorage.getItem(key) !== '1') localStorage.setItem(key, '1');
 			_dialogControlNativeModeMigrated.add(key);
 		} catch { return true; }
