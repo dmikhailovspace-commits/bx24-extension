@@ -35,6 +35,8 @@
 
 	function itemIdCandidates(item, fallbackId) {
 		if (!item || typeof item !== 'object') return [];
+		const primary = normalizeId(item.id);
+		if (/^(?:chat|user|sg)\d+$/.test(primary)) return [primary];
 		const values = [item.id, item.dialogId, item.restDialogId, fallbackId];
 		const result = [];
 		const seen = new Set();

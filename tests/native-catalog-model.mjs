@@ -173,7 +173,11 @@ function testBuildIndex() {
 
 	assert.equal(index.byId.get('user42'), first);
 	assert.equal(index.byId.get('chat7'), second);
-	assert.equal(index.byId.get('chat8'), second);
+	assert.equal(index.byId.has('chat8'), false);
+	const other = {id:'chat8',title:'alpha chat',folderId:'folder:two'};
+	const rows = mergeRecentItems([other,second],new Map([['chat8',{...other,isTask:true}],['chat7',{...second,isTask:true}]]),'tasks');
+	assert.equal(rows.length,2);
+	assert.equal(rows.find(row=>row.id==='chat8').folderId,'folder:two');
 	assert.deepEqual(index.byTitle.get('alpha chat'), [first, second]);
 }
 

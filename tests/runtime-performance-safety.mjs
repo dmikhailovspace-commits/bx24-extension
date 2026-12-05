@@ -20,8 +20,10 @@ assert.ok(sandbox.normalizeId._cache.size<=16384);
 assert.ok(sandbox._normalizeDialogControlTitle._cache.size<=8192);
 const item={id:'chat1',dialogId:'USER2'};
 const keys=()=>Array.from(sandbox._getDialogControlItemIdentityKeys(item));
-assert.deepEqual(keys(),['chat1','user2']);
-for(const field of ['id','dialogId','rawDialogId','bitrixDialogId','restDialogId']){
+assert.deepEqual(keys(),['chat1'],'A stale alias must never grant a second typed dialog identity');
+item.id='chat3';assert.deepEqual(keys(),['chat3']);
+item.id='local-entry';
+for(const field of ['dialogId','rawDialogId','bitrixDialogId','restDialogId']){
  item[field]='chat999';assert.ok(keys().includes('chat999'),field+' invalidates cached aliases');
  item[field]='chat3';assert.ok(!keys().includes('chat999'),field+' drops old aliases');
 }
