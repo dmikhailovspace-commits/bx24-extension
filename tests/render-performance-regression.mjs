@@ -81,7 +81,8 @@ let metadataReads = 0;
 sandbox._getDialogRowFilterMeta = row => { metadataReads++; return row.meta; };
 for (const [id, title, storedTitle, visible] of [
  ['one','renamed','unknown',true], ['two','alias','alias',false],
- ['three','alias','unknown',true], ['four','old','alias',true], ['five','other','other',false]
+ ['three','alias','unknown',false], ['four','old','alias',false], ['five','other','other',false],
+ ['', 'alias','unknown',true], ['', 'old','alias',true], ['', 'other','other',false]
 ]) {
  const row = { id, title, meta:{id,title:storedTitle}, classList:{toggle(_name,hidden){ assert.equal(!hidden,visible); }} };
  assert.equal(sandbox._applyDialogControlRowFilter(row,folder,{unreadOnly:false}), visible);
