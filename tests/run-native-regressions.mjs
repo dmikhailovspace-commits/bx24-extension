@@ -474,7 +474,7 @@ try {
 	assert.ok(timeWindow.refreshLabel?.trim(), `Manual refresh needs an accessible action label in ${mode}`);
 	assert.equal(timeWindow.refreshBorder, '0px', `Refresh control kept the old boxed appearance in ${mode}`);
 	activePhase = `time timeout preserves cache and manual retry observes cooldown (${mode})`;
-	await verifyTimeTimeoutRecovery(page, timePanel, mode);
+	activeScenario.timeoutRecovery = await verifyTimeTimeoutRecovery(page, timePanel, mode);
 	activePhase = `time panel controls and task search (${mode})`;
 	const timeFonts = await timePanel.evaluate(panel => ({
 		ui: getComputedStyle(panel).fontFamily,
@@ -1930,9 +1930,18 @@ try {
 	assert.equal(await page.evaluate(() => window.nativeContextMenus), 0, 'Default right click leaked into the Bitrix menu');
 	assert.equal(await penaContextMenu.count(), 1);
 	assert.equal(await penaContextMenu.getByRole('menuitem', {name:'Оригинальное меню Bitrix24',exact:true}).count(), 0);
+	const beforeContextAction = await page.evaluate(() => window.nativeRestCalls.length);
+	await penaContextMenu.getByRole('menuitem', {name:'Прочитать позже',exact:true}).click();
+	await page.waitForFunction(start => window.nativeRestCalls.slice(start).some(call =>
+		call.method==='im.recent.unread' && call.params.DIALOG_ID==='chat225' && call.params.ACTION==='Y'),beforeContextAction,{timeout:2000});
+	assert.equal(await page.evaluate(() => window.nativeContextMenus), 0);
+	await originalRow.click({button:'right'});
 	await penaContextMenu.getByRole('menuitem', {name:'Добавить в новую папку',exact:true}).click();
-	await page.getByPlaceholder('Название папки').waitFor({state:'visible',timeout:2000});
+	const folderPrompt = page.getByRole('dialog').filter({hasText:'Название папки'});
+	await folderPrompt.getByRole('textbox').waitFor({state:'visible',timeout:2000});
+	assert.equal(await folderPrompt.getByRole('button',{name:'Создать',exact:true}).isVisible(),true);
 	await page.keyboard.press('Escape');
+	await folderPrompt.waitFor({state:'detached',timeout:2000});
 	assert.equal(await page.locator('#bitrix-native-menu').count(), 0, 'An integrated action opened a second context menu');
 
 	await page.goto(`${base}/tests/native-consistency-harness.html?mode=chats&nativeCatalog=1&passThrough=1&fallbackAvatar=1`);
