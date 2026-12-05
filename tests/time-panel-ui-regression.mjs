@@ -173,7 +173,6 @@ try {
   return outcomes;
  });
  await page.evaluate(() => { window.timeUiOriginalData=timeUiProbe.record().data; timeUiProbe.state({status:'ready',error:'',updatedAt:Date.now()}); });
- const ready = await snapshot();
  await phase('unverified bootstrap aggregate is unknown in every view, confirmed zero stays visible', async () => {
   await page.evaluate(() => timeUiProbe.emptyState(false,'loading'));
   const cold = await snapshot();
@@ -201,6 +200,12 @@ try {
   assert.equal(states.idle.meta,'Итог ещё не загружен');assert.equal(states.stale.meta,'Итог ещё не загружен');
   return states;
  });
+ // Reopening schedules showPopover() on the next frame. Before that,
+ // the connected panel can still use the chat host as its coordinate space.
+ await page.waitForFunction(() => document.querySelector('.pena-native-time-panel')
+  ?.closest('.pena-native-time-modal')?.matches(':popover-open') && timeUiProbe.idle());
+ const ready = await snapshot();
+ assert.equal(ready.total,'1 ч 30 мин');
  await phase('background validation preserves known figures and keeps both icons static', async () => {
   await page.evaluate(() => timeUiProbe.state({status:'loading',readProgress:{completedTasks:7,totalTasks:20}}));
   const state = await snapshot();
