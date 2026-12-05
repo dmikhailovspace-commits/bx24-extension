@@ -102,7 +102,8 @@ export async function verifyAutomationAudit(model,injectedSource) {
  api.apply('tasks',items.tasks);assert.equal(task.folderId,'manual');
  api.receive('1',{RESPONSIBLE_ID:'2'});api.apply('tasks',items.tasks);assert.equal(api.tickets('tasks')[0][1].ticket.to,'folder:a');
  const removedFolder=items.tasks.shift();api.apply('tasks',items.tasks);
- assert.equal(api.tickets('tasks')[0][1].ticket.to,'','A deleted destination cannot remain in a pending ticket');
+ assert.equal(api.tickets('tasks').length,0,'Deleting an unaccepted destination must withdraw the whole move');
+ assert.equal(task.folderId,'manual','Withdrawing a proposal must preserve the current placement');
  items.tasks.unshift(removedFolder);api.apply('tasks',items.tasks);
  assert.equal(api.tickets('tasks')[0][1].ticket.to,'folder:a');
  task.unavailable=true;api.apply('tasks',items.tasks);assert.equal(api.tickets('tasks').length,0);task.unavailable=false;task.folderId='folder:a';
