@@ -20,7 +20,7 @@ if(!baseline)runtime=runtime.replace('async function _sortingTransferSnapshotAsy
  window.__transferPerf.asyncCalls++;
  const report=args[2];args[2]=value=>{report(value);if(value>=5&&window.__transferMutation){const mutate=window.__transferMutation;window.__transferMutation=null;mutate();}};
  try{return await _sortingTransferSnapshotAsyncMeasured(...args);}
- finally{window.__transferPerf.buildSpan={elapsedMs:performance.now()-start,frames:beat.frames-frames,ticks:beat.ticks-ticks,yields:beat.yields-yields};}
+ finally{window.__transferPerf.buildSpan={start,elapsedMs:performance.now()-start,frames:beat.frames-frames,ticks:beat.ticks-ticks,yields:beat.yields-yields};}
 }\n async function _sortingTransferSnapshotAsyncMeasured(scope, checkpoint, progress) {`);
 if(!baseline)runtime=runtime.replace('async function _sortingTransferCodeAsync(snapshot, checkpoint, progress) {',`async function _sortingTransferCodeAsync(...args) {const start=performance.now(),beat=window.__transferBeat,frames=beat?.frames||0,ticks=beat?.ticks||0;try{return await _sortingTransferCodeAsyncMeasured(...args);}finally{window.__transferPerf.codeSpan={start,elapsedMs:performance.now()-start,frames:(beat?.frames||0)-frames,ticks:(beat?.ticks||0)-ticks};}}\n async function _sortingTransferCodeAsyncMeasured(snapshot, checkpoint, progress) {`);
 if(!baseline)runtime=runtime.replace('function _sortingTransferStateMatches(state) {',`function _sortingTransferStateMatches(state) {const result=_sortingTransferStateMatchesMeasured(state);if(!result){const now=_sortingTransferState();(window.__transferCacheMisses||=[]).push({at:performance.now(),oldRevision:state.revision,newRevision:now.revision,changedKeys:state.values.filter(([key,value])=>localStorage.getItem(key)!==value).map(([key,value])=>({key,oldLength:value?.length,newLength:localStorage.getItem(key)?.length}))});}return result;}\n function _sortingTransferStateMatchesMeasured(state) {`);
@@ -31,7 +31,10 @@ try {
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.addInitScript(textareaProbe=>{
    window.__transferPerf={calls:0,snapshotMs:0,asyncCalls:0};window.__transferLongTasks=[];window.__transferValueSets=[];
-   new PerformanceObserver(list=>window.__transferLongTasks.push(...list.getEntries().map(x=>({start:x.startTime,duration:x.duration,name:x.name})))).observe({type:'longtask',buffered:true});
+   const collectLongTasks=entries=>window.__transferLongTasks.push(...entries.map(x=>({start:x.startTime,duration:x.duration,name:x.name})));
+   const observer=new PerformanceObserver(list=>collectLongTasks(list.getEntries()));
+   observer.observe({type:'longtask',buffered:true});
+   window.__readTransferLongTasks=()=>{collectLongTasks(observer.takeRecords());return window.__transferLongTasks;};
    const descriptor=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');
    Object.defineProperty(HTMLTextAreaElement.prototype,'value',{...descriptor,set(value){const started=performance.now(),exportField=this.getAttribute('aria-label')==='Код экспорта';if(exportField)window.__transferFullValue=value;const rendered=textareaProbe&&exportField?value.slice(0,32768):value;descriptor.set.call(this,rendered);if(exportField){const record={start:started,length:value.length,renderedLength:rendered.length,elapsedMs:performance.now()-started,nextRafMs:null};window.__transferValueSets.push(record);requestAnimationFrame(()=>record.nextRafMs=performance.now()-started);}}});
   },textareaProbe);
@@ -83,7 +86,12 @@ try {
   let build=null;
   if(!baseline){
    const start=await page.evaluate(()=>{
-    const now=performance.now(),beat=window.__transferBeat,panel=document.querySelector('.pena-transfer-panel');
+    const beat=window.__transferBeat,panel=document.querySelector('.pena-transfer-panel');
+    const ready=new MutationObserver(()=>{
+     if(panel.dataset.exportState==='ready'){beat.readyAt=performance.now();ready.disconnect();}
+    });
+    ready.observe(panel,{attributes:true,attributeFilter:['data-export-state']});
+    const now=performance.now();
     Object.assign(beat,{frames:0,ticks:0,inputEvents:0,maxGap:0,gaps:[],last:now});
     panel.querySelector('.pena-transfer-build').click();
     setTimeout(()=>{beat.queuedTimerRan=panel.dataset.exportState==='building';},0);
@@ -91,7 +99,8 @@ try {
    });
    await page.keyboard.press('Shift');
    await page.waitForFunction(()=>{const el=document.querySelector('[aria-label="Код экспорта"]');return el?.value.length>0;});
-   build=await page.evaluate(start=>({elapsedMs:performance.now()-start,...window.__transferBeat,...window.__transferPerf}),start);
+   build=await page.evaluate(start=>({start,elapsedMs:window.__transferBeat.readyAt-start,...window.__transferBeat,...window.__transferPerf}),start);
+   assert.ok(build.readyAt>=start,'The completed export must reach ready in the page');
    const span=build.buildSpan;
    assert.ok(span.elapsedMs<16||span.frames>0||span.ticks>0||span.yields>0,`A snapshot longer than one frame must yield: ${JSON.stringify(span)}`);
    if(count===10000){
@@ -112,7 +121,16 @@ try {
   }
   if(!baseline){assert.equal(copy.snapshotCalls,0,'Copy never regenerates the snapshot');assert.equal(copy.asyncCalls,0,'Copy never starts an async snapshot');}
   const beat=await page.evaluate(()=>{const p=window.__transferBeat;p.active=false;clearInterval(p.timer);return {frames:p.frames,ticks:p.ticks,inputEvents:p.inputEvents,maxGapMs:p.maxGap,gaps:p.gaps};});
-  const diagnostics=await page.evaluate(()=>({valueSets:window.__transferValueSets,longTasks:window.__transferLongTasks}));
+  const diagnostics=await page.evaluate(()=>({valueSets:window.__transferValueSets,longTasks:window.__readTransferLongTasks()}));
+  if(!baseline){
+   // A task can straddle two phases. Measure their union all the way to the
+   // ready UI, including preview rendering, without counting Playwright waits.
+   const maxBlocked=(start,end)=>Math.max(0,...diagnostics.longTasks.map(task=>
+    Math.min(end,task.start+task.duration)-Math.max(start,task.start)));
+   for(const span of [build.buildSpan,build.codeSpan])span.maxBlockedMs=maxBlocked(span.start,span.start+span.elapsedMs);
+   build.maxBlockedMs=maxBlocked(build.start,build.readyAt);
+   assert.ok(build.maxBlockedMs<200,`Export blocked the main thread for ${build.maxBlockedMs.toFixed(1)} ms (budget 200 ms)`);
+  }
   if(!baseline&&!textareaProbe&&!fullTextareaProbe){
    const calls=await page.evaluate(()=>window.__transferPerf.asyncCalls);
    if(process.argv.includes('--cache-delay'))await page.waitForTimeout(1200);
