@@ -3936,10 +3936,28 @@ try {
 	}, null, { timeout: 20000 });
 	const deepTaskCatalog = await page.evaluate(() => {
 		const tasks = JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks') || '[]').filter(item => item.type !== 'folder');
+		const oldTask = tasks.find(item => item.id === 'chat404');
+		const peer = tasks.find(item => item.id === 'chat405');
+		const recentById = new Map([
+			['chat405', {
+				id: 'chat405',
+				isTask: true,
+				lastMessageTs: Date.parse('2023-12-01T10:00:00Z'),
+				lastMessageTsSource: 'bitrix'
+			}]
+		]);
+		const dateOrder = window.__PENA_NATIVE_CATALOG__.selectRows({
+			items: [oldTask, peer],
+			recentById,
+			mode: 'tasks',
+			sortMode: 'date',
+			sortDirection: 'desc'
+		}).map(item => item.id);
 		return {
 			stored: tasks.length,
 			ids: tasks.map(item => item.id).sort(),
-			oldTask: tasks.find(item => item.id === 'chat404') || null,
+			oldTask,
+			dateOrder,
 			taskListCalls: window.nativeRestCalls.filter(call => call.method === 'tasks.task.list').length,
 			taskStarts: window.nativeRestCalls.filter(call => call.method === 'tasks.task.list' && !call.params?.order?.ID).map(call => call.start),
 			taskCursors: window.nativeRestCalls.filter(call => call.method === 'tasks.task.list' && call.params?.order?.ID === 'asc').map(call => call.params?.filter?.['>ID'])
@@ -3960,8 +3978,12 @@ try {
 		`Startup and manual refresh must each perform one complete ID-keyset crawl: ${JSON.stringify(deepTaskCatalog)}`);
 	assert.deepEqual(deepTaskCatalog.ids, exactDeepTaskIds,
 		`Multi-page task catalog lost or invented task identities: ${JSON.stringify(deepTaskCatalog)}`);
-	assert.equal(deepTaskCatalog.oldTask?.addedAt, Date.parse('2024-01-15T09:00:00.000Z'),
-		`Old task lost its real activity date and cannot be sorted chronologically: ${JSON.stringify(deepTaskCatalog.oldTask)}`);
+	assert.equal(deepTaskCatalog.oldTask?.taskId, '404');
+	assert.equal(deepTaskCatalog.oldTask.lastMessageTs, 0,
+		'A task activity date cannot give an archived dialog a message timestamp');
+	assert.equal(deepTaskCatalog.oldTask.lastMessageTsSource, '');
+	assert.deepEqual(deepTaskCatalog.dateOrder, ['chat405', 'chat404'],
+		'Catalog import time cannot promote the undated archived dialog');
 
 	await page.evaluate(() => localStorage.clear());
 	await page.goto(`${base}/tests/native-consistency-harness.html?mode=chats&nativeCatalog=1&nativeFirst=1&passThrough=1&headTtl=120&taskTtl=120&deepIdle=50`);
