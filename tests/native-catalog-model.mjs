@@ -282,6 +282,9 @@ function testSelectRows() {
 		sortDirection: 'desc'
 	});
 	assert.deepEqual(ids(explicitMissingDate), ['fresh', 'stale']);
+	assert.deepEqual(ids(selectRows({ ...base, items: [
+		{ id: 'imported', addedAt: 999, recentManaged: true }, { id: 'fresh', lastMessageTs: 10 }
+	] })), ['fresh', 'imported'], 'Import time is not a last-message timestamp');
 
 	const tieRows = selectRows({
 		...base,
@@ -340,6 +343,19 @@ function testSelectRows() {
 		['real-new', 'unknown'],
 		'rows without a date must stay at the end for ascending sort too'
 	);
+	const mixed = [
+		{ id: 'old', lastMessageTs: 100, nativeRecentRank: 0 },
+		{ id: 'rank-only', lastMessageTs: 900000, lastMessageTsSource: 'native-order', nativeRecentRank: 1 },
+		{ id: 'new', lastMessageTs: 200, nativeRecentRank: 2 }
+	];
+	for (const first of mixed) for (const second of mixed.filter(row => row !== first)) {
+		const items = [first, second, mixed.find(row => row !== first && row !== second)];
+		for (const direction of ['asc', 'desc']) {
+			const expected = direction === 'desc' ? ['new','rank-only','old'] : ['old','rank-only','new'];
+			assert.deepEqual(ids(selectRows({ ...base, items, sortDirection: direction })), expected,
+				'Mixed native ranks and message dates must be independent of catalog insertion order');
+		}
+	}
 }
 
 function testVirtualWindowAndAnchor() {

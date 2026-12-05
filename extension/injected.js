@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.23';
+	window.__ANITREC_RUNNING__ = '9.0.24';
 
-	const VER = '9.0.23';
+	const VER = '9.0.24';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -1840,7 +1840,7 @@
 		const lastText = displayLastText.toLowerCase();
 		const author = _extractDialogRecentMessageAuthor(entry, message);
 		const lastMessageTs = _parseDialogRecentDate(
-			message?.date || message?.date_create || entry?.date_update || entry?.date_last_activity || entry?.date
+			message?.date || message?.date_create || entry?.last_message_date || entry?.lastMessageDate
 		);
 		const chatType = String(entry?.chat?.type ?? entry?.type ?? '').trim();
 		const taskEntityType = String(
@@ -1940,7 +1940,10 @@
 			incoming.lastText = previous.lastText || String(previous.displayLastText).toLowerCase();
 		}
 		if (previous.messagePreviewResolved === true) incoming.messagePreviewResolved = true;
-		if (!incoming.lastMessageTs && previous.lastMessageTs) incoming.lastMessageTs = previous.lastMessageTs;
+		if (!incomingTs && previousTs) {
+			incoming.lastMessageTs = previousTs;
+			incoming.lastMessageTsSource = previous.lastMessageTsSource || '';
+		}
 		if (!incoming.lastAuthorId && previous.lastAuthorId) incoming.lastAuthorId = previous.lastAuthorId;
 		if (!incoming.lastAuthorName && previous.lastAuthorName) incoming.lastAuthorName = previous.lastAuthorName;
 		if (!incoming.lastAuthorAvatarUrl && previous.lastAuthorAvatarUrl) incoming.lastAuthorAvatarUrl = previous.lastAuthorAvatarUrl;
@@ -2536,7 +2539,8 @@
 				lastText: '',
 				displayLastText: '',
 				messagePreviewResolved: false,
-				lastMessageTs: Number(item?.addedAt) || 0,
+				lastMessageTs: Number(item?.lastMessageTs) || 0,
+				lastMessageTsSource: String(item?.lastMessageTsSource || ''),
 				lastMessageId: 0,
 				unreadCount: 0,
 				hasUnread: false,
@@ -3601,15 +3605,13 @@
 		_ensureDialogRecentMandatoryMeta(target, mandatory);
 		let changed = false;
 		const counterContext = _getDialogNativeCounterContext();
+		const pending = _getPendingDialogNativeCounters();
+		const requestStartedAt = Math.max(0, Number(snapshot.startedAt) || 0);
 		_getDialogRecentUniqueMeta(target).forEach(meta => {
 			const before = changedOnly ? [meta.unreadCount, meta.hasUnread, meta.hasLater, meta.hasMention] : null;
-			const beforeFreshness = changedOnly ? [meta.counterFetchedAt, meta.counterConfirmedAt, meta.counterStale] : null;
 			const markChanged = () => {
 				const statusChanged = before && ['unreadCount', 'hasUnread', 'hasLater', 'hasMention']
 					.some((field, index) => meta[field] !== before[index]);
-				if (changedOnly && !statusChanged) {
-					[meta.counterFetchedAt, meta.counterConfirmedAt, meta.counterStale] = beforeFreshness;
-				}
 				if (statusChanged) changed = true;
 				if ((!changedOnly || statusChanged) && target === _dialogRecentMeta && _dialogRecentRepositoryReady) {
 					_markDialogRecentRepositoryDirty(meta.id);
@@ -3625,15 +3627,14 @@
 			}
 			// A read, message or reminder observed while this request was pending
 			// is newer than its snapshot, even if the response arrived afterwards.
-			const requestStartedAt = Math.max(0, Number(snapshot.startedAt) || 0);
 			// Recent-list metadata can arrive during this same load with provisional
 			// counters. Only confirmed counter snapshots and actual user/native events
 			// outrank the dedicated counters endpoint.
-			const counterAt = Math.max(0, Number(meta.counterConfirmedAt) || 0,
-				_getPendingDialogNativeCounterAt(meta.id));
+			const id = normId(meta.id);
+			const pendingAt = pending?.ids.size ? pending.observedById.get(id) : pending?.observedAt;
+			const counterAt = Math.max(0, Number(meta.counterConfirmedAt) || 0, pendingAt || 0);
 			if (requestStartedAt > 0 ? counterAt >= requestStartedAt :
 				counterAt > Math.max(0, Number(snapshot.fetchedAt) || 0)) return;
-			const id = normId(meta.id);
 			const restId = normId(meta.restDialogId);
 			const sgChatId = /^sg(\d+)$/i.exec(id)?.[1];
 			const candidates = [id, restId, sgChatId ? `chat${sgChatId}` : ''].filter(Boolean);
@@ -3641,14 +3642,14 @@
 			const chatDomain = meta.entityKind === 'chat' || candidates.some(candidate => /^(?:chat|sg)\d+$/i.test(candidate));
 			const countsCovered = chatDomain ? snapshot.coverage?.chatCounts !== false : snapshot.coverage?.dialogCounts !== false;
 			const manualCovered = chatDomain ? snapshot.coverage?.chatManual !== false : snapshot.coverage?.dialogManual !== false;
-			const applyCounts = countsCovered && (snapshot.complete !== false || state?.countSeen === true);
-			const applyManual = manualCovered && (snapshot.complete !== false || state?.manualSeen === true);
-			// The legacy counter endpoint can omit an unread chat. Clear a cached
-			// notification only when its current native row also shows it as read.
-			if (changedOnly && (meta.hasUnread || meta.hasLater || meta.hasMention || Number(meta.unreadCount) > 0) &&
-				(!state || (!Number(state.unreadCount) && !state.manualUnread)) && !visibleReadIds?.has(id)) return;
+			// During reconciliation the endpoint may omit a chat or its reminder.
+			// An explicit zero is evidence even for a row outside the viewport.
+			const acceptOmission = snapshot.complete !== false && (!changedOnly || visibleReadIds?.has(id));
+			const applyCounts = countsCovered && (state?.countSeen === true || acceptOmission);
+			const applyManual = manualCovered && (state?.manualSeen === true || acceptOmission);
 			if (applyCounts) {
 				meta.unreadCount = Math.max(0, Number(state?.unreadCount) || 0);
+				if (meta.unreadCount === 0 && visibleReadIds?.has(id)) meta.hasMention = false;
 				meta.hasUnread = meta.unreadCount > 0 || !!meta.hasMention;
 			}
 			if (applyManual) meta.hasLater = !!state?.manualUnread;
@@ -3683,7 +3684,9 @@
 			const stored = id && _getDialogRecentMeta(id);
 			if (!stored) return false;
 			const visible = _getCachedDialogControlElementMeta(row);
-			return _isDialogControlUnreadMeta(stored) !== _isDialogControlUnreadMeta(visible);
+			return visible && normId(visible.id) === id && (
+				_isDialogControlUnreadMeta(stored) !== _isDialogControlUnreadMeta(visible) ||
+				(Number(stored.unreadCount) || 0) !== (Number(visible.unreadCount) || 0));
 		})) return;
 		_dialogCounterReconcileAttemptAt = Date.now();
 		const flight = _fetchDialogCounterSnapshot().then(snapshot => {
@@ -3696,7 +3699,8 @@
 			_getDialogNativeSourceRows(findContainer()).forEach(row => {
 				if (row.classList?.contains('pena-native-managed-row')) return;
 				const id = normId(getChatIdFromElement(row));
-				if (id && !_isDialogControlUnreadMeta(_getCachedDialogControlElementMeta(row))) visibleReadIds.add(id);
+				const visible = _getCachedDialogControlElementMeta(row);
+				if (id && visible && normId(visible.id) === id && !_isDialogControlUnreadMeta(visible)) visibleReadIds.add(id);
 			});
 			if (!_applyDialogCounterSnapshot(_dialogRecentMeta, snapshot, _getDialogRecentMandatoryItems(), true, visibleReadIds)) return;
 			_dialogRecentDataRevision += 1;
@@ -4316,8 +4320,9 @@
 			if (existing) {
 				if (!existing?.recentManaged) return;
 				const nextTitle = title || existing.title;
-				const nextAddedAt = Number(meta?.lastMessageTs) || Number(existing.addedAt) || Date.now();
-				const nextDateSource = String(meta?.lastMessageTsSource || existing.lastMessageTsSource || '');
+				const messageDate = Number(meta?.lastMessageTs) || 0;
+				const nextAddedAt = messageDate || Number(existing.addedAt) || Date.now();
+				const nextDateSource = String(meta?.lastMessageTsSource || '');
 				const rawNativeRank = Number(meta?.nativeRecentRank);
 				const nextNativeRank = Number.isFinite(rawNativeRank) && rawNativeRank >= 0
 					? rawNativeRank
@@ -4328,6 +4333,7 @@
 				if (
 					existing.title !== nextTitle ||
 					Number(existing.addedAt) !== nextAddedAt ||
+					(Number(existing.lastMessageTs) || 0) !== messageDate ||
 					String(existing.lastMessageTsSource || '') !== nextDateSource ||
 					(Number.isFinite(Number(existing.nativeRecentRank)) ? Number(existing.nativeRecentRank) : null) !== nextNativeRank ||
 					existing.dialogId !== nextDialogId ||
@@ -4337,7 +4343,7 @@
 				) {
 					existing.title = nextTitle;
 					existing.addedAt = nextAddedAt;
-					existing.lastMessageTs = nextAddedAt;
+					existing.lastMessageTs = messageDate;
 					existing.lastMessageTsSource = nextDateSource;
 					if (nextNativeRank == null) delete existing.nativeRecentRank;
 					else existing.nativeRecentRank = nextNativeRank;
@@ -5653,7 +5659,7 @@
 				timeTrackingEnabled,
 				lastMessageTs: Math.max(0, Number(previous.lastMessageTs) || taskActivityTs || 0),
 				lastMessageTsSource: previous.lastMessageTsSource || (taskActivityTs ? 'task-activity' : ''),
-				automationFacts: changedAfterRead ? {...previous.automationFacts} : window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(task, previous.automationFacts),
+				automationFacts: changedAfterRead ? previous.automationFacts : window.__PENA_NATIVE_CATALOG__.taskAutomationSnapshot(task),
 				taskCatalogFetchedAt: changedAfterRead ? previous.taskCatalogFetchedAt : fetchedAt,
 				availability: previous.availability === 'unavailable' ? 'unavailable' : 'available',
 				fetchedAt
@@ -9919,11 +9925,11 @@
 		}, Math.max(100, Number(delay) || 450));
 	}
 
-	function _getPendingDialogNativeCounterAt(dialogId) {
+	function _getPendingDialogNativeCounters() {
 		const pending = _dialogNativeStatusRefreshRequest;
 		if (!pending || pending.scopeKey !== _getDialogNativeExpectedAuditScopeKey(pending.mode) ||
-			!_isDialogNativeSourceGenerationCurrent(pending.mode, pending.container, pending.viewport, pending.sourceGeneration)) return 0;
-		return pending.ids.size ? (pending.observedById.get(normId(dialogId)) || 0) : pending.observedAt;
+			!_isDialogNativeSourceGenerationCurrent(pending.mode, pending.container, pending.viewport, pending.sourceGeneration)) return null;
+		return pending;
 	}
 
 	function _scheduleDialogNativeStatusRefresh(container = findContainer(), dialogIds = [], delay = 70) {
@@ -9968,6 +9974,7 @@
 			_invalidateDialogControlDomReadCache();
 			let changed = false;
 			let observedAt = 0;
+			const counterContext = _getDialogNativeCounterContext();
 			_getDialogNativeSourceRows(request.container).forEach(row => {
 				const id = normId(getChatIdFromElement(row));
 				if (!id || (request.ids.size && !request.ids.has(id))) return;
@@ -9977,7 +9984,7 @@
 				// A genuinely newer API/read event wins over a delayed DOM snapshot.
 				if (Number(previous.counterConfirmedAt) > eventAt) return;
 				const domMeta = getItemMeta(row);
-				const nativeCounter = _getDialogNativeCounterMeta(id);
+				const nativeCounter = _getDialogNativeCounterMeta(id, counterContext);
 				const meta = Object.assign({}, domMeta, nativeCounter);
 				if (!meta || normId(meta.id) !== id) return;
 				const reminderRemoved = !meta.hasLater && !meta.hasUnread && !meta.hasMention &&
@@ -9993,13 +10000,14 @@
 				};
 				const rowChanged = previous.unreadCount !== next.unreadCount || previous.hasUnread !== next.hasUnread ||
 					previous.hasLater !== next.hasLater || previous.hasMention !== next.hasMention;
-				if (!rowChanged) return;
-				observedAt = Math.max(observedAt, Number(meta.observedAt) || Date.now());
+				// Even an unchanged read supersedes a REST request already in flight.
 				Object.assign(previous, next, {
-					counterFetchedAt: Number(meta.observedAt) || observedAt,
-					counterConfirmedAt: Number(meta.observedAt) || observedAt,
+					counterFetchedAt: eventAt,
+					counterConfirmedAt: eventAt,
 					counterStale: false
 				});
+				if (!rowChanged) return;
+				observedAt = Math.max(observedAt, eventAt);
 				if (_dialogRecentRepositoryReady) _markDialogRecentRepositoryDirty(id);
 				changed = true;
 			});
@@ -10676,6 +10684,12 @@ function _rememberTaskMetaForDialogControlItem(item, meta) {
 
 	function hasMentionMarker(el) {
 		if (!el) return false;
+		if (!IS_OL_FRAME) {
+			// A chat title and the last-message preview can both contain mentions.
+			// Bitrix renders an unread mention as a separate recent-list badge.
+			const markers = el.querySelectorAll('.bx-im-list-recent-item__mention,.bx-im-list-recent-item__counter_mention');
+			return Array.from(markers).some(_isDialogControlLiveStatusElement);
+		}
 		const selector = [
 			'[class*="mention" i]',
 			'[title*="упом" i]',
@@ -13513,24 +13527,41 @@ if (_presetChannel) {
 		return list.map(({id,enabled,folderId,match,conditions})=>({id,enabled,folderId,match,conditions:conditions.map(({field,op,value,required})=>({field,op,value:model.automationFields[field]?.[1]==='ids'?(model.normalizeAutomationId(value)||value):value,required:required===true}))}));
 	}
 	function _dialogAutomationReviewRecords(before,rulesSig,model) {
-		let reviews = {};
-		const semanticOrder=signature=>JSON.stringify(_dialogAutomationSemanticRules(JSON.parse(signature),model).sort((a,b)=>String(a.id).localeCompare(String(b.id))));
+		if (!before) return {};
 		const canonicalFacts=signature=>model.automationFactsSignature(JSON.parse(signature));
 		try {
 			const journal=JSON.parse(before);
-			// Reordering reevaluates the winner, but must not erase skipped proposals
-			// or an outstanding removal when unrelated lower rules change places.
-			if(journal.rulesSig===rulesSig||semanticOrder(journal.rulesSig)===semanticOrder(rulesSig)){
-				reviews=journal.records||{};
-				if(journal.factsOrderVersion!==2)for(const record of Object.values(reviews)){
+			const reviews=journal.records||{};
+			let keepRecord=null;
+			if (journal.rulesSig!==rulesSig) {
+				const previous=_dialogAutomationSemanticRules(JSON.parse(journal.rulesSig),model);
+				const next=new Map(JSON.parse(rulesSig).map(rule=>[rule.id,JSON.stringify(rule)]));
+				const unchanged=new Set(previous.filter(rule=>next.get(rule.id)===JSON.stringify(rule)).map(rule=>rule.id));
+				// Reordering preserves the journal. Editing other rules preserves a skip
+				// until the current decision and its inputs have been checked below.
+				if (unchanged.size!==previous.length || unchanged.size!==next.size) {
+					const stableFolders=new Set(previous.filter(rule=>rule.enabled).map(rule=>rule.folderId));
+					for (const rule of previous) if (rule.enabled && !unchanged.has(rule.id)) stableFolders.delete(rule.folderId);
+					keepRecord=record=>{
+						if (record.proposeRemoval===record.placement && stableFolders.has(record.placement)) return true;
+						const skippedRule=record?.dismissedSig && JSON.parse(record.dismissedSig)[3];
+						return unchanged.has(skippedRule);
+					};
+				}
+			}
+			if (keepRecord || journal.factsOrderVersion!==2) for(const [id,record] of Object.entries(reviews)){
+				try {
+					if (keepRecord && !keepRecord(record)) {delete reviews[id];continue;}
+					if (journal.factsOrderVersion===2) continue;
 					if(record.factsSig)record.factsSig=canonicalFacts(record.factsSig);
 					for(const [owner,key] of [[record,'dismissedSig'],[record.ticket,'signature']])if(owner?.[key]){
 						const signature=JSON.parse(owner[key]);signature[0]=canonicalFacts(signature[0]);owner[key]=JSON.stringify(signature);
 					}
-				}
+				} catch {delete reviews[id];}
 			}
+			return reviews;
 		} catch {}
-		return reviews;
+		return {};
 	}
 	function _dialogAutomationReview(previous,factsSig,decision,placement,title,rules) {
 		const target = decision?.folderId || '';
@@ -13546,7 +13577,7 @@ if (_presetChannel) {
 			try {
 				const [priorFacts, from, to, priorRule] = JSON.parse(record.dismissedSig);
 				if (from === placement && to === target) {
-					let same = priorFacts === factsSig;
+					let same = priorFacts === factsSig || (!target && record.proposeRemoval===placement);
 					if (!same && decision?.ruleId && priorRule === decision.ruleId) {
 						const winner = rules.find(rule => rule.id === priorRule);
 						const before = JSON.parse(priorFacts), after = JSON.parse(factsSig);
@@ -13622,7 +13653,7 @@ if (_presetChannel) {
 					if (previous) previous.ticket = null;
 					continue;
 				}
-				const record = _dialogAutomationReview(previous,factsSig,decision,item.folderId || '',facts.title,rules);
+				const record = _dialogAutomationReview(previous,factsSig,decision,item.folderId || '',facts.title || item.title || item.id,rules);
 				reviews[item.id] = record;
 				if ((item.awaitingFirstRule && target) || (record.ticket && config.autoAcceptTransfers === true)){
 					// Only an up-to-date proposal reaches here. Unknown task facts,
@@ -13910,6 +13941,32 @@ if (_presetChannel) {
 				if (scope === _getDialogTimeIdentityScopeKey()) _scheduleDialogAutomation();
 			}
 		}, 300);
+	}
+	function _dialogAutomationFolderLabels(items, segments) {
+		const groupNames = new Map(segments.map(segment => [segment.id, segment.title]));
+		const groupsByTitle = new Map(), folders = new Map();
+		for (const item of items) {
+			if (!_isDialogControlFolder(item)) continue;
+			const title = item.title || 'Без папки';
+			const group = groupNames.get(item.segmentId) || 'Без группы';
+			if (!groupsByTitle.has(title)) groupsByTitle.set(title, new Map());
+			const groups = groupsByTitle.get(title);
+			if (!groups.has(group)) groups.set(group, {count: 0});
+			const peers = groups.get(group);
+			peers.count++;
+			folders.set(item.id, {title, group, peers, position: peers.count});
+		}
+		return (from, to) => {
+			const source = folders.get(from), target = folders.get(to);
+			const sameName = (source?.title || 'Без папки') === (target?.title || 'Без папки');
+			const label = folder => {
+				if (!folder) return 'Без папки';
+				if (!sameName) return folder.title;
+				const ordinal = folder.peers.count > 1 ? `, папка ${folder.position}` : '';
+				return `${folder.title} (${folder.group}${ordinal})`;
+			};
+			return `${label(source)} → ${label(target)}`;
+		};
 	}
 	function _openDialogAutomation(defaultFolderId = '') {
 		if (document.querySelector('.pena-automation-overlay')) return;
@@ -14199,9 +14256,13 @@ if (_presetChannel) {
 				const items=_getDialogControlItemsForMode(ticketMode);
 				_applyDialogAutomation(ticketMode,items,null,null,true);
 				if(_dialogAutomationStorageErrors.has(_dialogAutomationKey(ticketMode)))autoStatus.textContent=_dialogAutomationStorageErrors.get(_dialogAutomationKey(ticketMode));
+				const pendingTickets = _dialogAutomationTickets(ticketMode);
+				if (!pendingTickets.length) continue;
+				const describeMove = _dialogAutomationFolderLabels(items, _getDialogControlSegments(ticketMode));
+				const rulesById = new Map(_readDialogAutomation(ticketMode).map(rule => [rule.id, rule]));
 				const taskIds = new Map(items.filter(item => item.taskId).map(item => [item.id, item.taskId]));
 				const shownRulesSig=JSON.parse(localStorage.getItem(_dialogAutomationKey(ticketMode)+'.review')||'{}').rulesSig;
-				for(const [id,record] of _dialogAutomationTickets(ticketMode)){
+				for(const [id,record] of pendingTickets){
 					ticketCount++;
 					const ticket=record.ticket,card=node('article',null,tickets);card.className='pena-automation-ticket';
 					const proposalIdentity=shownRulesSig+':'+ticket.signature;
@@ -14214,18 +14275,9 @@ if (_presetChannel) {
 					node('strong',label,titleLabel);
 					const entry={id,ticket,rulesSig:shownRulesSig,key:selectionKey,identity:proposalIdentity,mode:ticketMode,to:ticket.to,checkbox,card};entries.push(entry);
 					checkbox.addEventListener('change',()=>{if(checkbox.checked)selectedTickets.set(selectionKey,proposalIdentity);else selectedTickets.delete(selectionKey);updateSelection();});
-					const folderName=id=>items.find(item=>_isDialogControlFolder(item)&&item.id===id)?.title||'Без папки';
-					const sameName=folderName(ticket.from)===folderName(ticket.to);
-					const folderLabel=id=>{
-						const name=folderName(id);if(!sameName||!id)return name;
-						const folder=items.find(item=>_isDialogControlFolder(item)&&item.id===id);
-						const group=_getDialogControlSegments(ticketMode).find(group=>group.id===folder?.segmentId)?.title||'Без группы';
-						const peers=items.filter(item=>_isDialogControlFolder(item)&&item.title===name&&(_getDialogControlSegments(ticketMode).find(segment=>segment.id===item.segmentId)?.title||'Без группы')===group);
-						return `${name} (${group}${peers.length>1?`, папка ${peers.findIndex(item=>item.id===id)+1}`:''})`;
-					};
-					node('p',`${folderLabel(ticket.from)} → ${folderLabel(ticket.to)}`,card);
+					node('p',describeMove(ticket.from, ticket.to),card);
 					node('p',ticket.reason,card);
-					const rule=_readDialogAutomation(ticketMode).find(rule=>rule.id===ticket.ruleId);
+					const rule=rulesById.get(ticket.ruleId);
 					if(rule)node('p',`Правило: ${rule.name||'Без названия'}`,card);
 					const lockLabel=node('label',null,card);lockLabel.className='pena-automation-existing';
 					const lock=node('input',null,lockLabel);lock.type='checkbox';lock.checked=lockDrafts.get(ticketMode+':'+id)===proposalIdentity;
@@ -14523,7 +14575,7 @@ if (_presetChannel) {
 							const data=await _callBxRestMethod('tasks.task.get',{taskId:item.taskId},{timeoutMs:12000,isCurrent:current});
 							const task=_extractTaskRecordFromData(data);
 							if(current()&&before===identity(item)&&String(task?.id??task?.ID)===String(item.taskId))
-								previewFacts.set(item.id,{identity:before,facts:model.taskAutomationFacts(task,_dialogAutomationFacts(item))});
+								previewFacts.set(item.id,{identity:before,facts:model.taskAutomationSnapshot(task,item.id)});
 						}catch{} // Incomplete reads stay pending; they are never negative matches.
 					}));}finally{if(!saving)previewButton.disabled=false;}
 				}
@@ -14982,7 +15034,7 @@ if (_presetChannel) {
 				const task=_extractTaskRecordFromData(data), chatId=task?.CHAT_ID ?? task?.chatId ?? task?.chat?.id;
 				if (!current() || stamp!==factStamp(item) || String(task?.id??task?.ID)!==String(taskId) ||
 					(chatId && String(chatId).replace(/^chat/,'')!==item.id.replace(/^chat/,''))) return false;
-				fetched.set(item.id,{stamp,facts:model.taskAutomationFacts(task,_dialogAutomationFacts(item))});
+				fetched.set(item.id,{stamp,facts:model.taskAutomationSnapshot(task,item.id)});
 			}
 			return true;
 		}
@@ -23003,7 +23055,7 @@ if (_presetChannel) {
 			decorated.push({
 				item,
 				index,
-				date: Number(recent.lastMessageTs) || Number(item.addedAt) || 0,
+				date: Number(recent.lastMessageTs ?? item.lastMessageTs) || 0,
 				color: _getDialogControlAssignedColor(item, items)
 			});
 		});
@@ -25726,11 +25778,20 @@ if (_presetChannel) {
 		const filteredUnits = prefs.unreadOnly
 			? units.filter(unit => !_isDialogControlFolder(unit.root) || unit.children.length > 0)
 			: units;
-		const dialogDate = (item) => Number(liveMeta.get(item)?.lastMessageTs) || 0;
-		const dialogRank = (item) => liveOrder.get(normId(item?.id)) ?? (1000000 + (sourceIndex.get(item) || 0));
+		const dialogDate = item => {
+			const meta = liveMeta.get(item);
+			return meta?.lastMessageTsSource === 'native-order' ? 0 : Number(meta?.lastMessageTs) || 0;
+		};
+		const dialogRank = item => liveOrder.get(normId(item.id)) ?? Infinity;
 		const unitRank = (unit) => _isDialogControlFolder(unit.root)
-			? Math.min(...unit.children.map(dialogRank), 1000000 + unit.index)
+			? unit.children.reduce((first, child) => Math.min(first, dialogRank(child)), Infinity)
 			: dialogRank(unit.root);
+		const compareRanks = (left, right) => {
+			if (left === right) return 0;
+			if (!Number.isFinite(left)) return 1;
+			if (!Number.isFinite(right)) return -1;
+			return (right - left) * direction;
+		};
 		const colorRank = (item) => _getDialogControlAssignedColor(item, source);
 		const folderDate = (unit) => {
 			const dates = unit.children.map(dialogDate).filter(value => value > 0);
@@ -25758,14 +25819,14 @@ if (_presetChannel) {
 			if (prefs.sortMode === 'date') {
 				const aDate = unitDates.get(a);
 				const bDate = unitDates.get(b);
-				return compareDates(aDate, bDate) || ((unitRanks.get(a) - unitRanks.get(b)) * direction) || (a.index - b.index);
+				return compareDates(aDate, bDate) || compareRanks(unitRanks.get(a), unitRanks.get(b)) || (a.index - b.index);
 			}
 			if (prefs.sortMode === 'color') return compareColors(colorRank(a.root), colorRank(b.root)) || (a.index - b.index);
 			return a.index - b.index;
 		};
 		filteredUnits.sort(compare);
 		filteredUnits.forEach(unit => unit.children.sort((a, b) => {
-			if (prefs.sortMode === 'date') return compareDates(dialogDate(a), dialogDate(b)) || ((dialogRank(a) - dialogRank(b)) * direction);
+			if (prefs.sortMode === 'date') return compareDates(dialogDate(a), dialogDate(b)) || compareRanks(dialogRank(a), dialogRank(b));
 			return compareColors(colorRank(a), colorRank(b)) || ((sourceIndex.get(a) || 0) - (sourceIndex.get(b) || 0));
 		}));
 		return filteredUnits.flatMap(unit => _isDialogControlFolder(unit.root) ? [unit.root, ...unit.children] : [unit.root]);

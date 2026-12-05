@@ -58,6 +58,19 @@ check('Skipping completion survives a change of owner in a lower-priority rule',
 check('Disabling auto restores confirmation for subsequent changes',()=>{
  const f=fixture();f.config(true);f.apply();f.config(false,[{...titleRule,folderId:'folder:a'}]);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:b');assert.equal(f.tickets().length,1);
 });
+check('Editing an unrelated rule cannot silently accept an already skipped move',()=>{
+ const f=fixture(),done={...titleRule,id:'done',conditions:[{field:'status',op:'eq',value:'5'}]};
+ const owner={...titleRule,id:'owner',folderId:'folder:a',conditions:[{field:'responsibleId',op:'eq',value:'8'}]};
+ f.metas.get('chat1').automationFacts.status='5';f.config(false,[done]);f.apply();
+ const journal=JSON.parse(f.storage.get(f.key+'.review')),record=journal.records.chat1;
+ record.dismissedSig=record.ticket.signature;record.ticket=null;f.storage.set(f.key+'.review',JSON.stringify(journal));
+ for(const rules of [[done,owner],[{...owner,enabled:false},done],[done]]){
+  f.config(true,rules);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');assert.equal(f.tickets().length,0);
+ }
+ // A genuine change to the winning rule can propose a new move.
+ const edited={...done,conditions:[{field:'title',op:'eq',value:'Alpha'}]};
+ f.config(true,[edited]);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
+});
 check('Auto cannot move excluded dialogs, even after facts or priority changes',()=>{
  const f=fixture();f.apply();assert.equal(f.tickets().length,1);f.enabled(false);f.api.exclude('tasks',['chat1','folder:a','unknown']);
  assert.deepEqual(JSON.parse(f.storage.get(f.key+'.locks')),['chat1']);assert.equal(f.tickets().length,0);
@@ -96,6 +109,29 @@ check('Legacy skipped person facts survive scalar and member-order changes from 
 check('A dialog that stops matching is removed from its folder only under auto acceptance',()=>{
  const f=fixture();f.config(true);f.apply();f.config(false);f.metas.get('chat1').automationFacts.title='Beta';assert.equal(f.apply(),0);assert.equal(f.tickets()[0][1].ticket.to,'');
  f.config(true);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'');assert.equal(f.tickets().length,0);assert.equal(f.apply(),0);
+});
+check('An unrelated rule edit preserves pending and skipped removals, until a real destination wins',()=>{
+ for(const skip of [false,true]){
+  const f=fixture(),other={...titleRule,id:'other',folderId:'folder:a',conditions:[{field:'responsibleId',op:'eq',value:'8'}]};
+  f.config(true);f.apply();f.config(false);f.metas.get('chat1').automationFacts.title='Beta';f.apply();
+  const state=JSON.parse(f.storage.get(f.key+'.review')),record=state.records.chat1;
+  assert.equal(record.ticket.to,'');
+  if(skip){record.dismissedSig=record.ticket.signature;record.ticket=null;f.storage.set(f.key+'.review',JSON.stringify(state));}
+  for(const rules of [[titleRule,other],[titleRule],[titleRule,other]]){
+   f.config(skip,rules);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:b');
+   assert.equal(f.tickets().length,skip?0:1);
+   if(skip)assert.ok(JSON.parse(f.storage.get(f.key+'.review')).records.chat1.dismissedSig);
+  }
+  f.metas.get('chat1').automationFacts.responsibleId='8';f.config(true,[titleRule,other]);
+  assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:a');
+ }
+});
+check('A damaged legacy record cannot open another dialog’s skipped transfer',()=>{
+ const f=fixture();f.apply();const state=JSON.parse(f.storage.get(f.key+'.review')),record=state.records.chat1;
+ record.dismissedSig=record.ticket.signature;record.ticket=null;
+ state.factsOrderVersion=1;state.records.broken={factsSig:'invalid'};
+ f.storage.set(f.key+'.review',JSON.stringify(state));f.config(true);
+ assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');assert.equal(f.tickets().length,0);
 });
 check('Disabled extension, unavailable dialog and non-boolean imported flag cannot auto-move',()=>{
  const f=fixture();f.config(true);f.enabled(false);assert.equal(f.apply(),0);f.enabled(true);f.item.unavailable=true;assert.equal(f.apply(),0);delete f.item.unavailable;f.config('true');assert.equal(f.apply(),0);assert.equal(f.tickets().length,1);

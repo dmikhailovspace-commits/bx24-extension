@@ -23,6 +23,26 @@ const oldSortContext=vm.createContext({...sandbox});
 vm.runInContext(baseline,oldSortContext);
 const serialize=result=>JSON.stringify({groups:[...result.groupStatuses],folders:[...result.folderStatuses],segment:result.segmentStatus});
 const median=values=>[...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
+// The benchmark has no mounted rows. Equal dates then keep the input order.
+// The frozen reference still orders those ties by reverse insertion in descending mode.
+function dateOrder(items, visible, direction) {
+ const included = new Set(visible.map(item => item.id));
+ const groups = new Map(items.filter(item => item.type === 'folder').map(item => [item.id, []]));
+ const roots = [];
+ for (const item of items) {
+  if (!included.has(item.id)) continue;
+  (groups.get(item.folderId) || roots).push(item);
+ }
+ const dates = new Map();
+ for (const item of visible) if (item.type !== 'folder') dates.set(item, item.meta.lastMessageTs);
+ const sign = direction === 'asc' ? 1 : -1;
+ const compare = (a,b) => (Number(!dates.get(a)) - Number(!dates.get(b))) || ((dates.get(a) || 0) - (dates.get(b) || 0)) * sign;
+ for (const root of roots) {
+  const children = groups.get(root.id);
+  if (children) dates.set(root, dates.get(children.sort(compare)[0]) || 0);
+ }
+ return roots.sort(compare).flatMap(root => [root.id,...(groups.get(root.id) || []).map(item => item.id)]);
+}
 const report={scope:'Deterministic projection microbenchmark in Node; not device CPU percentage or live portal latency',runtimeSha256:createHash('sha256').update(source).digest('hex'),baselineCommit:'5b7bcc8205c8de7a3b415b40349522cc486809d5',cases:[]};
 const measure=fn=>{const times=[];let output,readCount;for(let i=0;i<9;i++){reads=0;const start=performance.now();output=fn();const ms=performance.now()-start;readCount=reads;if(i>=2)times.push(ms);}return {output,ms:median(times),metaReads:readCount};};
 for(const size of [1000,5000,10000]){
@@ -47,7 +67,8 @@ for(const size of [1000,5000,10000]){
   const prefs=()=>({sortMode,sortDirection,unreadOnly});sandbox._getDialogControlViewPrefs=prefs;oldSortContext._getDialogControlViewPrefs=prefs;
   const before=measure(()=>oldSortContext._getDialogControlItemsForView(items,index));
   const after=measure(()=>sandbox._getDialogControlItemsForView(items,index));
-  assert.deepEqual(Array.from(after.output,x=>x.id),Array.from(before.output,x=>x.id));
+  const expected = sortMode === 'date' ? dateOrder(items, before.output, sortDirection) : Array.from(before.output,x=>x.id);
+  assert.deepEqual(Array.from(after.output,x=>x.id),expected);
   assert.ok(after.metaReads<=size);
   if(sortMode==='date'&&!unreadOnly&&sortDirection==='desc')report.cases.push({operation:'date-sort',size,beforeMs:before.ms,afterMs:after.ms,beforeReads:before.metaReads,afterReads:after.metaReads});
  }

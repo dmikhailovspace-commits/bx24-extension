@@ -205,7 +205,7 @@
 		}
 		if (hasOwn(meta, 'lastMessageTsSource')) next.lastMessageTsSource = String(meta.lastMessageTsSource || '');
 		if (hasOwn(meta, 'nativeRecentRank')) {
-			const nativeRank = Number(meta.nativeRecentRank);
+			const nativeRank = meta.nativeRecentRank == null ? NaN : Number(meta.nativeRecentRank);
 			next.nativeRecentRank = Number.isFinite(nativeRank) && nativeRank >= 0 ? nativeRank : null;
 		}
 		if (hasOwn(meta, 'lastMessageId')) next.lastMessageId = Number(meta.lastMessageId) || 0;
@@ -307,9 +307,31 @@
 		return normalizeText(item?.color || '');
 	}
 
-	function rowDate(item) {
-		if (item && hasOwn(item, 'lastMessageTs')) return finiteTimestamp(item.lastMessageTs);
-		return item?.recentManaged ? finiteTimestamp(item.addedAt) : 0;
+	function sortByMessageDate(entries, direction) {
+		const byRank = (a, b) => {
+			if (a.nativeRank == null) return b.nativeRank == null ? a.index - b.index : 1;
+			if (b.nativeRank == null) return -1;
+			return (b.nativeRank - a.nativeRank) * direction || a.index - b.index;
+		};
+		const byDate = (a, b) => {
+			if (!a.date || !b.date) return Number(!a.date) - Number(!b.date) || a.index - b.index;
+			return (a.date - b.date) * direction || byRank(a, b);
+		};
+		if (!entries.some(entry => entry.rankOnly)) return entries.sort(byDate);
+
+		// Native-only rows occupy their physical slots. Sort all dated rows by
+		// message time across the other slots, even if a cached native rank is stale.
+		const dated = entries.filter(entry => entry.date && !entry.rankOnly).sort(byDate);
+		const slots = entries.sort((a, b) => {
+			if (!a.date || !b.date) return Number(!a.date) - Number(!b.date) || a.index - b.index;
+			if (a.nativeRank == null || b.nativeRank == null) {
+				// Without a native slot, confirmed messages stay ahead of rank-only rows.
+				return Number(b.nativeRank == null) - Number(a.nativeRank == null) || a.index - b.index;
+			}
+			return byRank(a, b);
+		});
+		let next = 0;
+		return slots.map(slot => slot.date && !slot.rankOnly ? dated[next++] : slot);
 	}
 
 	function selectRows(options) {
@@ -357,29 +379,22 @@
 				if (!haystack.includes(query)) continue;
 			}
 
-			const rawNativeRank = Number(row.nativeRecentRank ?? meta?.nativeRecentRank);
+			const rawNativeRank = row.nativeRecentRank ?? meta?.nativeRecentRank;
+			const rank = rawNativeRank == null ? NaN : Number(rawNativeRank);
+			const nativeRank = Number.isFinite(rank) && rank >= 0 ? rank : null;
+			const rankOnly = row.lastMessageTsSource === 'native-order';
 			selected.push({
 				row,
 				index,
-				date: rowDate(row),
-				dateSource: String(row.lastMessageTsSource || meta?.lastMessageTsSource || ''),
-				nativeRank: Number.isFinite(rawNativeRank) && rawNativeRank >= 0 ? rawNativeRank : null,
+				date: rankOnly && nativeRank == null ? 0 : finiteTimestamp(row.lastMessageTs),
+				rankOnly,
+				nativeRank,
 				color: assignedColor(row)
 			});
 		}
 
 		if (sortMode === 'date') {
-			selected.sort((left, right) => {
-				if (!left.date && !right.date) return left.index - right.index;
-				if (!left.date) return 1;
-				if (!right.date) return -1;
-				const bothReal = left.dateSource !== 'native-order' && right.dateSource !== 'native-order';
-				if (bothReal && left.date !== right.date) return (left.date - right.date) * direction;
-				if (left.nativeRank != null && right.nativeRank != null && left.nativeRank !== right.nativeRank) {
-					return (left.nativeRank - right.nativeRank) * -direction;
-				}
-				return left.index - right.index;
-			});
+			return sortByMessageDate(selected, direction).map(entry => entry.row);
 		} else if (sortMode === 'color') {
 			selected.sort((left, right) => {
 				if (!left.color && !right.color) return left.index - right.index;
@@ -520,6 +535,13 @@
 		const raw=String(value).trim();if(!/^\d+$/.test(raw))return '';
 		const id=raw.replace(/^0+(?=\d)/,'');
 		return id==='0'&&!allowZero?'':id;
+	}
+	// A REST read can omit fields. Carrying previous task values into this
+	// snapshot would certify them as current and could select the wrong folder.
+	function taskAutomationSnapshot(task, dialogId) {
+		const facts = taskAutomationFacts(task, {title:null});
+		if (dialogId) facts.kind = /^user\d+$/i.test(dialogId) ? 'personal' : 'group';
+		return facts;
 	}
 	function automationFactsSignature(facts) {
 		const entries=Object.entries(facts).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([field,value])=>{
@@ -718,7 +740,7 @@
 
 	return Object.freeze({
 		sortingTransfer, sortingTransferAsync, mergeSortingTransfer,
-		automationFields, taskAutomationFacts, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
+		automationFields, taskAutomationFacts, taskAutomationSnapshot, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
 		createPlacementIndex,
 		buildIndex,
 		mergeRecentItems,

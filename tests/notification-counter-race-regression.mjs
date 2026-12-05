@@ -5,7 +5,9 @@ import vm from 'node:vm';
 
 const source=readFileSync(process.env.PENA_COUNTER_SOURCE || new URL('../extension/injected.js',import.meta.url),'utf8');
 const names=['_fetchDialogCounterSnapshot','_applyDialogCounterSnapshot','_scheduleDialogCounterReconcile','_getDialogControlNotificationStatus'];
-if(source.includes('function _getPendingDialogNativeCounterAt(')) names.push('_getPendingDialogNativeCounterAt');
+for (const name of ['_getPendingDialogNativeCounters','_getPendingDialogNativeCounterAt']) {
+ if(source.includes('function '+name+'(')) names.push(name);
+}
 function extract(name) {
  const match=new RegExp('\\n\\t(?:async )?function '+name+'\\(').exec(source);
  assert.ok(match,name);
@@ -123,6 +125,26 @@ await phase('visible native unread survives omission from the legacy counter sna
   new Map(),true,new Set());
  assert.equal(changed,false);assert.equal(item.unreadCount,1);assert.equal(item.hasUnread,true);
 });
+await phase('explicit offscreen zero clears only the covered counter field',async()=>{
+ context._dialogRecentMeta.clear();
+ const item=record('chat1',4,100,{hasLater:true});
+ const partial={complete:false,coverage:{chatCounts:true,chatManual:false},startedAt:200,fetchedAt:300,
+  states:new Map([['chat1',{unreadCount:0,countSeen:true,manualSeen:false}]])};
+ assert.equal(context._applyDialogCounterSnapshot(context._dialogRecentMeta,partial,new Map(),true,new Set()),true);
+ assert.equal(item.unreadCount,0);assert.equal(item.hasUnread,false);assert.equal(item.hasLater,true);
+});
+await phase('confirmed unchanged read fences a slower old unread response without repainting',async()=>{
+ context._dialogRecentMeta.clear();const item=record('chat1',0,100);
+ assert.equal(context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{startedAt:300,fetchedAt:400}),new Map(),true,new Set()),false);
+ context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(6,{startedAt:200,fetchedAt:500}));
+ assert.equal(item.unreadCount,0);assert.equal(item.counterConfirmedAt,400);
+});
+await phase('a read row and a zero snapshot clear the cached mention',async()=>{
+ context._dialogRecentMeta.clear();const item=record('chat1',0,100,{hasMention:true,hasUnread:true});
+ context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{startedAt:300,fetchedAt:400}),new Map(),true,new Set(['chat1']));
+ assert.equal(item.hasMention,false);assert.equal(item.hasUnread,false);
+ assert.equal(context._getDialogControlNotificationStatus([{id:'chat1'}],new Map()).unreadCount,0);
+});
 await phase('lazy wake clears a restored stale badge once and skips healthy lists',async()=>{
  context._dialogRecentMeta.clear();now=10000;
  const stale=record('user605',1,500);
@@ -138,6 +160,7 @@ await phase('lazy wake clears a restored stale badge once and skips healthy list
  context._notifyDialogRecentCountersChanged=()=>paints++;
  context._getDialogNativeSourceRows=()=>[{classList:{contains:()=>false},id:'user605'}];
  context.getChatIdFromElement=row=>row.id;
+ context._getCachedDialogControlElementMeta=row=>({id:row.id,hasUnread:false,unreadCount:0});
  context._scheduleDialogCounterReconcile();
  context._scheduleDialogCounterReconcile();
  await context._dialogCounterReconcileFlight;
@@ -146,11 +169,15 @@ await phase('lazy wake clears a restored stale badge once and skips healthy list
  context._scheduleDialogCounterReconcile();assert.equal(requests,1,'The two-minute interval should suppress a second request');
  now+=120001;context._scheduleDialogCounterReconcile();await context._dialogCounterReconcileFlight;
  assert.equal(requests,1);assert.equal(writes,1);assert.equal(paints,1);
- context._getCachedDialogControlElementMeta=()=>({hasUnread:true,unreadCount:2});
+ context._getCachedDialogControlElementMeta=row=>({id:row.id,hasUnread:true,unreadCount:2});
  context._getDialogNativeSourceRows=()=>[{id:'user490'}];
  context._parseDialogCounterSnapshot=()=>({...snapshot(0,{fetchedAt:now}),states:new Map([['user490',{unreadCount:2,countSeen:true,manualSeen:true}]])});
  context._scheduleDialogCounterReconcile();await context._dialogCounterReconcileFlight;
  assert.equal(requests,2);assert.equal(clean.unreadCount,2);assert.equal(paints,2);
+ now+=120001;context._getCachedDialogControlElementMeta=row=>({id:row.id,hasUnread:true,unreadCount:5});
+ context._parseDialogCounterSnapshot=()=>({...snapshot(0,{fetchedAt:now}),states:new Map([['user490',{unreadCount:5,countSeen:true,manualSeen:true}]])});
+ context._scheduleDialogCounterReconcile();await context._dialogCounterReconcileFlight;
+ assert.equal(clean.unreadCount,5,'A missed 2-to-5 badge update must also reconcile');
  context._dialogRecentRepositoryReady=false;
 });
 const report={sourceSha256:createHash('sha256').update(source).digest('hex'),phases};

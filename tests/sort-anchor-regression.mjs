@@ -4,7 +4,10 @@ import {chromium} from 'playwright';
 import {startHarnessServer,collectPageErrors} from './lib/harness-server.mjs';
 const source=readFileSync(new URL('../extension/injected.js',import.meta.url),'utf8');
 const probe=source.replace('\tasync function boot() {', `\tasync function boot() {
-window.orderAudit={prefs:_getDialogControlViewPrefs,folder:_setDialogControlNativeActiveFolderId,items:_getDialogControlItems,save:_saveDialogControlItems,color:_setDialogControlItemColor,paint:_applyDialogControlNativeView,clear:_clearDialogControlNativeView,query:q=>{filters.query=q;_applyDialogControlNativeView();}};`);
+window.orderAudit={prefs:_getDialogControlViewPrefs,folder:_setDialogControlNativeActiveFolderId,items:_getDialogControlItems,save:_saveDialogControlItems,color:_setDialogControlItemColor,paint:_applyDialogControlNativeView,clear:_clearDialogControlNativeView,query:q=>{filters.query=q;_applyDialogControlNativeView();},
+ normalize:entry=>_normalizeDialogRecentMeta(entry).meta,merge:_mergeDialogRecentMessageState,
+ mandatory:_ensureDialogRecentMandatoryMeta,viewOrder:_getDialogControlItemsForView,
+ seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta)};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),report={phases:[]};
 try {for(const mode of ['chats','tasks']) {
  const page=await browser.newPage(),errors=collectPageErrors(page);
@@ -16,6 +19,27 @@ try {for(const mode of ['chats','tasks']) {
   await page.goto(`${server.baseUrl}/tests/native-consistency-harness.html?mode=${mode}&lazyNative=1&nativeCatalog=1&nativeFirst=1&passThrough=1&eager=0&catalogRows=20`);
   const host=page.locator('.test-host:not([hidden])'),rows=host.locator('.bx-im-list-recent-item__wrap'),row=id=>host.locator(`[data-id="${id}"]`);
   await page.locator('.pena-native-folder-switcher').waitFor();await page.waitForFunction(()=>window.__PENA_RECENT_SYNC__?.gateReady);
+  const dateEvidence = await page.evaluate(() => {
+   const first = '2024-01-02T03:04:05Z', updated = '2026-01-02T03:04:05Z';
+   const entry = {id:'chat910001', type:'chat'};
+   const normalize = data => orderAudit.normalize({...entry,...data});
+   const prior = normalize({message:{id:80,date:first}});
+   const details = normalize({last_message_id:80,date_update:updated,date_last_activity:updated});
+   const merged = orderAudit.merge(prior,details);
+   const next = orderAudit.merge(merged,normalize({message:{id:81,date:updated}}));
+   const mandatory = new Map(), item = {id:'chat910002',title:'Imported',addedAt:Date.parse(updated)};
+   orderAudit.mandatory(mandatory,new Map([[item.id,{item,mode:'chats'}]]));
+   const rows = ['chat910003','chat910004','chat910005'].map(id=>({id,title:id}));
+   rows.forEach((row,index)=>orderAudit.seed({...row,lastMessageTs:index===2?Date.parse(updated):Date.parse(first),
+    lastMessageTsSource:index===2?'native-order':'bitrix',nativeRecentRank:index}));
+   const nativeOrder = new Map(rows.map(row=>[row.id,null]));
+   return {sameMessage:merged.lastMessageTs,newMessage:next.lastMessageTs,imported:mandatory.get(item.id).lastMessageTs,
+    panel:orderAudit.viewOrder(rows,nativeOrder).map(row=>row.id)};
+  });
+  assert.deepEqual(dateEvidence,{
+   sameMessage:Date.parse('2024-01-02T03:04:05Z'),newMessage:Date.parse('2026-01-02T03:04:05Z'),imported:0,
+   panel:['chat910003','chat910004','chat910005']
+  },'Local import, rank capture and a detail update must not promote old dialogs');
   const ids=()=>rows.evaluateAll(rows=>rows.map(row=>row.dataset.id));
   const visual=()=>rows.evaluateAll(rows=>rows.filter(r=>r.getClientRects().length&&getComputedStyle(r).display!=='none').map(r=>({id:r.dataset.id,y:r.getBoundingClientRect().top})).sort((a,b)=>a.y-b.y).map(r=>r.id));
   await page.evaluate(()=>{

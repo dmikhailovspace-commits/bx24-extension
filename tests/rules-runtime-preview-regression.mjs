@@ -106,6 +106,18 @@ export async function verifyRulesRuntimePreview() {
   h.api.apply('tasks',h.items.tasks);assert.equal(h.api.tickets('tasks').length,1);
   h.api.receive('1',{});h.api.apply('tasks',h.items.tasks);assert.equal(h.api.tickets('tasks').length,0);assert.equal(item.folderId,'folder:b');
  });
+ await check('A fresh partial task response cannot confirm cached completion or a lower rule',async()=>{
+  const h=harness();h.rules([['status','eq','5'],['responsibleId','eq','7','folder:b']]);
+  const item=h.task({status:'5',responsibleId:'7'});
+  h.api.receive('1',{TITLE:'Current title'},{invalidate:true});
+  const run=h.next();assert.equal(h.requests.length,1);
+  h.requests.shift().resolve({task:{id:'1',title:'Current title',responsibleId:'7'}});await run.result;
+  assert.equal(h.api.apply('tasks',h.items.tasks),0);
+  assert.equal(item.folderId,undefined);assert.equal(h.api.tickets('tasks').length,0);
+  // The missing status must remain unresolved until the server supplies it.
+  h.api.receive('1',{STATUS:'3'});assert.equal(h.api.apply('tasks',h.items.tasks),1);
+  assert.equal(item.folderId,'folder:b');
+ });
  await check('A newly matching dialog already filed elsewhere requires confirmation',()=>{
   const h=harness();h.rules([['responsibleId','eq','7']]);const item=h.task({responsibleId:'8'},{folderId:'folder:b'});
   assert.equal(h.api.apply('tasks',h.items.tasks),0);assert.equal(h.api.tickets('tasks').length,0);

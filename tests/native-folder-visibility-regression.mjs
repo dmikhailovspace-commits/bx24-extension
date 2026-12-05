@@ -21,6 +21,7 @@ const probe = `
   view: _applyDialogControlNativeView,
   get: _getDialogRecentMeta,
   status: _scheduleDialogNativeStatusRefresh,
+  pendingStatus: () => !!_dialogNativeStatusRefreshRequest,
   prefs: _setDialogControlViewPrefs,
   save: _saveDialogControlItems, segments: _saveDialogControlSegments,
   group: _setDialogControlActiveSegmentId,
@@ -32,7 +33,7 @@ const probe = `
   getPrefs: _getDialogControlViewPrefs,
   counters: () => _syncDialogControlNativeCounterStatuses(_dialogControlNativeSwitcherNode, _getDialogControlItems()),
   notifyData: _notifyDialogRecentDataChanged,
-  snapshot: data => _applyDialogCounterSnapshot(_dialogRecentMeta, {..._parseDialogCounterSnapshot(data),startedAt:Date.now()-1}),
+  snapshot: (data,startedAt=Date.now()-1) => _applyDialogCounterSnapshot(_dialogRecentMeta, {..._parseDialogCounterSnapshot(data),startedAt}),
   busy: (kind, value) => {
    if(kind==='health') _dialogNativeHealthProbeActive=value;
    if(kind==='traversal') _dialogNativeOriginalScrollActive=value;
@@ -318,6 +319,37 @@ try {
    return {hidden,display:getComputedStyle(row).display};
   });
   assert.equal(result.hidden,'none');assert.notEqual(result.display,'none');
+ });
+ await scenario('mention in title or message preview cannot create an unread badge',async page=>{
+  const states=await page.evaluate(()=>{
+   const row=document.createElement('div');
+   row.className='bx-im-list-recent-item__wrap';row.dataset.id='chat225';
+   row.innerHTML='<span class="bx-im-chat-title__text" title="Упоминания бренда">Упоминания бренда</span>'+
+    '<div class="bx-im-list-recent-item__message_text"><span class="bx-im-mention">Дмитрий</span></div>';
+   document.body.append(row);
+   const status=()=>{folderProbe.invalidate();const meta=folderProbe.cached(row);return [meta.hasMention,meta.hasUnread];};
+   const text=status(),marker=document.createElement('span');marker.className='bx-im-list-recent-item__mention';
+   marker.innerHTML='<i class="bx-im-list-recent-item__mention-icon"></i>';row.append(marker);
+   const unread=status();marker.style.display='none';const hidden=status();row.remove();
+   return [text,unread,hidden];
+  });
+  assert.deepEqual(states,[[false,false],[true,true],[false,false]]);
+ });
+ await scenario('unchanged native read blocks an older counter response after the mutation queue drains',async page=>{
+  const startedAt=await page.evaluate(()=>{
+   const row=document.querySelector('.recent-host [data-id="chat225"]');
+   row.querySelectorAll('.bx-im-list-recent-item__counter_number,.bx-im-list-recent-item__mention').forEach(el=>el.remove());
+   const now=Date.now(),id='chat225';
+   folderProbe.seed({id,unreadCount:0,hasUnread:false,hasLater:false,hasMention:false,counterFetchedAt:now-1000,counterConfirmedAt:now-1000});
+   folderProbe.status(row.parentElement,[id],30);
+   return now-500;
+  });
+  await page.waitForFunction(()=>!folderProbe.pendingStatus());
+  const count=await page.evaluate(startedAt=>{
+   folderProbe.snapshot({CHAT:{225:6},DIALOG:{},CHAT_UNREAD:[],DIALOG_UNREAD:[]},startedAt);
+   return folderProbe.get('chat225').unreadCount;
+  },startedAt);
+  assert.equal(count,0);
  });
  for(const reminder of [false,true]) await scenario('confirmed '+(reminder?'reminder':'unread count')+' survives 45-second DOM fallback expiry',async page=>{
   const result=await page.evaluate(reminder=>{
