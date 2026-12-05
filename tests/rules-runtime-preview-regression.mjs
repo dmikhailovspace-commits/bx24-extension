@@ -118,6 +118,15 @@ export async function verifyRulesRuntimePreview() {
   h.api.receive('1',{STATUS:'3'});assert.equal(h.api.apply('tasks',h.items.tasks),1);
   assert.equal(item.folderId,'folder:b');
  });
+ await check('A detail response bound to another chat cannot release a dirty task or populate that chat',async()=>{
+  const h=harness();h.rules([['status','eq','5']]);
+  const item=h.task({status:'5'});
+  h.api.receive('1',{},{invalidate:true});
+  const run=h.next();assert.equal(h.requests.length,1);
+  h.requests.shift().resolve({task:{id:'1',chatId:'2',status:'5'}});await run.result;
+  assert.equal(h.metas.has('chat2'),false);assert.equal(h.api.apply('tasks',h.items.tasks),0);
+  assert.equal(item.folderId,undefined);assert.equal(h.api.tickets('tasks').length,0);
+ });
  await check('A newly matching dialog already filed elsewhere requires confirmation',()=>{
   const h=harness();h.rules([['responsibleId','eq','7']]);const item=h.task({responsibleId:'8'},{folderId:'folder:b'});
   assert.equal(h.api.apply('tasks',h.items.tasks),0);assert.equal(h.api.tickets('tasks').length,0);

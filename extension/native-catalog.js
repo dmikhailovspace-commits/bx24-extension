@@ -176,6 +176,11 @@
 		return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 	}
 
+	function parseNativeRank(value) {
+		if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+		return Number.isSafeInteger(value) && value >= 0 ? value : null;
+	}
+
 	function updateFromRecent(item, meta, canonicalId) {
 		const next = { ...item };
 		const preserved = {};
@@ -205,8 +210,7 @@
 		}
 		if (hasOwn(meta, 'lastMessageTsSource')) next.lastMessageTsSource = String(meta.lastMessageTsSource || '');
 		if (hasOwn(meta, 'nativeRecentRank')) {
-			const nativeRank = meta.nativeRecentRank == null ? NaN : Number(meta.nativeRecentRank);
-			next.nativeRecentRank = Number.isFinite(nativeRank) && nativeRank >= 0 ? nativeRank : null;
+			next.nativeRecentRank = parseNativeRank(meta.nativeRecentRank) ?? parseNativeRank(next.nativeRecentRank);
 		}
 		if (hasOwn(meta, 'lastMessageId')) next.lastMessageId = Number(meta.lastMessageId) || 0;
 		if (hasOwn(meta, 'lastReadMessageId')) next.lastReadMessageId = Number(meta.lastReadMessageId) || 0;
@@ -368,6 +372,10 @@
 			const meta = recentRecord?.meta || null;
 			if (!resolvedBelongsToMode(item, meta, mode)) continue;
 			const row = meta ? updateFromRecent(item, meta, id) : { ...item };
+			if (row.lastMessageTsSource === 'task-activity') {
+				row.lastMessageTs = 0;
+				delete row.lastMessageTsSource;
+			}
 			const effectiveSegmentId = String(row.segmentId || folderSegments.get(String(row.folderId || '')) || '');
 			if (filterSegment && effectiveSegmentId !== targetSegmentId) continue;
 			if (filterFolder && String(row.folderId || '') !== targetFolderId) continue;
@@ -379,9 +387,7 @@
 				if (!haystack.includes(query)) continue;
 			}
 
-			const rawNativeRank = row.nativeRecentRank ?? meta?.nativeRecentRank;
-			const rank = rawNativeRank == null ? NaN : Number(rawNativeRank);
-			const nativeRank = Number.isFinite(rank) && rank >= 0 ? rank : null;
+			const nativeRank = parseNativeRank(row.nativeRecentRank);
 			const rankOnly = row.lastMessageTsSource === 'native-order';
 			selected.push({
 				row,
@@ -741,7 +747,7 @@
 	return Object.freeze({
 		sortingTransfer, sortingTransferAsync, mergeSortingTransfer,
 		automationFields, taskAutomationFacts, taskAutomationSnapshot, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
-		createPlacementIndex,
+		createPlacementIndex, parseNativeRank,
 		buildIndex,
 		mergeRecentItems,
 		selectRows,

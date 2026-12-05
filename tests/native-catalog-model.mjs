@@ -8,6 +8,20 @@ const require = createRequire(import.meta.url);
 const catalog = require('../extension/native-catalog.js');
 
 {
+	for (const value of [undefined, null, '', ' ', false, -1, 0.5, '0x10', Infinity, NaN]) {
+		assert.equal(catalog.parseNativeRank(value), null);
+	}
+	assert.deepEqual([0, '0', 8, ' 17 '].map(catalog.parseNativeRank), [0,0,8,17]);
+	const item = {id:'chat1',nativeRecentRank:8};
+	for (const value of [null, '', ' ', '0']) {
+		const recent = new Map([['chat1',{id:'chat1',nativeRecentRank:value}]]);
+		const [row] = catalog.selectRows({items:[item], recentById:recent});
+		assert.equal(row.nativeRecentRank, value === '0' ? 0 : 8);
+		assert.equal(item.nativeRecentRank, 8);
+	}
+}
+
+{
 	const items = [
 		{id:'f1',type:'folder',segmentId:'mine'}, {id:'f2',type:'folder'},
 		{id:'a',folderId:'f1',segmentId:'other'}, {id:'b',folderId:'f2',segmentId:'mine'},

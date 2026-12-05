@@ -94,15 +94,28 @@ export async function verifyBulkReview({browser,server,source}){
    assert.equal(await page.evaluate(()=>bulkUI.items(bulkMode).find(i=>i.id===bulkIds[0]).folderId),'folder:bulk-a');
    await all.check();
    const beforeFailure=await page.evaluate(()=>bulkIds.map(id=>bulkUI.items(bulkMode).find(i=>i.id===id).folderId));
-   for(const failedKey of ['review','items']){
-    await page.evaluate(failedKey=>{
+   for (const [failedKey, action] of [
+    ['review','Подтвердить всё'], ['items','Подтвердить всё'],
+    ['review','Добавить в исключения'], ['locks','Добавить в исключения']
+   ]) {
+    const saved=await page.evaluate(failedKey=>{
+     const base=bulkUI.key(bulkMode);
+     const failed=failedKey==='items'?'pena.dialogControl.v1.'+bulkMode:base+'.'+failedKey;
      window.bulkRealSet=Storage.prototype.setItem;
-     Storage.prototype.setItem=function(key,value){if(failedKey==='review'?key===bulkUI.key(bulkMode)+'.review':key==='pena.dialogControl.v1.'+bulkMode)throw new DOMException('QA quota','QuotaExceededError');return bulkRealSet.call(this,key,value);};
+     Storage.prototype.setItem=function(key,value) {
+      if(key===failed)throw new DOMException('QA quota','QuotaExceededError');
+      return bulkRealSet.call(this,key,value);
+     };
+     return [localStorage.getItem(base+'.review'),localStorage.getItem(base+'.locks')];
     },failedKey);
-    await panel.getByRole('button',{name:'Подтвердить всё',exact:true}).click();
+    await panel.getByRole('button',{name:action,exact:true}).click();
     await page.waitForFunction(()=>!document.querySelector('.pena-automation-tickets[aria-busy]'));
-    assert.deepEqual(await page.evaluate(()=>bulkIds.map(id=>bulkUI.items(bulkMode).find(i=>i.id===id).folderId)),beforeFailure,failedKey+' failure cannot move selected items');
-    await page.evaluate(()=>{Storage.prototype.setItem=bulkRealSet;});
+    assert.deepEqual(await page.evaluate(()=>bulkIds.map(id=>bulkUI.items(bulkMode).find(i=>i.id===id).folderId)),beforeFailure);
+    assert.deepEqual(await page.evaluate(()=>{
+     Storage.prototype.setItem=bulkRealSet;
+     const base=bulkUI.key(bulkMode);
+     return [localStorage.getItem(base+'.review'),localStorage.getItem(base+'.locks')];
+    }),saved,failedKey+' failure must preserve proposals and exceptions');
    }
    await panel.getByRole('button',{name:'Подтвердить всё',exact:true}).click();
    await page.waitForFunction(()=>!document.querySelector('.pena-automation-tickets[aria-busy]'));
@@ -120,9 +133,9 @@ export async function verifyBulkReview({browser,server,source}){
    });
    await page.waitForFunction(()=>!document.querySelector('.pena-automation-tickets[aria-busy]'));
    assert.equal(await page.evaluate(key=>localStorage.getItem(key+'.review'),scoped.key),scoped.review,'Identity change stops the queued batch before any decision');
-   assert.deepEqual(errors,[]);results.push({mode,passed:true,cases:['similar folder IDs','partial confirmation','select all','bulk exclusions without moves','refresh preservation','changed proposal resets selection','stale action rejected','confirm all','fixed SVG pivot','mobile layout','journal quota','placement quota','external config confirmation','identity switch during batch']});
+   assert.deepEqual(errors,[]);results.push({mode,passed:true,cases:['similar folder IDs','duplicate folder labels','root label collision','partial confirmation','select all','bulk exclusions without moves','refresh preservation','changed proposal resets selection','stale action rejected','confirm all','fixed SVG pivot','mobile layout','journal quota','placement quota','exception journal quota','exception storage quota','external config confirmation','identity switch during batch']});
   }finally{await page.close();}
  }
  writeFileSync('tests/artifacts/bulk-review-ui.json',JSON.stringify({passed:true,results},null,2));
- console.log('PASS bulk review UI: both modes, 28 checks');
+ console.log(`PASS bulk review UI: both modes, ${results.reduce((sum,run)=>sum+run.cases.length,0)} checks`);
 }

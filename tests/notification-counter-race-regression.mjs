@@ -54,6 +54,74 @@ function record(id,count,at,extra={}) {
 function snapshot(count,extra={}) {
  return {complete:true,coverage:{chatCounts:true,chatManual:true},states:new Map([['chat1',{unreadCount:count,manualUnread:false,countSeen:true,manualSeen:true}]]),...extra};
 }
+await phase('unchanged native counters of 4000 known chats need no chat-model resolver calls',()=>{
+ const nativeMeta=vm.runInContext('('+extract('_getDialogNativeCounterMeta')+')',context);
+ context._normalizeDialogControlRestDialogId=id=>String(id).replace(/^user/,'');
+ const states=new Map(),catalog=new Map();let lookups=0;
+ const model={states,store:{getters:{'chats/get':id=>{lookups++;return id==='440'?{chatId:13}:null;}}}};
+ for(let i=1;i<=4000;i++){states.set(String(i),{count:i===13?2:0,later:false});catalog.set('chat'+i,{id:'chat'+i});}
+ for(const {id} of catalog.values()) assert.equal(nativeMeta(id,model).unreadCount,id==='chat13'?2:0);
+ assert.equal(lookups,0,'Native chat-model resolver calls for 4000 canonical chat IDs: '+lookups);
+ assert.equal(nativeMeta('user440',model).unreadCount,2);assert.equal(lookups,1);
+ context._dialogRecentMeta.set('chat13',{id:'chat13'});
+ assert.equal(nativeMeta('sg13',model),null,'A group without a model mapping cannot borrow the counter of an existing chat');
+ context._dialogRecentMeta.delete('chat13');
+ assert.equal(nativeMeta('sg13',model).unreadCount,2,'A lone group retains its numeric fallback');
+});
+await phase('a conflicting REST alias cannot borrow another dialog counter',()=>{
+ context._dialogRecentMeta.clear();
+ const first=record('chat19674',0,10,{restDialogId:'chat19675'});
+ const owner=record('chat19675',0,10);
+ const states=new Map([[owner.id,{countSeen:true,unreadCount:1}]]);
+ context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{states,startedAt:100,fetchedAt:300}));
+ assert.equal(first.unreadCount,0);assert.equal(owner.unreadCount,1);
+});
+for(const newestFirst of [true,false]) for(const newestValue of [0,1]) {
+ await phase('overlapping counter requests retain newer '+newestValue+' when it returns '+(newestFirst?'first':'last'),()=>{
+  context._dialogRecentMeta.clear();const item=record('chat1',4,50);
+  const first=snapshot(1-newestValue,{startedAt:100,fetchedAt:newestFirst?400:300});
+  const second=snapshot(newestValue,{startedAt:200,fetchedAt:newestFirst?300:400});
+  for(const response of newestFirst?[second,first]:[first,second]) context._applyDialogCounterSnapshot(context._dialogRecentMeta,response);
+  assert.equal(item.unreadCount,newestValue);assert.equal(item.counterFetchedAt,second.fetchedAt);
+ });
+}
+await phase('persisted confirmation fences an older request after catalog reload',()=>{
+ context._dialogRecentMeta.clear();const item=record('chat1',0,250);
+ context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(7,{startedAt:200,fetchedAt:400}));
+ assert.equal(item.unreadCount,0);
+ context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(2,{startedAt:350,fetchedAt:450}));
+ assert.equal(item.unreadCount,2);
+});
+await phase('CHAT_UNREAD and CHAT combine across a persisted catalog; a subsequent native read fences both',()=>{
+ const parse=vm.runInContext('('+extract('_parseDialogCounterSnapshot')+')',context);
+ context._findDialogCounterField=vm.runInContext('('+extract('_findDialogCounterField')+')',context);
+ context._dialogRecentMeta.clear();now=250;
+ const item=record('chat1',0,50);
+ context._applyDialogCounterSnapshot(context._dialogRecentMeta,{...parse({CHAT_UNREAD:[1]}),startedAt:200});
+ const restored=JSON.parse(JSON.stringify(item));context._dialogRecentMeta.set('chat1',restored);
+ now=400;context._applyDialogCounterSnapshot(context._dialogRecentMeta,{...parse({CHAT:{1:1}}),startedAt:100});
+ assert.equal(restored.unreadCount,1);assert.equal(restored.hasLater,true);
+ Object.assign(restored,{unreadCount:0,hasUnread:false,hasLater:false,counterConfirmedAt:500,counterFetchedAt:500});
+ now=600;
+ for(const fields of [{CHAT:{1:9}},{CHAT_UNREAD:[1]}]) context._applyDialogCounterSnapshot(context._dialogRecentMeta,{...parse(fields),startedAt:450});
+ assert.equal(restored.unreadCount,0);assert.equal(restored.hasLater,false);
+});
+for(const olderKind of ['count','manual','both']) for(const newerKind of ['count','manual','both']) {
+ await phase('partial coverage keeps independent clocks: '+olderKind+' then '+newerKind,()=>{
+  const reply=(kind,old,at)=>{
+   const countSeen=kind!=='manual',manualSeen=kind!=='count';
+   return {complete:kind==='both',coverage:{chatCounts:countSeen,chatManual:manualSeen},startedAt:old?100:200,fetchedAt:at,
+    states:new Map([['chat1',{countSeen,manualSeen,unreadCount:old?1:2,manualUnread:old}]])};
+  };
+  for(const newestFirst of [true,false]){
+   context._dialogRecentMeta.clear();const item=record('chat1',0,50);
+   const older=reply(olderKind,true,newestFirst?400:250),newer=reply(newerKind,false,newestFirst?250:400);
+   for(const data of newestFirst?[newer,older]:[older,newer]) context._applyDialogCounterSnapshot(context._dialogRecentMeta,data);
+   assert.equal(item.unreadCount,newerKind!=='manual'?2:olderKind!=='manual'?1:0);
+   assert.equal(item.hasLater,newerKind==='count'&&olderKind!=='count');
+  }
+ });
+}
 await phase('queued native counter event fences an older API response only for that dialog',async()=>{
  context._dialogRecentMeta.clear();now=2000;
  const first=record('chat1',0,500),other=record('chat2',7,500);
@@ -63,7 +131,7 @@ await phase('queued native counter event fences an older API response only for t
   context._applyDialogCounterSnapshot(context._dialogRecentMeta,old);
   assert.equal(first.counterConfirmedAt,500);assert.equal(first.unreadCount,0);assert.equal(other.unreadCount,2);
   context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{startedAt:1600,fetchedAt:2100}));
-  assert.equal(first.counterConfirmedAt,2100,'A genuinely newer counter snapshot must still apply');
+  assert.equal(first.counterConfirmedAt,1600,'A genuinely newer counter snapshot must still apply');
  } finally {context._dialogNativeStatusRefreshRequest=null;}
 });
 for(const invalid of ['identity','source']) await phase('queued event from another '+invalid+' cannot fence current counters',async()=>{
@@ -110,7 +178,7 @@ await phase('dedicated snapshot overrides provisional recent-list counts receive
  now=5200;release({data:snapshot(3)});
  context._applyDialogCounterSnapshot(context._dialogRecentMeta,await pending);
  assert.equal(context._dialogRecentMeta.get('chat1').unreadCount,3);
- assert.equal(context._dialogRecentMeta.get('chat1').counterConfirmedAt,5200);
+ assert.equal(context._dialogRecentMeta.get('chat1').counterConfirmedAt,5000);
 });
 await phase('out of order snapshots cannot roll back a newer counter or freshness watermark',async()=>{
  context._dialogRecentMeta.clear();record('chat1',5,6000);context._dialogRecentCountersAt=6000;
@@ -122,7 +190,7 @@ await phase('visible native unread survives omission from the legacy counter sna
  const item=record('chat1003',1,500);
  const changed=context._applyDialogCounterSnapshot(context._dialogRecentMeta,
   {complete:true,coverage:{chatCounts:true,chatManual:true},states:new Map(),startedAt:9000,fetchedAt:10000},
-  new Map(),true,new Set());
+  new Map(),true,new Map());
  assert.equal(changed,false);assert.equal(item.unreadCount,1);assert.equal(item.hasUnread,true);
 });
 await phase('explicit offscreen zero clears only the covered counter field',async()=>{
@@ -130,18 +198,18 @@ await phase('explicit offscreen zero clears only the covered counter field',asyn
  const item=record('chat1',4,100,{hasLater:true});
  const partial={complete:false,coverage:{chatCounts:true,chatManual:false},startedAt:200,fetchedAt:300,
   states:new Map([['chat1',{unreadCount:0,countSeen:true,manualSeen:false}]])};
- assert.equal(context._applyDialogCounterSnapshot(context._dialogRecentMeta,partial,new Map(),true,new Set()),true);
+ assert.equal(context._applyDialogCounterSnapshot(context._dialogRecentMeta,partial,new Map(),true,new Map()),true);
  assert.equal(item.unreadCount,0);assert.equal(item.hasUnread,false);assert.equal(item.hasLater,true);
 });
 await phase('confirmed unchanged read fences a slower old unread response without repainting',async()=>{
  context._dialogRecentMeta.clear();const item=record('chat1',0,100);
- assert.equal(context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{startedAt:300,fetchedAt:400}),new Map(),true,new Set()),false);
+ assert.equal(context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{startedAt:300,fetchedAt:400}),new Map(),true,new Map()),false);
  context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(6,{startedAt:200,fetchedAt:500}));
- assert.equal(item.unreadCount,0);assert.equal(item.counterConfirmedAt,400);
+ assert.equal(item.unreadCount,0);assert.equal(item.counterConfirmedAt,300);
 });
 await phase('a read row and a zero snapshot clear the cached mention',async()=>{
  context._dialogRecentMeta.clear();const item=record('chat1',0,100,{hasMention:true,hasUnread:true});
- context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{startedAt:300,fetchedAt:400}),new Map(),true,new Set(['chat1']));
+ context._applyDialogCounterSnapshot(context._dialogRecentMeta,snapshot(0,{startedAt:300,fetchedAt:400}),new Map(),true,new Map([['chat1',{id:'chat1'}]]));
  assert.equal(item.hasMention,false);assert.equal(item.hasUnread,false);
  assert.equal(context._getDialogControlNotificationStatus([{id:'chat1'}],new Map()).unreadCount,0);
 });

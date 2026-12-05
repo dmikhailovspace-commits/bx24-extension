@@ -198,6 +198,24 @@ try {
   await page.keyboard.press('Escape');
   await page.screenshot({path:'tests/artifacts/renamed-aggregate-'+mode+'.png'});
  },mode,true);
+ await scenario('native counters without an anchor API follow the rendered mention in both directions',async page=>{
+  const states=await page.evaluate(()=>{
+   const p=folderProbe,row=document.querySelector('.recent-host [data-id="chat225"]'), id='chat225';
+   row.querySelectorAll('.bx-im-list-recent-item__counter_number,[class*="mention"]').forEach(el=>el.remove());
+   const store={state:{counters:{collection:{225:{chatId:225,counter:0,isMarkedAsUnread:false}}}},getters:{},subscribe:()=>()=>{}};
+   window.BX.Messenger??={};window.BX.Messenger.v2={Application:{Core:{getStore:()=>store,getUserId:()=>window.BX.message('USER_ID')}}};
+   const result=[];
+   for(const visible of [false,true]){
+    p.seed({id,hasMention:!visible,hasUnread:!visible,hasLater:false,unreadCount:0});
+    if(visible){const marker=document.createElement('span');marker.className='bx-im-list-recent-item__mention';row.append(marker);}
+    p.invalidate();const live=p.merge(id,p.cached(row));
+    p.snapshot({CHAT:{225:0},DIALOG:{},CHAT_UNREAD:[],DIALOG_UNREAD:[]});
+    result.push([live.hasMention,live.hasUnread,p.get(id).hasMention,p.get(id).hasUnread]);
+   }
+   return result;
+  });
+  assert.deepEqual(states,[[false,false,false,false],[true,true,true,true]]);
+ });
  for(const mode of ['chats','tasks']) for(const reminder of [false,true]) await scenario(mode+' Messenger v2 '+(reminder?'reminder':'unread and mention')+' repairs a saved zero and survives the legacy REST projection',async page=>{
   await page.evaluate(()=>folderProbe.apply());
   await page.waitForFunction(()=>{const s=__PENA_NATIVE_PREFETCH__.status();return s.loadedModes.length>0&&!s.originalActive&&!s.modeLoadPending;});

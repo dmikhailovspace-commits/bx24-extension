@@ -6,8 +6,9 @@ const source=readFileSync(new URL('../extension/injected.js',import.meta.url),'u
 const probe=source.replace('\tasync function boot() {', `\tasync function boot() {
 window.orderAudit={prefs:_getDialogControlViewPrefs,folder:_setDialogControlNativeActiveFolderId,items:_getDialogControlItems,save:_saveDialogControlItems,color:_setDialogControlItemColor,paint:_applyDialogControlNativeView,clear:_clearDialogControlNativeView,query:q=>{filters.query=q;_applyDialogControlNativeView();},
  normalize:entry=>_normalizeDialogRecentMeta(entry).meta,merge:_mergeDialogRecentMessageState,
- mandatory:_ensureDialogRecentMandatoryMeta,viewOrder:_getDialogControlItemsForView,
- seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta)};`);
+ mandatory:_ensureDialogRecentMandatoryMeta,viewOrder:_getDialogControlItemsForView,taskRows:_mergeDialogTaskCatalogRows,
+ meta:_getDialogRecentMeta,restore:_dialogRecentRecordToMeta,migrate:_normalizeStoredDialogControlItems,
+ hydrate:_hydrateDialogControlItemsFromRecent,capture:_captureDialogNativeWindow,seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta)};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),report={phases:[]};
 try {for(const mode of ['chats','tasks']) {
  const page=await browser.newPage(),errors=collectPageErrors(page);
@@ -40,6 +41,39 @@ try {for(const mode of ['chats','tasks']) {
    sameMessage:Date.parse('2024-01-02T03:04:05Z'),newMessage:Date.parse('2026-01-02T03:04:05Z'),imported:0,
    panel:['chat910003','chat910004','chat910005']
   },'Local import, rank capture and a detail update must not promote old dialogs');
+  const rankEvidence=await page.evaluate(mode=>{
+   const merge=(prior,incoming)=>orderAudit.merge({nativeRecentRank:prior},{nativeRecentRank:incoming}).nativeRecentRank??null;
+   const row=document.querySelector('.test-host:not([hidden]) [data-id="chat5"]').cloneNode(true);
+   row.dataset.id='chat910006';
+   const target=new Map([[row.dataset.id,{id:row.dataset.id,nativeRecentRank:null}]]);
+   const state={mode:'chats',seen:new Set(),orderById:new Map(),nextNativeRank:17,startedAt:Date.now()};
+   orderAudit.capture(row.parentElement,target,state,0,[row]);
+   const saved={id:'chat910007',title:'Saved rank',recentManaged:true,nativeRecentRank:8};
+   orderAudit.items().push(saved);
+   const unknown='chat910008';
+   for(const id of [saved.id,unknown]) orderAudit.seed({id,displayTitle:id,isTask:mode==='tasks',nativeRecentRank:null});
+   orderAudit.hydrate(mode,{pruneMissing:false});
+   return {merges:[merge(null,undefined),merge(8,null),merge(8,' '),merge(8,0),merge(0,undefined)],
+    captured:target.get(row.dataset.id).nativeRecentRank,hydrated:[saved.nativeRecentRank,orderAudit.items().find(item=>item.id===unknown).nativeRecentRank??null]};
+  },mode);
+  assert.deepEqual(rankEvidence,{merges:[null,8,8,0,0],captured:17,hydrated:[8,null]},'Only an observed native rank can occupy a physical slot');
+  if(mode==='tasks'){
+   const taskOrder=await page.evaluate(()=>{
+    const changed='2026-12-05T10:00:00Z', sent=Date.parse('2026-12-04T10:00:00Z');
+    const stored={id:'chat19673',title:'Saved task',lastMessageTs:Date.parse(changed),lastMessageTsSource:'task-activity'};
+    const restored=orderAudit.restore({id:stored.id,mode:'tasks',state:stored,lastMessage:{date:stored.lastMessageTs}},'440');
+    const local={...stored};orderAudit.migrate([local]);
+    orderAudit.seed({id:'chat19675',isTask:true,lastMessageId:75,lastMessageTs:sent,lastMessageTsSource:'bitrix'});
+    orderAudit.taskRows([{ID:'674',CHAT_ID:'19674',CHANGED_DATE:changed},{ID:'675',CHAT_ID:'19675',ACTIVITY_DATE:changed}]);
+    const rows=['chat19674','chat19675'].map(id=>orderAudit.meta(id));
+    return {fresh:rows[0].lastMessageTs||0,existing:rows[1].lastMessageTs,restored:restored.lastMessageTs,
+     saved:local.lastMessageTs,panel:orderAudit.viewOrder(rows,new Map()).map(row=>row.id),
+     catalog:window.__PENA_NATIVE_CATALOG__.selectRows({items:[rows[0],stored,rows[1]],mode:'tasks',
+      recentById:new Map([[stored.id,{...stored,isTask:true}]])}).map(row=>row.id)};
+   });
+   assert.deepEqual(taskOrder,{fresh:0,existing:Date.parse('2026-12-04T10:00:00Z'),restored:0,saved:0,
+    panel:['chat19675','chat19674'],catalog:['chat19675','chat19674','chat19673']});
+  }
   const ids=()=>rows.evaluateAll(rows=>rows.map(row=>row.dataset.id));
   const visual=()=>rows.evaluateAll(rows=>rows.filter(r=>r.getClientRects().length&&getComputedStyle(r).display!=='none').map(r=>({id:r.dataset.id,y:r.getBoundingClientRect().top})).sort((a,b)=>a.y-b.y).map(r=>r.id));
   await page.evaluate(()=>{

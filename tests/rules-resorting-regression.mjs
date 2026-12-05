@@ -55,6 +55,17 @@ check('Skipping completion survives a change of owner in a lower-priority rule',
  f.metas.get('chat1').automationFacts.responsibleId='8';f.config(true,[done,owner]);
  assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');assert.equal(f.tickets().length,0);
 });
+check('A damaged entry cannot hide another proposal, including while the journal is read-only',()=>{
+ const f=fixture();f.apply();
+ const key=f.key+'.review',journal=JSON.parse(f.storage.get(key));
+ journal.records.chat999=null;f.storage.set(key,JSON.stringify(journal));f.quota(true);
+ assert.equal(f.tickets().length,1);assert.equal(f.apply(),0);assert.equal(f.tickets().length,1);
+ f.quota(false);
+ for(const invalid of ['broken', null, [], 4]){
+  journal.records.chat1=invalid;f.storage.set(key,JSON.stringify(journal));f.apply();
+  assert.equal(f.tickets().length,1);assert.equal(f.tickets()[0][0],'chat1');
+ }
+});
 check('Disabling auto restores confirmation for subsequent changes',()=>{
  const f=fixture();f.config(true);f.apply();f.config(false,[{...titleRule,folderId:'folder:a'}]);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:b');assert.equal(f.tickets().length,1);
 });
@@ -109,6 +120,15 @@ check('Legacy skipped person facts survive scalar and member-order changes from 
 check('A dialog that stops matching is removed from its folder only under auto acceptance',()=>{
  const f=fixture();f.config(true);f.apply();f.config(false);f.metas.get('chat1').automationFacts.title='Beta';assert.equal(f.apply(),0);assert.equal(f.tickets()[0][1].ticket.to,'');
  f.config(true);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'');assert.equal(f.tickets().length,0);assert.equal(f.apply(),0);
+});
+check('Concurrent status and unrelated rule changes preserve a previously applied destination',()=>{
+ const f=fixture(),done={...titleRule,id:'done',conditions:[{field:'status',op:'eq',value:'5'}]};
+ const unrelated={...titleRule,id:'elsewhere',folderId:'folder:a',conditions:[{field:'responsibleId',op:'eq',value:'999'}]};
+ const facts=f.metas.get('chat1').automationFacts;
+ Object.assign(facts,{status:'5',responsibleId:'7'});
+ f.config(true,[done]);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
+ facts.status='3';f.config(false,[done,unrelated]);assert.equal(f.apply(),0);
+ const tickets=f.tickets();assert.equal(tickets.length,1);assert.equal(tickets[0][1].ticket.to,'');
 });
 check('An unrelated rule edit preserves pending and skipped removals, until a real destination wins',()=>{
  for(const skip of [false,true]){

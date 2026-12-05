@@ -139,6 +139,11 @@ try{
   await page.waitForFunction(()=>reviewedIds.every(id=>perfApi.items('tasks').find(item=>item.id===id)?.folderId==='folder:perf-a')&&!document.querySelector('.pena-automation-tickets[aria-busy]'));
   assert.equal(await panel.locator('.pena-automation-ticket-heading input').count(),0);
  });
+ if (count === 4000) {
+  const confirm = phases.find(sample => sample.name === 'confirm-transfers');
+  // Includes opening the dialog and committing all 48 verified proposals.
+  assert.ok(confirm.storageBytes < 10 * 1024 * 1024, `Bulk confirmation wrote ${confirm.storageBytes} storage bytes`);
+ }
  assert.deepEqual(errors,[]);
 
 }finally{
