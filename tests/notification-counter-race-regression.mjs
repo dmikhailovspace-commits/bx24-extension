@@ -98,7 +98,12 @@ await phase('CHAT_UNREAD and CHAT combine across a persisted catalog; a subseque
  context._dialogRecentMeta.clear();now=250;
  const item=record('chat1',0,50);
  context._applyDialogCounterSnapshot(context._dialogRecentMeta,{...parse({CHAT_UNREAD:[1]}),startedAt:200});
- const restored=JSON.parse(JSON.stringify(item));context._dialogRecentMeta.set('chat1',restored);
+ for(const name of ['_serializeDialogRecentMeta','_dialogRecentMetaToRecord','_dialogRecentRecordToMeta']) vm.runInContext(extract(name),context);
+ context._normalizeDialogRecentAvatarUrl=url=>String(url||'');
+ context._DIALOG_RECENT_CACHE_STATUS_MAX_AGE_MS=60000;
+ const persisted=JSON.parse(JSON.stringify(context._dialogRecentMetaToRecord(item)));
+ const restored=context._dialogRecentRecordToMeta(persisted,'7');context._dialogRecentMeta.set('chat1',restored);
+ assert.equal(restored.counterManualConfirmedAt,200);
  now=400;context._applyDialogCounterSnapshot(context._dialogRecentMeta,{...parse({CHAT:{1:1}}),startedAt:100});
  assert.equal(restored.unreadCount,1);assert.equal(restored.hasLater,true);
  Object.assign(restored,{unreadCount:0,hasUnread:false,hasLater:false,counterConfirmedAt:500,counterFetchedAt:500});

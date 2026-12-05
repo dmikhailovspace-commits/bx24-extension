@@ -784,16 +784,20 @@ try {
   }, '?groupauthoravatar=1');
 
   await runScenario('group without its own avatar uses initials instead of the author', async page => {
-	await page.waitForFunction(() => !window.__PENA_RECENT_SYNC__?.detailsInFlight);
 	await revealManagedRow(page);
-	const row = page.locator('.pena-native-remote-row[data-id="chat9"]');
-	await row.waitFor({ state: 'visible' });
-	const state = await avatarState(row.locator('.pena-native-remote-avatar'));
+	const avatar = page.locator('.pena-native-remote-row[data-id="chat9"] .pena-native-remote-avatar');
+	await page.waitForFunction(() => window.__recentHarness.calls().some(call => call.method === 'im.dialog.get' && call.dialogId === 'chat9'));
+	assert.equal(await avatar.getAttribute('aria-busy'), 'true');
+	assert.equal((await avatarState(avatar)).src, '');
+	await page.evaluate(() => window.__recentHarness.releaseDetailGate());
+	await avatar.locator('.pena-native-remote-avatar-initials').waitFor({state:'visible'});
+	const state = await avatarState(avatar);
+	assert.equal(await avatar.getAttribute('aria-busy'), null);
 	assert.equal(state.src, '');
 	assert.equal(state.initialsHidden, false);
 	assert.doesNotMatch(state.initials, /\d/);
 	assert.doesNotMatch(state.src, /last-author-77\.png/);
-  }, '?groupnoavatar=1');
+  }, '?groupnoavatar=1&detailgateall=1');
 
 	await runScenario('short group payload resolves the chat avatar instead of the last author', async page => {
 		await page.waitForFunction(() => !window.__PENA_RECENT_SYNC__?.detailsInFlight);
