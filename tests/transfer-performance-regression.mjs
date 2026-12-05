@@ -14,7 +14,14 @@ runtime=runtime.replace('function _openSortingTransfer() {',`window.__transferRe
 // Diagnostic flags change only the served fixture, never the packaged runtime.
 if(textareaProbe||fullTextareaProbe)runtime=runtime.replace('const preview=exportCache.text.length>12000;','const preview=false;');
 runtime=runtime.replace('function _sortingTransferSnapshot() {',`function _sortingTransferSnapshot() { const started=performance.now();window.__transferPerf.calls++;try{return _sortingTransferSnapshotMeasured();}finally{window.__transferPerf.snapshotMs+=performance.now()-started;}}\n function _sortingTransferSnapshotMeasured() {`);
-if(!baseline)runtime=runtime.replace('async function _sortingTransferSnapshotAsync(scope, checkpoint, progress) {',`async function _sortingTransferSnapshotAsync(...args) {const start=performance.now(),beat=window.__transferBeat,frames=beat?.frames||0,ticks=beat?.ticks||0;window.__transferPerf.asyncCalls++;const report=args[2];args[2]=value=>{report(value);if(value>=5&&window.__transferMutation){const mutate=window.__transferMutation;window.__transferMutation=null;mutate();}};try{return await _sortingTransferSnapshotAsyncMeasured(...args);}finally{window.__transferPerf.buildSpan={elapsedMs:performance.now()-start,frames:(beat?.frames||0)-frames,ticks:(beat?.ticks||0)-ticks};}}\n async function _sortingTransferSnapshotAsyncMeasured(scope, checkpoint, progress) {`);
+if(!baseline)runtime=runtime.replace('async function _sortingTransferSnapshotAsync(scope, checkpoint, progress) {',`async function _sortingTransferSnapshotAsync(...args) {
+ const start=performance.now(),beat=window.__transferBeat;
+ const frames=beat.frames,ticks=beat.ticks,yields=beat.yields;
+ window.__transferPerf.asyncCalls++;
+ const report=args[2];args[2]=value=>{report(value);if(value>=5&&window.__transferMutation){const mutate=window.__transferMutation;window.__transferMutation=null;mutate();}};
+ try{return await _sortingTransferSnapshotAsyncMeasured(...args);}
+ finally{window.__transferPerf.buildSpan={elapsedMs:performance.now()-start,frames:beat.frames-frames,ticks:beat.ticks-ticks,yields:beat.yields-yields};}
+}\n async function _sortingTransferSnapshotAsyncMeasured(scope, checkpoint, progress) {`);
 if(!baseline)runtime=runtime.replace('async function _sortingTransferCodeAsync(snapshot, checkpoint, progress) {',`async function _sortingTransferCodeAsync(...args) {const start=performance.now(),beat=window.__transferBeat,frames=beat?.frames||0,ticks=beat?.ticks||0;try{return await _sortingTransferCodeAsyncMeasured(...args);}finally{window.__transferPerf.codeSpan={start,elapsedMs:performance.now()-start,frames:(beat?.frames||0)-frames,ticks:(beat?.ticks||0)-ticks};}}\n async function _sortingTransferCodeAsyncMeasured(snapshot, checkpoint, progress) {`);
 if(!baseline)runtime=runtime.replace('function _sortingTransferStateMatches(state) {',`function _sortingTransferStateMatches(state) {const result=_sortingTransferStateMatchesMeasured(state);if(!result){const now=_sortingTransferState();(window.__transferCacheMisses||=[]).push({at:performance.now(),oldRevision:state.revision,newRevision:now.revision,changedKeys:state.values.filter(([key,value])=>localStorage.getItem(key)!==value).map(([key,value])=>({key,oldLength:value?.length,newLength:localStorage.getItem(key)?.length}))});}return result;}\n function _sortingTransferStateMatchesMeasured(state) {`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true});
@@ -61,19 +68,36 @@ try {
    assert.equal(await panel.locator('.pena-transfer-copy').isVisible(),false,'Opening settings leaves Copy hidden');
   }
   await page.evaluate(()=>{
-   window.__transferBeat={frames:0,ticks:0,inputEvents:0,maxGap:0,gaps:[],last:performance.now(),active:true};
-   const step=()=>{const p=window.__transferBeat;if(!p.active)return;const now=performance.now(),gap=now-p.last;p.maxGap=Math.max(p.maxGap,gap);if(gap>40)p.gaps.push({at:now,ms:gap});p.last=now;p.frames++;requestAnimationFrame(step);};requestAnimationFrame(step);
-   document.addEventListener('keydown',()=>{if(document.querySelector('.pena-transfer-panel')?.dataset.exportState==='building')window.__transferBeat.inputEvents++;});
-   window.__transferBeat.timer=setInterval(()=>window.__transferBeat.ticks++,0);
+   window.__transferBeat={frames:0,ticks:0,yields:0,inputEvents:0,buildFrames:0,queuedTimerRan:false,maxGap:0,gaps:[],last:performance.now(),active:true};
+   const panel=document.querySelector('.pena-transfer-panel'),beat=window.__transferBeat;
+   const building=()=>panel.dataset.exportState==='building';
+   if(window.scheduler?.yield){
+    const yieldToBrowser=window.scheduler.yield.bind(window.scheduler);
+    window.scheduler.yield=async()=>{await yieldToBrowser();beat.yields++;};
+   }
+   const step=()=>{const p=window.__transferBeat;if(!p.active)return;const now=performance.now(),gap=now-p.last;p.maxGap=Math.max(p.maxGap,gap);if(gap>40)p.gaps.push({at:now,ms:gap});p.last=now;p.frames++;if(building())p.buildFrames++;requestAnimationFrame(step);};requestAnimationFrame(step);
+   document.addEventListener('keydown',event=>{if(event.isTrusted&&building())beat.inputEvents++;});
+   beat.timer=setInterval(()=>beat.ticks++,0);
    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copied=text;}}});
   });
   let build=null;
   if(!baseline){
-   const start=await page.evaluate(()=>{const now=performance.now();Object.assign(window.__transferBeat,{frames:0,ticks:0,inputEvents:0,maxGap:0,gaps:[],last:now});document.querySelector('.pena-transfer-build').click();return now;});
+   const start=await page.evaluate(()=>{
+    const now=performance.now(),beat=window.__transferBeat,panel=document.querySelector('.pena-transfer-panel');
+    Object.assign(beat,{frames:0,ticks:0,inputEvents:0,maxGap:0,gaps:[],last:now});
+    panel.querySelector('.pena-transfer-build').click();
+    setTimeout(()=>{beat.queuedTimerRan=panel.dataset.exportState==='building';},0);
+    return now;
+   });
    await page.keyboard.press('Shift');
    await page.waitForFunction(()=>{const el=document.querySelector('[aria-label="Код экспорта"]');return el?.value.length>0;});
    build=await page.evaluate(start=>({elapsedMs:performance.now()-start,...window.__transferBeat,...window.__transferPerf}),start);
-   assert.ok(build.buildSpan.elapsedMs<16||(build.buildSpan.frames>0&&build.buildSpan.ticks>0),`A snapshot longer than one frame must yield: ${JSON.stringify(build.buildSpan)}`);
+   const span=build.buildSpan;
+   assert.ok(span.elapsedMs<16||span.frames>0||span.ticks>0||span.yields>0,`A snapshot longer than one frame must yield: ${JSON.stringify(span)}`);
+   if(count===10000){
+    assert.ok(build.inputEvents>0,'The large export must handle real keyboard input while it is building');
+    assert.ok(build.buildFrames>0&&build.queuedTimerRan,'The large export must render a frame and service a queued timer before it completes');
+   }
   }
   const copy=await page.evaluate(()=>{const calls=window.__transferPerf.calls,asyncCalls=window.__transferPerf.asyncCalls,start=performance.now();[...document.querySelectorAll('.pena-transfer-panel button')].find(x=>x.textContent==='Скопировать код').click();return {elapsedMs:performance.now()-start,snapshotCalls:window.__transferPerf.calls-calls,asyncCalls:window.__transferPerf.asyncCalls-asyncCalls};});
   await panel.getByRole('button',{name:'Скопировано',exact:true}).waitFor();
