@@ -69,6 +69,7 @@ await phase('numeric totals need message counts; unread, later and mention flags
  assert.equal(status.hasUnread,true);assert.equal(status.hasLater,true);assert.equal(status.hasMention,true);
 });
 await phase('unchanged native counters of 4000 known chats need no chat-model resolver calls',()=>{
+ context._getDialogNativeCounterChatId=vm.runInContext('('+extract('_getDialogNativeCounterChatId')+')',context);
  const nativeMeta=vm.runInContext('('+extract('_getDialogNativeCounterMeta')+')',context);
  context._normalizeDialogControlRestDialogId=id=>String(id).replace(/^user/,'');
  const states=new Map(),catalog=new Map();let lookups=0;

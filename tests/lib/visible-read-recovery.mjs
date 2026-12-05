@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 export async function checkVisibleReadRecovery(source) {
-  const start = source.indexOf('\n\tfunction _bindDialogVisibleReadRecovery(');
+  const start = source.indexOf('\n\tfunction _watchDialogReadCounter(');
   assert(start >= 0, 'Viewport read recovery must exist');
   const end = source.indexOf('\n\tfunction _getDialogNativeCounterMeta(', start);
   const code = source.slice(start, end);
@@ -29,16 +29,15 @@ export async function checkVisibleReadRecovery(source) {
       'counters/getCounterByChatId': () => state.counter
     }, async dispatch(type, payload) {
       calls.push({ type, payload: structuredClone(payload) });
-      if (type === 'counters/setCounter') { state.counter = payload.counter; context.readRevision++; }
+      if (type === 'counters/setCounter') state.counter = payload.counter;
       if (type === 'messages/readMessages') for (const m of messages.values()) if (m.chatId === payload.chatId && m.id <= payload.messageIds[0]) m.unread = false;
       if (type === 'chats/update') proxy.dialog.lastReadId = payload.fields.lastId;
       if (type === 'messages/anchors/removeAnchor') {
         const list = store.state.messages.anchors.anchors;
         const index = list.indexOf(payload.anchor); if (index >= 0) list.splice(index, 1);
-        context.readRevision++;
       }
     } };
-    const context = { userId: '7', host: 'portal', store, readRevision: 0,
+    const context = { userId: '7', host: 'portal', store,
       core: { getUserId: () => flags.user, getStore: () => store },
       BXNS: { Messenger: { v2: { Const: { EventType: { dialog: { onMessageIsVisible: 'visible' } }, RestMethod: { imV2AnchorRead: 'anchor.read' } },
         Lib: { runAction: async (method, payload) => { calls.push({ type: method, payload }); return {}; } }
@@ -60,8 +59,12 @@ export async function checkVisibleReadRecovery(source) {
     };
     vm.createContext(sandbox); vm.runInContext(code, sandbox);
     const recovery = sandbox._bindDialogVisibleReadRecovery(context);
+    const emitCounter = payload => {
+      context.readCounterObservers?.forEach(observe => observe({type: 'counters/setCounters', payload}));
+      recovery.schedule();
+    };
     const tick = async () => { const pending = [...timers.values()]; timers.clear(); for (const fn of pending) fn(); await flush(); };
-    return { sandbox, state, flags, calls, anchors, messages, instance, proxy, context, store, timers, listeners, events, recovery, tick,
+    return { sandbox, state, flags, calls, anchors, messages, instance, proxy, context, store, timers, listeners, events, recovery, tick, emitCounter,
       advance: () => { time += 31000; } };
   }
   async function phase(name, run) { await run(); phases.push(name); }
@@ -102,6 +105,104 @@ export async function checkVisibleReadRecovery(source) {
     f.messages.get(10).unread = false; f.anchors.splice(0, 1); await f.tick();
     assert.equal(f.calls[0].type, 'im.dialog.read'); f.recovery.dispose();
   });
+  await phase('Activity in another chat cannot keep an acknowledged read badge alive', async () => {
+    const f = fixture();
+    f.anchors.length = 0;
+    f.messages.get(90).unread = false;
+    let acknowledge;
+    f.sandbox._callBxRestMethod = () => new Promise(resolve => { acknowledge = resolve; });
+    await f.tick();
+    f.emitCounter({ chatId: 2 });
+    acknowledge({ dialogId: 'chat1', lastId: 50, counter: 0 });
+    await flush();
+    assert.equal(f.state.counter, 0, 'Another chat changed while Bitrix acknowledged reading chat1');
+    f.recovery.dispose();
+  });
+  await phase('A new viewport boundary reached during a read is processed once', async () => {
+    const f = fixture(), boundaries = [];
+    f.anchors.length = 0;
+    let acknowledge;
+    f.sandbox._callBxRestMethod = async (_method, params) => {
+      boundaries.push(params.MESSAGE_ID);
+      if (params.MESSAGE_ID === 50) return new Promise(resolve => { acknowledge = resolve; });
+      return { dialogId: 'chat1', lastId: 90, counter: 0 };
+    };
+    await f.tick();
+    f.state.visible = [90];
+    for (let i = 0; i < 10; i++) f.events.get('visible')();
+    acknowledge({ dialogId: 'chat1', lastId: 50, counter: 1 });
+    await flush(); await f.tick(); await f.tick();
+    assert.deepEqual(boundaries, [50, 90]);
+    assert.equal(f.state.counter, 0);
+    assert.equal(f.timers.size, 0);
+    f.recovery.dispose();
+  });
+  await phase('A zero below a known unread message preserves that badge without polling', async () => {
+    const f = fixture();
+    f.anchors.length = 0;
+    let requests = 0;
+    f.sandbox._callBxRestMethod = async () => {
+      requests++;
+      return { dialogId: 'chat1', lastId: 50, counter: 0 };
+    };
+    await f.tick(); await f.tick(); await f.tick();
+    assert.equal(f.state.counter, 2);
+    assert.equal(f.messages.get(90).unread, true);
+    assert.equal(requests, 1);
+    assert.equal(f.timers.size, 0);
+    f.recovery.dispose();
+  });
+  await phase('A new unread message can reach the message store before the counter or dialog header', async () => {
+    for (const [chatId, acknowledgedThrough, expectedCount] of [[1,50,2],[2,50,0],[1,91,0]]) {
+      const f = fixture();
+      f.anchors.length = 0;
+      f.messages.delete(90);
+      f.proxy.dialog.lastMessageId = 50;
+      let acknowledge;
+      f.sandbox._callBxRestMethod = () => new Promise(resolve => { acknowledge = resolve; });
+      await f.tick();
+      f.messages.set(91, {id:91, chatId, unread:true});
+      acknowledge({dialogId:'chat1', lastId:acknowledgedThrough, counter:0});
+      await flush();
+      assert.equal(f.state.counter, expectedCount, `Message in chat ${chatId}; read through ${acknowledgedThrough}`);
+      assert.equal(f.messages.get(91).unread, true, 'A partial viewport read never marks the later message locally');
+      f.recovery.dispose();
+    }
+  });
+  await phase('A superseded read retries once when the same visible range still needs attention', async () => {
+    const f = fixture();
+    f.anchors.length = 0;
+    let acknowledge, requests = 0;
+    f.sandbox._callBxRestMethod = async () => {
+      if (++requests === 1) return new Promise(resolve => { acknowledge = resolve; });
+      return { dialogId: 'chat1', lastId: 50, counter: 1 };
+    };
+    await f.tick();
+    f.emitCounter({ chatId: 1 });
+    acknowledge({ dialogId: 'chat1', lastId: 50, counter: 0 });
+    await flush();
+    assert.equal(f.state.counter, 2, 'The late response must preserve the newer evidence');
+    await f.tick(); await f.tick();
+    assert.equal(requests, 2);
+    assert.equal(f.state.counter, 1);
+    assert.equal(f.context.readCounterObservers.size, 0);
+    assert.equal(f.timers.size, 0);
+    f.recovery.dispose();
+  });
+  await phase('Unloading the native counter module during a read leaves the badge intact', async () => {
+    const f = fixture();
+    f.anchors.length = 0;
+    let acknowledge;
+    f.sandbox._callBxRestMethod = () => new Promise(resolve => { acknowledge = resolve; });
+    await f.tick();
+    f.store.getters['counters/getCounterByChatId'] = () => { throw Error('Store unloaded'); };
+    f.emitCounter({ chatId: 2 });
+    acknowledge({ dialogId: 'chat1', lastId: 50, counter: 0 });
+    await flush();
+    assert.equal(f.state.counter, 2);
+    assert.equal(f.context.readCounterObservers.size, 0);
+    f.recovery.dispose();
+  });
   await phase('Scrolling a settled read dialog skips layout until a new anchor arrives', async () => {
     const f = fixture();
     await f.tick();
@@ -122,11 +223,16 @@ export async function checkVisibleReadRecovery(source) {
     f.context.BXNS.Messenger.v2.Lib.runAction = async () => { throw Error('offline'); };
     await f.tick(); assert.equal(f.anchors.length, 3); f.recovery.dispose();
   });
-  for (const mutation of ['new-counter', 'switch-dialog', 'switch-user', 'unmount', 'dispose']) await phase(`Late acknowledgement preserves ${mutation}`, async () => {
+  for (const mutation of ['new-counter', 'counter-restored', 'new-last-message', 'switch-dialog', 'switch-user', 'unmount', 'dispose']) await phase(`Late acknowledgement preserves ${mutation}`, async () => {
     const f = fixture(); let resolve;
     f.sandbox._callBxRestMethod = () => new Promise(done => { resolve = done; });
     await f.tick();
-    if (mutation === 'new-counter') { f.state.counter = 3; f.context.readRevision++; }
+    if (mutation === 'new-counter' || mutation === 'counter-restored') {
+      f.state.counter++;
+      f.emitCounter();
+      if (mutation === 'counter-restored') f.state.counter--;
+    }
+    if (mutation === 'new-last-message') f.proxy.dialog.lastMessageId = 100;
     if (mutation === 'switch-dialog') f.state.layout.entityId = 'chat2';
     if (mutation === 'switch-user') f.flags.user = '8';
     if (mutation === 'unmount') f.instance.isUnmounted = true;
@@ -134,7 +240,7 @@ export async function checkVisibleReadRecovery(source) {
     resolve({ dialogId: 'chat1', lastId: 50, counter: 0 }); await flush();
     assert(!f.calls.some(c => c.type === 'counters/setCounter'));
     assert.equal(f.messages.get(90).unread, true);
-    if (mutation !== 'new-counter') assert.equal(f.calls.length, 0);
+    if (['switch-dialog', 'switch-user', 'unmount', 'dispose'].includes(mutation)) assert.equal(f.calls.length, 0);
     f.recovery.dispose();
   });
   await phase('Failed writes keep unread state and retry only on a later event', async () => {

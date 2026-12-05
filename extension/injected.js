@@ -1446,6 +1446,15 @@
 		// dialog, including history outside the currently rendered native window.
 		const result = await _callBxRestMethod('im.dialog.read', { DIALOG_ID: apiDialogId }, options);
 		_assertDialogControlRestSuccess(result, 'im.dialog.read');
+		const acknowledgedId = result?.dialogId ?? result?.dialog_id;
+		if (acknowledgedId != null && normId(acknowledgedId) !== normId(apiDialogId)) {
+			throw new Error('Bitrix24 вернул подтверждение чтения другого диалога');
+		}
+		const fields = [result?.counter, result?.lastId !== undefined ? result.lastId : result?.last_id].filter(value => value !== undefined);
+		if ((result !== true && !fields.length) || fields.some(value => {
+			const numeric = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+			return !Number.isSafeInteger(numeric) || numeric < 0;
+		})) throw new Error('Bitrix24 вернул некорректное подтверждение чтения');
 		try {
 			await _clearDialogControlLaterFlag(dialogId, chatId, apiDialogId, options);
 			return { readResult: result, reminderCleared: true };
@@ -2723,8 +2732,8 @@
 			lastAuthorResolved: record.author?.resolved === true || state.lastAuthorResolved === true || !authorId || authorId === '0',
 			unreadCount,
 			hasUnread: unreadCount > 0,
-			hasLater: record.unread?.marked === true || state.hasLater === true,
-			hasMention: record.unread?.mention === true || state.hasMention === true,
+			hasLater: typeof record.unread?.marked === 'boolean' ? record.unread.marked : state.hasLater === true,
+			hasMention: typeof record.unread?.mention === 'boolean' ? record.unread.mention : state.hasMention === true,
 			counterFetchedAt,
 			counterStale: !counterFetchedAt || Date.now() - counterFetchedAt > _DIALOG_RECENT_CACHE_STATUS_MAX_AGE_MS,
 			isTask: record.mode === 'tasks',
@@ -2811,6 +2820,16 @@
 			materializationProofAt
 		);
 		const ids = new Set([...liveById.keys(), ...incomingById.keys()]);
+		const confirmedAt = (meta, field) => Math.max(Number(meta.counterConfirmedAt) || 0, Number(meta[field]) || 0);
+		const counterSource = (live, incoming, preferred, field) => {
+			const liveAt = confirmedAt(live, field), incomingAt = confirmedAt(incoming, field);
+			// Requests may finish out of order across windows. Use the observation
+			// for this field; delivery time is the fallback for unconfirmed records.
+			if (liveAt || incomingAt) return incomingAt > liveAt ? incoming : live;
+			const liveFetched = Number(live.counterFetchedAt) || 0, incomingFetched = Number(incoming.counterFetchedAt) || 0;
+			if (liveFetched === incomingFetched) return preferred;
+			return incomingFetched > liveFetched ? incoming : live;
+		};
 
 		ids.forEach(id => {
 			const live = liveById.get(id) || null;
@@ -2827,13 +2846,17 @@
 					? live
 					: incoming;
 				const merged = { ...preferred };
-				const liveCounterAt = Math.max(0, Number(live.counterFetchedAt) || 0);
-				const incomingCounterAt = Math.max(0, Number(incoming.counterFetchedAt) || 0);
-				const counterSource = liveCounterAt === incomingCounterAt
-					? preferred
-					: (liveCounterAt > incomingCounterAt ? live : incoming);
-				for (const field of ['unreadCount', 'hasUnread', 'hasLater', 'hasMention', 'lastReadMessageId', 'counterFetchedAt', 'counterConfirmedAt', 'counterCountConfirmedAt', 'counterManualConfirmedAt', 'counterStale']) {
-					if (counterSource[field] !== undefined) merged[field] = counterSource[field];
+				const counts = counterSource(live, incoming, preferred, 'counterCountConfirmedAt');
+				const manual = counterSource(live, incoming, preferred, 'counterManualConfirmedAt');
+				for (const field of ['unreadCount', 'hasUnread', 'hasMention', 'counterStale']) merged[field] = counts[field];
+				merged.hasLater = manual.hasLater;
+				merged.lastReadMessageId = Math.max(Number(live.lastReadMessageId) || 0, Number(incoming.lastReadMessageId) || 0);
+				merged.counterFetchedAt = Math.max(Number(counts.counterFetchedAt) || 0, Number(manual.counterFetchedAt) || 0);
+				merged.counterConfirmedAt = Math.max(Number(live.counterConfirmedAt) || 0, Number(incoming.counterConfirmedAt) || 0);
+				for (const [field, owner] of [['counterCountConfirmedAt', counts], ['counterManualConfirmedAt', manual]]) {
+					const observedAt = confirmedAt(owner, field);
+					if (observedAt > merged.counterConfirmedAt) merged[field] = observedAt;
+					else delete merged[field];
 				}
 				_setDialogRecentMeta(result, merged);
 				return;
@@ -3268,7 +3291,10 @@
 			context.readRecovery = _bindDialogVisibleReadRecovery(context);
 			context.unsubscribe = context.store.subscribe(mutation => {
 				if (!/^(?:counters\/|messages\/anchors\/)/.test(mutation?.type || '')) return;
-				context.readRevision = (context.readRevision || 0) + 1;
+				if (mutation.type.startsWith('counters/')) {
+					context.dirty = true;
+					context.readCounterObservers?.forEach(observe => observe(mutation));
+				}
 				context.readRecovery?.schedule();
 				// Vuex emits mutations: clearById/clearByRecentType actions commit
 				// counters/delete. Remember those removals instead of reviving cache.
@@ -3277,26 +3303,25 @@
 					const rememberRemoval = id => {
 						if (collection[id]) return;
 						context.clearedIds.add(id);
-						const parent = context.states.get(id)?.parentId;
-						if (parent && !collection[parent]) context.clearedIds.add(parent);
+						context.lastDirect?.delete(id);
 					};
 					const id = Number(mutation.payload?.chatId ?? mutation.payload);
 					if (mutation.type === 'counters/delete' && id > 0) rememberRemoval(String(id));
-					else for (const id of context.states.keys()) rememberRemoval(id);
+					else for (const [id,state] of context.states) if (state.directPresent) rememberRemoval(id);
 				}
-				context.dirty = true;
 				if (context.timer) return;
 				context.timer = setTimeout(() => {
 					context.timer = null;
 					if (_getDialogNativeCounterContext() !== context || !isInternalChatsDOM()) return;
 					let changed = false;
 					_getDialogRecentUniqueMeta().forEach(meta => {
-						const native = _getDialogNativeCounterMeta(meta.id, context);
+						const native = _getDialogNativeCounterMeta(meta.id, context, meta.hasMention, meta);
 						if (!native || ['unreadCount', 'hasUnread', 'hasLater', 'hasMention'].every(key => meta[key] === native[key])) return;
 						Object.assign(meta, native, { counterFetchedAt: Date.now(), counterConfirmedAt: Date.now(), counterStale: false });
 						if (_dialogRecentRepositoryReady) _markDialogRecentRepositoryDirty(meta.id);
 						changed = true;
 					});
+					context.withdrawnParents?.clear();
 					if (changed) {
 						_dialogRecentCountersAt = Math.max(_dialogRecentCountersAt, Date.now());
 						_dialogRecentCountersError = '';
@@ -3311,23 +3336,44 @@
 		const context = _dialogNativeCounterContext;
 		const collection = context.store.state.counters.collection;
 		if (context.dirty || context.collection !== collection) {
-			const states = new Map();
-			const records = Object.values(collection);
-			for (const record of records) {
-				if (!(Number(record?.chatId) > 0) || !Number.isFinite(record.counter) || typeof record.isMarkedAsUnread !== 'boolean') continue;
-				const id = String(record.chatId);
-				states.set(id, { count: Math.max(0, record.counter), later: record.isMarkedAsUnread, parentId: Number(record.parentChatId) > 0 ? String(record.parentChatId) : '' });
+			const states = new Map(), childCounts = new Map();
+			const lastDirect = context.lastDirect ||= new Map();
+			const withdrawn = context.withdrawnParents ||= new Map();
+			const records = new Map();
+			for (const record of Object.values(collection)) {
+				if (Number(record?.chatId) > 0 && Number.isFinite(record.counter)) records.set(String(record.chatId), record);
+			}
+			for (const [id, record] of records) {
+				const count = Math.max(0, record.counter);
+				const parentId = Number(record.parentChatId) > 0 ? String(record.parentChatId) : '';
+				if (parentId && parentId !== id) {
+					childCounts.set(parentId, (childCounts.get(parentId) || 0) + count);
+				}
+				if (typeof record.isMarkedAsUnread !== 'boolean') continue;
+				const direct = {count, later: record.isMarkedAsUnread, directPresent: true};
+				states.set(id, direct);
+				lastDirect.set(id, direct);
 				context.clearedIds.delete(id);
 			}
 			for (const id of context.clearedIds) states.set(id, { count: 0, later: false });
-			for (const record of records) {
-				if (!(Number(record?.parentChatId) > 0) || !Number.isFinite(record.counter)) continue;
-				const id = String(record.parentChatId);
-				// Bitrix can load a thread before its parent has a counter record.
-				const parent = states.get(id) || { count: 0, later: false };
-				parent.count += Math.max(0, record.counter);
-				states.set(id, parent);
+			for (const [id, childCount] of childCounts) {
+				const direct = states.get(id), own = direct || lastDirect.get(id);
+				states.set(id, {
+					count: (own?.count || 0) + childCount,
+					later: !!own?.later,
+					directPresent: !!direct?.directPresent,
+					childCount,
+					publishedCount: context.states.get(id)?.publishedCount
+				});
 			}
+			// A count derived from children expires with its last child. Correct the
+			// cached projection once; a partial native store cannot certify future zeros.
+			for (const [id, previous] of context.states) {
+				if (previous.childCount > 0 && !states.has(id)) {
+					withdrawn.set(id, {previousCount: previous.count, publishedCount: previous.publishedCount, directCount: lastDirect.get(id)?.count || 0});
+				}
+			}
+			for (const id of states.keys()) withdrawn.delete(id);
 			context.states = states; context.collection = collection; context.dirty = false;
 		}
 		return context;
@@ -3346,10 +3392,45 @@
 		} catch { return false; }
 	}
 
+	function _watchDialogReadCounter(context, chatId, getLastMessageId) {
+		const getCounter = () => context?.store.getters['counters/getCounterByChatId']?.(chatId);
+		const getUnread = () => context.store.getters['messages/getChatUnreadMessages']?.(chatId) || [];
+		const unreadId = message => Number(message?.chatId) === chatId && Number.isSafeInteger(Number(message.id))
+			? Number(message.id) : 0;
+		let initial, lastMessageId, lastUnreadId;
+		try {
+			initial = getCounter();
+			if (!Number.isSafeInteger(initial) || initial < 0) return null;
+			lastMessageId = getLastMessageId();
+			lastUnreadId = getUnread().reduce((latest, message) => Math.max(latest, unreadId(message)), 0);
+		} catch { return null; }
+		let changed = false;
+		const isCurrent = (boundary, remaining) => {
+			if (changed) return false;
+			try {
+				if (getCounter() !== initial || getLastMessageId() !== lastMessageId) return false;
+				// Messages can arrive before their counter and the dialog's lastMessageId.
+				// Only inspect message history when applying a server acknowledgement.
+				if (boundary === undefined) return true;
+				const cutoff = boundary > 0 && remaining === 0 ? boundary : Math.max(lastUnreadId, boundary);
+				return !getUnread().some(message => unreadId(message) > cutoff);
+			}
+			catch { changed = true; return false; }
+		};
+		// Remember intermediate changes even if the value returns to its starting point.
+		const observe = mutation => {
+			if (Number(mutation.payload?.chatId) === chatId || !isCurrent()) changed = true;
+		};
+		const observers = context.readCounterObservers ||= new Set();
+		observers.add(observe);
+		return { isCurrent, dispose: () => observers.delete(observe) };
+	}
+
 	function _bindDialogVisibleReadRecovery(context) {
 		// Recover only at the native viewport's confirmed boundary. A selected
 		// recent row, cached lastMessageId or a background tab is not read proof.
 		let timer = null, disposed = false, instance = null, emitter = null, flight = false;
+		let revisit = false;
 		const attempts = new Map();
 		const events = context.BXNS?.Messenger?.v2?.Const?.EventType?.dialog;
 		const current = () => !disposed && _isPenaExtensionEnabled() && !document.hidden &&
@@ -3417,24 +3498,34 @@
 			if (Date.now() - (attempts.get(key) || 0) < 30000) return;
 			attempts.set(key, Date.now());
 			if (attempts.size > 50) attempts.delete(attempts.keys().next().value);
-			const owner = instance, revision = context.readRevision || 0;
+			const owner = instance;
 			const valid = () => current() && !owner.isUnmounted && owner.proxy === proxy && proxy.$el.isConnected &&
 				context.store.getters['application/getLayout']?.entityId === dialogId && proxy.messagesCanBeRead();
 			flight = true;
+			const guard = readNeeded ? _watchDialogReadCounter(context, chatId, () => proxy.dialog.lastMessageId) : null;
+			const canApplyCount = (acknowledgedThrough, remaining) => {
+				if (guard?.isCurrent(acknowledgedThrough, remaining)) return true;
+				if (guard && !guard.isCurrent(acknowledgedThrough)) {
+					attempts.delete(key);
+					revisit = true;
+				}
+				return false;
+			};
 			try {
 				if (readNeeded) {
 					const result = await _callBxRestMethod('im.dialog.read', { DIALOG_ID: dialogId, MESSAGE_ID: boundary }, { isCurrent: valid });
 					_assertDialogControlRestSuccess(result);
 					if (!valid()) return;
-					// A newer native event wins over an in-flight acknowledgement.
-					if ((context.readRevision || 0) === revision && Number.isFinite(result?.counter) && result.counter >= 0 &&
-						Number(result.lastId) >= boundary && String(result.dialogId) === dialogId) {
+					const acknowledgedThrough = Number(result?.lastId);
+					if (Number.isSafeInteger(result?.counter) && result.counter >= 0 &&
+						Number.isSafeInteger(acknowledgedThrough) && acknowledgedThrough >= boundary &&
+						String(result.dialogId) === dialogId && canApplyCount(acknowledgedThrough, result.counter)) {
 						await context.store.dispatch('messages/readMessages', { chatId, messageIds: [boundary] });
-						if (!valid() || (context.readRevision || 0) !== revision) return;
+						if (!valid() || !canApplyCount(acknowledgedThrough, result.counter)) return;
 						if (Number(proxy.dialog.lastReadId) < boundary) {
 							await context.store.dispatch('chats/update', { dialogId, fields: { lastId: boundary } });
 						}
-						if (!valid() || (context.readRevision || 0) !== revision) return;
+						if (!valid() || !canApplyCount(acknowledgedThrough, result.counter)) return;
 						await context.store.dispatch('counters/setCounter', { chatId, counter: result.counter });
 					}
 				}
@@ -3456,10 +3547,15 @@
 				}
 			} catch {
 				// Keep the badge on failure; a later viewport/focus event can retry.
-			} finally { flight = false; }
+			} finally {
+				guard?.dispose();
+				flight = false;
+				if (revisit) { revisit = false; schedule(); }
+			}
 		};
 		function schedule() {
-			if (disposed || timer || flight) return;
+			if (disposed || timer) return;
+			if (flight) { revisit = true; return; }
 			// Native reading gets the first chance; no perpetual polling.
 			timer = setTimeout(() => { run().catch(() => {}); }, 750);
 		}
@@ -3480,23 +3576,36 @@
 		} };
 	}
 
-	function _getDialogNativeCounterMeta(dialogId, context = _getDialogNativeCounterContext(), mentionFallback) {
-		if (!context) return null;
+	function _getDialogNativeCounterChatId(dialogId, context) {
+		if (!context) return '';
 		try {
 			const id = normId(dialogId);
 			const directChatId = /^chat(\d+)$/.exec(id)?.[1];
-			let chatId = directChatId || String(context.store.getters['chats/get']?.(_normalizeDialogControlRestDialogId(id))?.chatId || '');
-			if (!chatId) {
-				const groupNumber = /^sg(\d+)$/.exec(id)?.[1];
-				if (!groupNumber || _getDialogRecentMeta(`chat${groupNumber}`)?.id === `chat${groupNumber}`) return null;
-				chatId = groupNumber;
+			if (directChatId) return directChatId;
+			const mapped = context.store.getters['chats/get']?.(_normalizeDialogControlRestDialogId(id))?.chatId;
+			if (mapped) return String(mapped);
+			const group = /^sg(\d+)$/.exec(id)?.[1];
+			return group && _getDialogRecentMeta(`chat${group}`)?.id !== `chat${group}` ? group : '';
+		} catch { return ''; }
+	}
+
+	function _getDialogNativeCounterMeta(dialogId, context = _getDialogNativeCounterContext(), mentionFallback, cachedMeta, chatId = _getDialogNativeCounterChatId(dialogId, context)) {
+		if (!chatId) return null;
+		try {
+			let state = context.states.get(chatId);
+			if (cachedMeta && !state) {
+				const withdrawn = context.withdrawnParents?.get(chatId);
+				if (withdrawn && (cachedMeta.unreadCount === withdrawn.previousCount || cachedMeta.unreadCount === withdrawn.publishedCount)) {
+					state = {count: withdrawn.directCount, later: cachedMeta.hasLater};
+				}
+			} else if (cachedMeta && state?.childCount > 0) {
+				state.publishedCount = state.count;
 			}
-			const state = context.states.get(chatId);
 			if (!state) return null;
 			const anchorType = context.BXNS?.Messenger?.v2?.Const?.AnchorType?.mention;
 			const mentionGetter = context.store.getters['messages/anchors/isChatHasAnchorsWithType'];
 			const hasMention = anchorType != null && typeof mentionGetter === 'function'
-				? !!mentionGetter(Number(chatId), anchorType) : !!(mentionFallback ?? _getDialogRecentMeta(id)?.hasMention);
+				? !!mentionGetter(Number(chatId), anchorType) : !!(mentionFallback ?? _getDialogRecentMeta(dialogId)?.hasMention);
 			return { unreadCount: state.count, hasUnread: state.count > 0 || hasMention, hasLater: state.later, hasMention };
 		} catch { return null; }
 	}
@@ -3646,7 +3755,8 @@
 			// reminders and child counters absent from the legacy REST projection.
 			const id = normId(meta.id);
 			const visible = visibleMeta?.get(id);
-			const native = _getDialogNativeCounterMeta(id, counterContext, visible?.hasMention ?? meta.hasMention);
+			const nativeChatId = counterContext ? _getDialogNativeCounterChatId(id, counterContext) : '';
+			const native = _getDialogNativeCounterMeta(id, counterContext, visible?.hasMention ?? meta.hasMention, undefined, nativeChatId);
 			if (native) {
 				Object.assign(meta, native, { counterFetchedAt: Date.now(), counterConfirmedAt: Date.now(), counterStale: false });
 				markChanged();
@@ -3676,6 +3786,13 @@
 			const applyManual = manualCovered && (state?.manualSeen === true || acceptOmission) && !superseded(meta.counterManualConfirmedAt || 0);
 			if (applyCounts) {
 				meta.unreadCount = Math.max(0, Number(state?.unreadCount) || 0);
+				// This accepted direct count can arrive after a thread left but
+				// before the native subscriber reconciles the former parent.
+				const withdrawn = counterContext?.withdrawnParents?.get(nativeChatId);
+				if (withdrawn) withdrawn.directCount = meta.unreadCount;
+				if (withdrawn || counterContext?.lastDirect?.has(nativeChatId)) {
+					counterContext.lastDirect.set(nativeChatId, {count: meta.unreadCount, later: applyManual ? !!state?.manualUnread : !!meta.hasLater});
+				}
 				if (meta.unreadCount === 0 && visibleRead) meta.hasMention = false;
 				meta.hasUnread = meta.unreadCount > 0 || !!meta.hasMention;
 			}
@@ -26932,36 +27049,78 @@ if (_presetChannel) {
 		operation.promise = (previous?.promise || Promise.resolve()).catch(() => {}).then(async () => {
 			if (!isCurrent()) return false;
 			const targetEl = findChatElementById(id);
-			const restDialogId = _getDialogControlRestDialogId(id, targetEl, item);
+			const restDialogId = /^(?:chat|user)\d+$/.test(id)
+				? _getDialogControlRestDialogId(id) : _getDialogControlRestDialogId(id, targetEl, item);
 			const chatId = _getDialogControlChatNumber(id, targetEl, restDialogId);
-			const startedAt = Date.now();
+			const native = mode === 'read' ? _getDialogNativeCounterContext() : null;
+			const getChat = () => native?.store.getters?.['chats/get']?.(restDialogId);
+			const nativeId = chatId || Number(getChat()?.chatId);
+			const lastMessageId = () => Math.max(Number(getChat()?.lastMessageId) || 0, Number(_getDialogRecentMeta(id)?.lastMessageId) || 0);
+			const initialMessageId = lastMessageId();
+			const initialMeta = _getDialogRecentMeta(id);
+			const initialCount = Number(initialMeta?.unreadCount) || 0;
+			const countClock = meta => Math.max(Number(meta?.counterConfirmedAt) || 0, Number(meta?.counterCountConfirmedAt) || 0);
+			const initialCountAt = countClock(initialMeta);
+			let watch = native && nativeId > 0 ? _watchDialogReadCounter(native, nativeId, lastMessageId) : null;
 			try {
 				let result;
 				if (mode === 'read') result = await _setDialogControlReadFlag(id, chatId, restDialogId, { isCurrent });
 				else if (mode === 'clear-later') result = await _clearDialogControlLaterFlag(id, chatId, restDialogId, { isCurrent });
 				else result = await _setDialogControlLaterFlag(id, chatId, restDialogId, { isCurrent });
 				if (!isCurrent()) return false;
+				const ack = result.readResult;
+				const boundary = ack?.lastId ?? ack?.last_id;
+				const readId = Number(boundary) || 0;
+				const count = Number(ack?.counter);
+				const canApplyCount = () => {
+					const current = _getDialogRecentMeta(id);
+					if (!watch && ((Number(current?.unreadCount) || 0) !== initialCount || countClock(current) > initialCountAt)) return false;
+					if (boundary == null ? lastMessageId() > initialMessageId
+						: Math.max(lastMessageId(), Number(current?.lastReadMessageId) || 0) > readId) return false;
+					return !watch || (_getDialogNativeCounterContext() === native && watch.isCurrent(readId, count));
+				};
+				if (watch && readId > 0 && Number.isSafeInteger(count) && count >= 0 && canApplyCount() &&
+					count !== native.store.getters['counters/getCounterByChatId'](nativeId)) {
+					// The response is for this dialog only. Its child threads retain their own counters.
+					try {
+						const dispatched = native.store.dispatch('counters/setCounter', {chatId:nativeId, counter:count});
+						if (native.store.getters['counters/getCounterByChatId'](nativeId) === count) {
+							// Vuex has applied our own mutation. Guard further incoming events while its action settles.
+							const afterDispatch = _watchDialogReadCounter(native, nativeId, lastMessageId);
+							if (afterDispatch) { watch.dispose(); watch = afterDispatch; }
+						}
+						await dispatched;
+					}
+					catch { /* The confirmed server read is independent of the local store adapter. */ }
+					if (!isCurrent()) return false;
+				}
 				const recent = _getDialogRecentMeta(id) || Object.assign({}, _getCachedDialogControlElementMeta(targetEl), { id, title: item.title });
 				if (recent) {
-					_dialogRecentMeta.set(id, recent);
-					// Changing a reminder never changes the actual message counter.
-					recent.hasLater = mode === 'read' && !result.reminderCleared ? !!recent.hasLater : mode === 'later';
+					const manualConfirmed = mode !== 'read' || result.reminderCleared;
+					if (manualConfirmed) recent.hasLater = mode === 'later';
+					let countConfirmed = false;
 					if (mode === 'read') {
-						const readResult = result.readResult;
-						const readId = Number(readResult?.lastId ?? readResult?.last_id) || 0;
-						const newerMessage = readId > 0
-							? Number(recent.lastMessageId) > readId
-							: Number(recent.counterFetchedAt) > startedAt;
-						if (!newerMessage) {
-							recent.unreadCount = Math.max(0, Number(readResult?.counter) || 0);
-							recent.hasUnread = recent.unreadCount > 0;
-							recent.hasMention = recent.hasUnread && !!recent.hasMention;
+						if (canApplyCount()) {
+							const model = watch && _getDialogNativeCounterMeta(id, _getDialogNativeCounterContext(), recent.hasMention);
+							recent.unreadCount = model ? model.unreadCount : Math.max(0, count || 0);
+							recent.hasUnread = model ? model.hasUnread : recent.unreadCount > 0;
+							recent.hasMention = model ? model.hasMention : recent.hasUnread && !!recent.hasMention;
+							countConfirmed = true;
 						}
 						recent.lastReadMessageId = Math.max(Number(recent.lastReadMessageId) || 0, readId);
 					}
-					recent.counterFetchedAt = Date.now();
-					recent.counterConfirmedAt = recent.counterFetchedAt;
-					recent.counterStale = false;
+					if (countConfirmed || manualConfirmed) {
+						const confirmedAt = Date.now();
+						if (countConfirmed && manualConfirmed) {
+							recent.counterConfirmedAt = confirmedAt;
+							delete recent.counterCountConfirmedAt;
+							delete recent.counterManualConfirmedAt;
+						} else if (countConfirmed) recent.counterCountConfirmedAt = confirmedAt;
+						else recent.counterManualConfirmedAt = confirmedAt;
+						recent.counterFetchedAt = confirmedAt;
+						recent.counterStale = false;
+					}
+					_dialogRecentMeta.set(id, recent);
 					if (_dialogRecentRepositoryReady) _markDialogRecentRepositoryDirty(id);
 					_scheduleDialogRecentCacheWrite(80);
 				}
@@ -26977,7 +27136,7 @@ if (_presetChannel) {
 			} catch (error) {
 				if (isCurrent() && !options.silent) _showDialogDockToast(mode === 'read' ? 'Не удалось прочитать сообщения' : 'Не удалось изменить отметку', 'danger');
 				return false;
-			}
+			} finally { watch?.dispose(); }
 		}).finally(() => {
 			if (_dialogControlReadActions.get(key) === operation) _dialogControlReadActions.delete(key);
 		});

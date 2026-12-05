@@ -15,11 +15,13 @@ const probe = `
   index: buildChatElementIndex, live: _getDialogControlItemLiveMeta,
   syncTitle: _syncDialogControlItemTitleFromElement,
   merge: _mergeDialogRecentWithDomMeta,
+  read: id => _runDialogControlReadStateAction({id},null,'read',{silent:true,deferRefresh:true}),
   seed: meta => _setDialogRecentMeta(_dialogRecentMeta, {..._getDialogRecentMeta(meta.id),...meta}),
   capture: _captureDialogNativeWindow,
   invalidate: _invalidateDialogControlDomReadCache,
   view: _applyDialogControlNativeView,
   get: _getDialogRecentMeta,
+  counterStates: () => _getDialogNativeCounterContext()?.states,
   status: _scheduleDialogNativeStatusRefresh,
   pendingStatus: () => !!_dialogNativeStatusRefreshRequest,
   prefs: _setDialogControlViewPrefs,
@@ -35,7 +37,17 @@ const probe = `
   getPrefs: _getDialogControlViewPrefs,
   counters: () => _syncDialogControlNativeCounterStatuses(_dialogControlNativeSwitcherNode, _getDialogControlItems()),
   notifyData: _notifyDialogRecentDataChanged,
-  snapshot: (data,startedAt=Date.now()-1) => _applyDialogCounterSnapshot(_dialogRecentMeta, {..._parseDialogCounterSnapshot(data),startedAt}),
+  snapshot: (data,startedAt=Date.now()-1,fetchedAt=Date.now()) => _applyDialogCounterSnapshot(_dialogRecentMeta, {..._parseDialogCounterSnapshot(data),startedAt,fetchedAt}),
+  recordMeta: record => _dialogRecentRecordToMeta(record,_getDialogRecentCacheUserId()),
+  mergePeer: meta => _mergeDialogRecentRepositoryMetas([meta],{}).get(meta.id),
+  restorePeerCounters: (meta, ...responses) => {
+   const peer=new Map([[meta.id,{...meta}]]);
+   for (const [data,startedAt,fetchedAt] of responses)
+    _applyDialogCounterSnapshot(peer,{..._parseDialogCounterSnapshot(data),startedAt,fetchedAt},new Map());
+   const saved=_dialogRecentMetaToRecord(peer.get(meta.id));
+   const restored=_dialogRecentRecordToMeta(JSON.parse(JSON.stringify(saved)),_getDialogRecentCacheUserId());
+   return _mergeDialogRecentRepositoryMetas([restored],{}).get(meta.id);
+  },
   busy: (kind, value) => {
    if(kind==='health') _dialogNativeHealthProbeActive=value;
    if(kind==='traversal') _dialogNativeOriginalScrollActive=value;
@@ -69,6 +81,46 @@ async function scenario(name, run, mode = 'chats', lazy = false) {
  finally { console.log(report.phases.at(-1).status+' '+name); await page.close(); }
 }
 try {
+ for (const mode of ['chats','tasks']) await scenario(mode+' late snapshot from another tab cannot restore a read thread count',async page=>{
+  const result=await page.evaluate(mode=>{
+   const p=folderProbe, id='chat993337', now=Date.now(), snapshot=count=>({CHAT:{993337:count},DIALOG:{},CHAT_UNREAD:[],DIALOG_UNREAD:[]});
+   const initial={id,entityKind:'chat',isTask:mode==='tasks',hasUnread:true,unreadCount:2,
+    hasMention:false,hasLater:false,counterConfirmedAt:now-5000,counterFetchedAt:now-5000};
+   p.seed(initial);
+   // The dialog is offscreen. Here only an explicit response for its ID proves it was read.
+   const absent=p.merge(id,null).unreadCount;
+   p.snapshot(snapshot(0),now-3000,now-2500);
+   const read=p.get(id).unreadCount;
+   const stale=p.restorePeerCounters(initial,[snapshot(2),now-4000,now-1500]);
+   const fresh=p.restorePeerCounters(initial,[snapshot(1),now-1000,now-500]);
+   return {absent,read,stale:stale.unreadCount,fresh:fresh.unreadCount};
+  },mode);
+  assert.deepEqual(result,{absent:2,read:0,stale:0,fresh:1});
+ },mode);
+ await scenario('repository restore keeps independent counter observations and handles partial records',async page=>{
+  const result=await page.evaluate(()=>{
+   const p=folderProbe,id='chat993337',now=Date.now();
+   const initial={id,entityKind:'chat',unreadCount:2,hasUnread:true,counterFetchedAt:now-6000,counterConfirmedAt:now-6000};
+   p.seed(initial);
+   p.snapshot({CHAT:{993337:0},DIALOG:{},CHAT_UNREAD:[],DIALOG_UNREAD:[]},now-3000,now-2500);
+   const split=p.restorePeerCounters(initial,[{CHAT:{993337:2}},now-4000,now-1500],
+    [{CHAT_UNREAD:[993337]},now-1000,now-500]);
+   const old={id,mode:'chats',state:{unreadCount:2,hasMention:true,hasLater:true,counterFetchedAt:now-100}};
+   const fallback=p.recordMeta(old);
+   const flags=p.recordMeta({...old,unread:{count:0,mention:false,marked:false}});
+   const provisional=p.mergePeer(fallback);
+   const other='chat993338';
+   p.seed({id:other,unreadCount:2,counterFetchedAt:now-6000});
+   const legacy=p.mergePeer(p.recordMeta({id:other,mode:'chats',unread:{count:1,fetchedAt:now-1000}}));
+   return {count:split.unreadCount,later:split.hasLater,countAt:split.counterConfirmedAt===now-3000,
+    manualAt:split.counterManualConfirmedAt===now-1000,provisional:provisional.unreadCount,
+    newerUnconfirmed:legacy.unreadCount,
+    fromState:[fallback.unreadCount,fallback.hasMention,fallback.hasLater],
+    explicit:[flags.unreadCount,flags.hasMention,flags.hasLater]};
+  });
+  assert.deepEqual(result,{count:0,later:true,countAt:true,manualAt:true,provisional:0,newerUnconfirmed:1,
+   fromState:[2,true,true],explicit:[0,false,false]});
+ });
  for (const mode of ['chats','tasks']) for (const accept of [false,true]) {
   await scenario(mode+' pending transfer keeps message counters on '+(accept?'accept':'skip'),async page=>{
    const host=page.locator(mode==='tasks'?'.task-host':'.recent-host');
@@ -266,6 +318,54 @@ try {
   });
   assert.deepEqual(states,[[false,false,false,false],[true,true,true,true]]);
  });
+ await scenario('an explicit server read clears the stale native count only for that dialog',async page=>{
+  const result=await page.evaluate(async()=>{
+   const p=folderProbe, listeners=new Set(), calls=[], collection={
+    225:{chatId:225,counter:4,isMarkedAsUnread:false},
+    226:{chatId:226,parentChatId:225,counter:2,isMarkedAsUnread:false},
+    227:{chatId:227,counter:3,isMarkedAsUnread:false}
+   };
+   const emitCount=(chatId,counter)=>{
+    collection[chatId].counter=counter;
+    for(const fn of listeners)fn({type:'counters/setCounters',payload:{chatId,counter}});
+   };
+   let duringRead=null,ackId='chat225',boundary=500,ackCount=0,unreadMessages=[];
+   const store={state:{counters:{collection}},getters:{
+    'counters/getCounterByChatId':chatId=>collection[chatId]?.counter||0,
+    'messages/getChatUnreadMessages':chatId=>unreadMessages.filter(message=>message.chatId===chatId),
+    'chats/get':dialogId=>({chatId:Number(dialogId.replace('chat','')),lastMessageId:500}),
+   },subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},
+    dispatch:async(type,data)=>{
+     if(type!=='counters/setCounter')return;
+     calls.push([data.chatId,data.counter]);emitCount(data.chatId,data.counter);
+    }};
+   window.BX.Messenger??={};window.BX.Messenger.v2={Application:{Core:{getStore:()=>store,getUserId:()=>BX.message('USER_ID')}}};
+   const original=BX.rest.callMethod;
+   BX.rest.callMethod=function(method,params,callback){
+    if(!['im.dialog.read','im.recent.unread'].includes(method))return original.apply(this,arguments);
+    if(method==='im.dialog.read')duringRead?.();
+    callback({error:()=>null,data:()=>method==='im.dialog.read'?{dialogId:ackId,lastId:boundary,counter:ackCount}:true});
+   };
+   p.seed({id:'chat225',lastMessageId:500,unreadCount:4,hasUnread:true});
+   const before=p.merge('chat225',null).unreadCount;
+   duringRead=()=>emitCount(227,5);
+   const read=await p.read('chat225'),after=p.merge('chat225',null).unreadCount;
+   emitCount(225,4);duringRead=()=>{emitCount(225,7);emitCount(225,4);};
+   await p.read('chat225');const afterNewMessage=p.merge('chat225',null).unreadCount;
+   duringRead=null;ackId='chat227';const foreignRead=await p.read('chat225');
+   ackId='chat225';boundary=499;await p.read('chat225');
+   ackId=undefined;boundary=500;
+   duringRead=()=>{unreadMessages=[{chatId:225,id:501}];};
+   await p.read('chat225');const arrivedBeforeCount=p.merge('chat225',null).unreadCount;
+   duringRead=null;await p.read('chat225');const outstandingAboveBoundary=p.merge('chat225',null).unreadCount;
+   const callsBeforeLegacy=calls.length;
+   ackCount=1;await p.read('chat225');const partial=p.merge('chat225',null).unreadCount;
+   unreadMessages=[];ackCount=0;
+   await p.read('chat225');const legacy=p.merge('chat225',null).unreadCount;
+   return {before,read,after,afterNewMessage,foreignRead,arrivedBeforeCount,outstandingAboveBoundary,callsBeforeLegacy,partial,legacy,child:p.merge('chat226',null).unreadCount,other:p.merge('chat227',null).unreadCount,calls};
+  });
+  assert.deepEqual(result,{before:6,read:true,after:2,afterNewMessage:6,foreignRead:false,arrivedBeforeCount:6,outstandingAboveBoundary:6,callsBeforeLegacy:1,partial:3,legacy:2,child:2,other:5,calls:[[225,0],[225,1],[225,0]]});
+ });
  for(const mode of ['chats','tasks']) for(const reminder of [false,true]) await scenario(mode+' Messenger v2 '+(reminder?'reminder':'unread and mention')+' repairs a saved zero and survives the legacy REST projection',async page=>{
   await page.evaluate(()=>folderProbe.apply());
   await page.waitForFunction(()=>{const s=__PENA_NATIVE_PREFETCH__.status();return s.loadedModes.length>0&&!s.originalActive&&!s.modeLoadPending;});
@@ -287,12 +387,26 @@ try {
   await page.evaluate(()=>{folderProbe.snapshot({CHAT:{},DIALOG:{},CHAT_UNREAD:[],DIALOG_UNREAD:[]});folderProbe.notifyData();});
   assert.equal(await count(),reminder?'0':'1','An empty REST projection must preserve the native counter');
   assert.equal(await page.evaluate(()=>testCounterStore.listeners.size),1,'Only one native subscription');
+  const reused = await page.evaluate(() => {
+    const index = folderProbe.counterStates();
+    testCounterStore.mention = !testCounterStore.mention;
+    testCounterStore.emit('messages/anchors/set');
+    return index === folderProbe.counterStates();
+  });
+  assert.equal(reused, true, 'An anchor change must reuse the native message-count index');
+  await page.waitForFunction(()=>folderProbe.get('chat225').hasMention===testCounterStore.mention);
+  assert.equal(await count(),reminder?'0':'1');
   // The row never mutates again: the model must update counters outside the DOM window too.
   await page.evaluate(()=>{testCounterStore.state.counters.collection[225]={chatId:225,counter:4,isMarkedAsUnread:false};testCounterStore.mention=false;testCounterStore.emit('counters/setCounters');});
   await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===4);
   assert.equal(await count(),'4');
-  // Some pages provide a thread counter before creating its parent record.
-  await page.evaluate(()=>{delete testCounterStore.state.counters.collection[225];testCounterStore.state.counters.collection[226]={chatId:226,parentChatId:225,counter:6,isMarkedAsUnread:false};testCounterStore.emit('counters/setCounters');});
+  // The direct counter was explicitly cleared; the next page contains only a thread.
+  await page.evaluate(()=>{
+   delete testCounterStore.state.counters.collection[225];
+   testCounterStore.listeners.forEach(fn=>fn({type:'counters/delete',payload:{chatId:225}}));
+   testCounterStore.state.counters.collection[226]={chatId:226,parentChatId:225,counter:6,isMarkedAsUnread:false};
+   testCounterStore.emit('counters/setCounters');
+  });
   await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===6);
   assert.equal(await count(),'6');
   await page.evaluate(()=>{testCounterStore.state.counters.collection[226].counter=0;testCounterStore.emit('counters/setCounters');});
@@ -568,6 +682,7 @@ try {
  for(const phase of report.phases) console.log(phase.status+' '+phase.name+(phase.error?'\n'+phase.error:''));
 }
 assert.equal(report.status,'PASS');
+await import('./messenger-thread-counters-regression.mjs');
 // Folder automation is part of the same folder contract and focused release gate.
 await import('./folder-automation-regression.mjs');
 

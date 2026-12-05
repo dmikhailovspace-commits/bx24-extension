@@ -38,12 +38,17 @@ export const startHarnessServer = async () => {
       return;
     }
     const stream = createReadStream(filePath);
-    stream.on('error', () => response.writeHead(404).end());
-    response.writeHead(200, {
-      'cache-control': 'no-store',
-      'content-type': `${mime[extname(filePath)] || 'application/octet-stream'}; charset=utf-8`
+    stream.once('error', error => {
+      if (response.headersSent) response.destroy(error);
+      else response.writeHead(404).end();
     });
-    stream.pipe(response);
+    stream.once('open', () => {
+      response.writeHead(200, {
+        'cache-control': 'no-store',
+        'content-type': `${mime[extname(filePath)] || 'application/octet-stream'}; charset=utf-8`
+      });
+      stream.pipe(response);
+    });
   });
   let address = null;
   for (let attempt = 0; attempt < 20; attempt += 1) {

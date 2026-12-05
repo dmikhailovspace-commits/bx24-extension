@@ -28,7 +28,7 @@ const scope = () => 'portal:' + state.user;
 const context = vm.createContext({
   console, Promise, Map, Date, Number, Math, Object,
   location: { host: 'portal' }, filtersHost: null, _dialogRecentRepositoryReady: false,
-  _dialogControlReadActions: new Map(), _dialogRecentMeta: metadata,
+  _dialogControlReadActions: new Map(), _dialogRecentMeta: metadata, _getDialogNativeCounterContext: () => null,
   _getDialogNativeSharedAuditScopeKey: scope, normId: id => String(id || ''),
   _pMode: () => state.mode,
   _getDialogControlRestDialogId: id => String(id || ''), _getDialogControlChatNumber: () => 1,
@@ -69,6 +69,52 @@ try {
   });
   for (const name of ['_runDialogControlReadStateAction', '_markDialogControlItemRead', '_markDialogControlItemLater', '_clearDialogControlItemLater']) vm.runInContext(extract(name), context);
   const item = { id: 'chat1', title: 'Task chat' };
+  await phase('explicit reads validate identity, fields and boundary without the native store', async () => {
+    const call=context._callBxRestMethod;
+    try {
+      for (const [reply,success,expectedCount,expectedBoundary] of [
+        [{dialogId:'chat99',counter:0,lastId:100},false,5,80], [{counter:false,lastId:100},false,5,80],
+        [{counter:-1,lastId:100},false,5,80], [{counter:null,lastId:100},false,5,80],
+        [{counter:0,lastId:'invalid'},false,5,80], [{counter:0,lastId:70},true,5,80],
+        [{counter:1,lastId:95},true,5,95], [{counter:'2',lastId:'100'},true,2,100], [true,true,0,80]
+      ]) {
+        const meta={id:'chat1',unreadCount:5,hasUnread:true,hasLater:true,lastMessageId:100,lastReadMessageId:80,counterConfirmedAt:1,counterFetchedAt:1};
+        metadata.set('chat1',meta);let reminders=0;
+        context._callBxRestMethod=async method=>{if(method==='im.dialog.read')return reply;reminders++;return true;};
+        assert.equal(await context._markDialogControlItemRead(item),success);
+        assert.equal(meta.unreadCount,expectedCount);assert.equal(meta.lastReadMessageId,expectedBoundary);
+        assert.equal(reminders,Number(success));assert.equal(meta.hasLater,!success);
+        if(expectedCount===5){assert.equal(meta.counterConfirmedAt,1);assert.equal(meta.counterCountConfirmedAt,undefined);}
+      }
+    } finally {context._callBxRestMethod=call;metadata.set('chat1',{id:'chat1',unreadCount:80,hasUnread:true,hasLater:true,lastMessageId:80});}
+  });
+  await phase('changing only a reminder leaves the confirmed message count and its clock intact',async()=>{
+    const meta=metadata.get('chat1');Object.assign(meta,{counterConfirmedAt:20,counterCountConfirmedAt:30,unreadCount:4,hasUnread:true});
+    for(const action of ['later','clear-later']) {
+      assert.equal(await context._runDialogControlReadStateAction(item,null,action),true);
+      assert.equal(meta.unreadCount,4);assert.equal(meta.counterConfirmedAt,20);assert.equal(meta.counterCountConfirmedAt,30);
+      assert.ok(meta.counterManualConfirmedAt>30);assert.equal(meta.hasLater,action==='later');
+    }
+  });
+  await phase('a read confirmation distinguishes a competing count from a reminder-only update',async()=>{
+    const call=context._callBxRestMethod, previous=metadata.get('chat1');
+    try {
+      for(const response of [true,{lastId:100,counter:0}]) for(const field of ['manual','count']) {
+        const meta={id:'chat1',unreadCount:4,hasUnread:true,counterConfirmedAt:1,counterFetchedAt:1,lastMessageId:100};
+        metadata.set('chat1',meta);
+        context._callBxRestMethod=async method=>{
+          if(method==='im.dialog.read'){
+            meta.counterFetchedAt=Date.now();
+            if(field==='manual'){meta.hasLater=true;meta.counterManualConfirmedAt=meta.counterFetchedAt;}
+            else {meta.unreadCount=7;meta.counterCountConfirmedAt=meta.counterFetchedAt;}
+          }
+          return method==='im.dialog.read'?response:true;
+        };
+        assert.equal(await context._markDialogControlItemRead(item),true);
+        assert.equal(meta.unreadCount,field==='manual'?0:7);
+      }
+    } finally {context._callBxRestMethod=call;metadata.set('chat1',previous);}
+  });
   await phase('Remove reminder preserves unread messages and counters', async () => {
     state.calls = []; state.unread = 9; state.later = true;
     Object.assign(metadata.get('chat1'), { unreadCount: 9, hasUnread: true, hasMention: true, hasLater: true });
