@@ -18,7 +18,7 @@ export async function verifyBulkReview({browser,server,source}){
     window.bulkMode=mode;const items=bulkUI.items(mode),chosen=items.filter(i=>i.type!=='folder').slice(0,4);
     window.bulkIds=chosen.map(i=>i.id);window.bulkFacts={};
     items.push({id:'folder:bulk-a',type:'folder',title:'Исходная'},{id:'folder:bulk-b',type:'folder',title:'Команда'},{id:'folder:bulk-c',type:'folder',title:'Команда'});
-    chosen.forEach((item,index)=>{item.folderId='folder:bulk-a';bulkFacts[item.id]={title:`BULK_${index<2?'B':'C'} ${index+1}`};});
+    chosen.forEach((item,index)=>{item.folderId='folder:bulk-a';if (mode==='tasks') item.taskId=String(70001+index);bulkFacts[item.id]={title:`BULK_${index<2?'B':'C'}`};});
     bulkUI.save(mode,items);
     localStorage.setItem(bulkUI.key(mode),JSON.stringify({version:1,excludedIds:[],rules:['B','C'].map(letter=>({id:'bulk:'+letter,name:letter,enabled:true,folderId:'folder:bulk-'+letter.toLowerCase(),match:'all',conditions:[{field:'title',op:'contains',value:'BULK_'+letter}]}))}));
     bulkUI.open();
@@ -27,6 +27,10 @@ export async function verifyBulkReview({browser,server,source}){
    await panel.getByRole('tab',{name:'Пересортировка',exact:true}).click();
    const cards=panel.locator('.pena-automation-ticket:not(.pena-automation-locked)');
    await page.waitForFunction(()=>document.querySelectorAll('.pena-automation-ticket:not(.pena-automation-locked)').length===4);
+   if (mode==='tasks') {
+    const labels=await cards.locator('.pena-automation-ticket-heading strong').allTextContents();
+    assert.deepEqual(labels.sort(),['№70001 · BULK_B','№70002 · BULK_B','№70003 · BULK_C','№70004 · BULK_C']);
+   }
    const all=panel.getByRole('checkbox',{name:'Выбрать всё',exact:true});
    await cards.first().getByRole('button',{name:'Выбрать похожие',exact:true}).click();
    assert.equal(await panel.locator('.pena-automation-ticket.--selected').count(),2,'Same labels in different folder IDs are not similar');

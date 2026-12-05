@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.19';
+	window.__ANITREC_RUNNING__ = '9.0.20';
 
-	const VER = '9.0.19';
+	const VER = '9.0.20';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -1065,8 +1065,7 @@
 		if (!/^\d+$/.test(id)) return '';
 		const item = (Array.isArray(items) ? items : []).find(candidate =>
 			!_isDialogControlFolder(candidate) && (
-				String(candidate.taskId || '').trim() === id ||
-				_extractTaskIdFromTaskUrl(candidate.taskUrl || '') === id
+				String(candidate.taskId || _extractTaskIdFromTaskUrl(candidate.taskUrl || '') || '').trim() === id
 			)
 		);
 		return item ? normId(item.id) : '';
@@ -1075,12 +1074,13 @@
 	function _findDialogControlItemIdByTitle(title, items = _getDialogControlItems()) {
 		const wanted = _normalizeDialogControlTitle(title);
 		if (!wanted) return '';
-		const candidates = (Array.isArray(items) ? items : []).filter(item => !_isDialogControlFolder(item));
-		for (const item of candidates) {
-			const current = _normalizeDialogControlTitle(item.title);
-			if (current && (current === wanted || current.includes(wanted) || wanted.includes(current))) return normId(item.id);
+		let match = '';
+		for (const item of items || []) {
+			if (_isDialogControlFolder(item) || _normalizeDialogControlTitle(item.title) !== wanted) continue;
+			if (match) return '';
+			match = normId(item.id);
 		}
-		return '';
+		return match;
 	}
 
 		function findChatElementById(id) {
@@ -4215,13 +4215,16 @@
 				item.dialogId || item.rawDialogId || item.bitrixDialogId
 			));
 			const canonicalRestId = restCandidateId && candidates.has(restCandidateId) ? restCandidateId : '';
-			let targetId = legacyPersonalCollision ? uniqueTitleId : (canonicalRestId || uniqueTitleId);
+			const hasTypedId = /^(?:chat|user|sg)\d+$/i.test(currentId);
+			const targetId = legacyPersonalCollision ? uniqueTitleId : (canonicalRestId || (!hasTypedId && !item.taskId ? uniqueTitleId : ''));
 			if (!targetId || targetId === currentId) continue;
 			const meta = candidates.get(targetId);
 			const canonicalDialogId = _normalizeDialogControlRestDialogId(meta?.restDialogId || targetId);
 			const duplicate = items.find((candidate, candidateIndex) =>
 				candidateIndex !== index && !_isDialogControlFolder(candidate) && normId(candidate.id) === targetId
 			);
+			const taskIds = new Set([item.taskId, meta?.taskId, duplicate?.taskId].filter(Boolean).map(String));
+			if (taskIds.size > 1) continue;
 			if (duplicate) {
 				['folderId', 'segmentId', 'color', 'colorMode', 'controlled', 'taskId', 'taskUrl'].forEach(field => {
 					if (item[field] !== undefined && item[field] !== null && item[field] !== '') duplicate[field] = item[field];
@@ -10417,33 +10420,8 @@
 		return userId ? `/company/personal/user/${userId}/tasks/task/view/${id}/?ta_sec=chat_tasks&ta_el=view_button` : '';
 	}
 
-	function _extractTaskMetaFromElement(el, fallbackTitle = '') {
-		if (!el) return null;
-		let taskUrl = '';
-		try {
-			taskUrl = Array.from(el.querySelectorAll?.('a[href]') || [])
-				.map(a => a.getAttribute('href') || '')
-				.map(_normalizeBitrixPath)
-				.find(url => /\/tasks\/task\/view\/\d+/i.test(url)) || '';
-		} catch {}
-
-		const attrNames = ['taskId', 'taskid', 'task-id', 'data-task-id'];
-		let taskId = _extractTaskIdFromTaskUrl(taskUrl);
-		if (!taskId) {
-			for (const name of attrNames) {
-				const v = el.dataset?.[name] || el.getAttribute?.(name);
-				if (/^\d+$/.test(String(v || ''))) {
-					taskId = String(v);
-					break;
-				}
-			}
-		}
-		if (!taskId && /^(?:tasks|tasks_task|task)$/i.test(String(el.dataset?.entityType || el.getAttribute?.('data-entity-type') || ''))) {
-			const entityId = String(el.dataset?.entityId || el.getAttribute?.('data-entity-id') || '').trim();
-			if (/^[1-9]\d*$/.test(entityId)) taskId = entityId;
-		}
-		if (!taskUrl && taskId) taskUrl = _buildTaskUrl(taskId);
-		return taskUrl || taskId ? { taskId, taskUrl } : null;
+	function _extractTaskMetaFromElement(row) {
+		return _extractDialogTimeTaskMetaFromElement(row);
 	}
 
 	function _extractTaskMetaFromDialogData(data) {
@@ -13054,11 +13032,6 @@ if (_presetChannel) {
 				_setDialogControlCurrentId(taskItemId);
 				return taskItemId;
 			}
-			const taskTitleId = _findDialogControlItemIdByTitle(_getActiveDialogTitleFromScreen(), items);
-			if (taskTitleId && ids.has(taskTitleId)) {
-				_setDialogControlCurrentId(taskTitleId);
-				return taskTitleId;
-			}
 			_setDialogControlCurrentId(null);
 			return '';
 		}
@@ -13570,7 +13543,8 @@ if (_presetChannel) {
 		// Another winning rule with the same facts/from/to is the same move.
 		if(record.dismissedSig&&record.dismissedSig!==signature)try{if(JSON.stringify(JSON.parse(record.dismissedSig).slice(0,3))===JSON.stringify([factsSig,placement,target]))record.dismissedSig=signature;}catch{}
 		if(target || record.placement!==placement)record.proposeRemoval=false;
-		else if(previous && record.target && placement)record.proposeRemoval=true;
+		else if (record.target) record.proposeRemoval = record.target === placement ? placement : false;
+		else if (record.proposeRemoval !== placement) record.proposeRemoval = false;
 		if(record.dismissedSig && record.dismissedSig!==signature)delete record.dismissedSig;
 		// Resorting starts in a folder. A prior scan or automationHandled
 		// alone is not evidence of a current placement (including old journals).
@@ -14209,6 +14183,7 @@ if (_presetChannel) {
 				const items=_getDialogControlItemsForMode(ticketMode);
 				_applyDialogAutomation(ticketMode,items,null,null,true);
 				if(_dialogAutomationStorageErrors.has(_dialogAutomationKey(ticketMode)))autoStatus.textContent=_dialogAutomationStorageErrors.get(_dialogAutomationKey(ticketMode));
+				const taskIds = new Map(items.filter(item => item.taskId).map(item => [item.id, item.taskId]));
 				const shownRulesSig=JSON.parse(localStorage.getItem(_dialogAutomationKey(ticketMode)+'.review')||'{}').rulesSig;
 				for(const [id,record] of _dialogAutomationTickets(ticketMode)){
 					ticketCount++;
@@ -14216,8 +14191,11 @@ if (_presetChannel) {
 					const proposalIdentity=shownRulesSig+':'+ticket.signature;
 					const selectionKey=ticketMode+':'+id;
 					const titleLabel=node('label',null,card);titleLabel.className='pena-automation-ticket-heading';
-					const checkbox=node('input',null,titleLabel);checkbox.type='checkbox';checkbox.setAttribute('aria-label',`Выбрать диалог «${ticket.title||id}»`);
-					node('strong',ticket.title||id,titleLabel);
+					const taskId = taskIds.get(id);
+					const title = ticket.title || id;
+					const label = taskId ? `№${taskId} · ${title}` : ticketMode === 'tasks' && title !== id ? `${title} · ${id}` : title;
+					const checkbox=node('input',null,titleLabel);checkbox.type='checkbox';checkbox.setAttribute('aria-label',`Выбрать диалог «${label}»`);
+					node('strong',label,titleLabel);
 					const entry={id,ticket,rulesSig:shownRulesSig,key:selectionKey,identity:proposalIdentity,mode:ticketMode,to:ticket.to,checkbox,card};entries.push(entry);
 					checkbox.addEventListener('change',()=>{if(checkbox.checked)selectedTickets.set(selectionKey,proposalIdentity);else selectedTickets.delete(selectionKey);updateSelection();});
 					const folderName=id=>items.find(item=>_isDialogControlFolder(item)&&item.id===id)?.title||'Без папки';
@@ -15850,7 +15828,10 @@ if (_presetChannel) {
 		const previous = cache.get(item);
 		if (previous && previous.id === item.id && previous.dialogId === item.dialogId && previous.rawDialogId === item.rawDialogId &&
 			previous.bitrixDialogId === item.bitrixDialogId && previous.restDialogId === item.restDialogId) return previous.keys;
-		const keys = Array.from(new Set([item.id,item.dialogId,item.rawDialogId,item.bitrixDialogId,item.restDialogId]
+		const primary = normId(_normalizeDialogControlRestDialogId(item.id));
+		const identities = /^(?:chat|user|sg)\d+$/i.test(primary)
+			? [primary] : [item.id,item.dialogId,item.rawDialogId,item.bitrixDialogId,item.restDialogId];
+		const keys = Array.from(new Set(identities
 			.filter(Boolean).map(value => normId(_normalizeDialogControlRestDialogId(value))).filter(Boolean)));
 		cache.set(item,{id:item.id,dialogId:item.dialogId,rawDialogId:item.rawDialogId,bitrixDialogId:item.bitrixDialogId,restDialogId:item.restDialogId,keys});
 		return keys;
@@ -15865,7 +15846,7 @@ if (_presetChannel) {
 		// Decoration belongs to the previous occupant when Bitrix recycles a row.
 		// It is only a fallback when the native row supplies no identity at all.
 		if (nativeIds.length) return nativeIds;
-		const decoratedId = normId(_normalizeDialogControlRestDialogId(row.dataset?.penaNativeDialogId));
+		const decoratedId = row.classList?.contains('pena-native-managed-row') && normId(_normalizeDialogControlRestDialogId(row.dataset?.penaNativeDialogId));
 		return decoratedId ? [decoratedId] : [];
 	}
 
@@ -15881,7 +15862,7 @@ if (_presetChannel) {
 		// New native rows have no saved assignment and belong in the root inbox.
 		if (filter.uniqueOnly && !filter.segmentId && !filter.folderId) return true;
 		if (identityKeys.some(id => filter.ids?.has?.(id))) return true;
-		if (!filter.titles?.size) return false;
+		if (identityKeys.length || !filter.titles?.size) return false;
 		const rowTitle = _normalizeDialogControlTitle(getChatTitleFromElement(row));
 		if (rowTitle && filter.titles.has(rowTitle)) return true;
 		// Keep the canonical task-title fallback for renamed and recycled rows.
@@ -18816,7 +18797,7 @@ if (_presetChannel) {
 			if (taskId) return { taskId, taskUrl: _buildTaskUrl(taskId) };
 		}
 		const entityType = String(row.dataset?.entityType || row.getAttribute?.('data-entity-type') || row.getAttribute?.('entityType') || '').toUpperCase();
-		if (/^(TASKS|TASKS_TASK)$/.test(entityType)) {
+		if (/^(TASK|TASKS|TASKS_TASK)$/.test(entityType)) {
 			const taskId = normalize(row.dataset?.entityId || row.getAttribute?.('data-entity-id') || row.getAttribute?.('entityId'));
 			if (taskId) return { taskId, taskUrl: _buildTaskUrl(taskId) };
 		}
@@ -22994,11 +22975,8 @@ if (_presetChannel) {
 			const id = normId(item.id);
 			if (!id) return;
 			const recent = _getDialogRecentMeta(id) || {};
-			const titleKey = _normalizeDialogControlTitle(item.title || recent.displayTitle || recent.title);
 			if (nativeFilter && (nativeFilter.segmentId || nativeFilter.folderId)) {
-				const allowedById = nativeFilter.ids?.has?.(id);
-				const allowedByTitle = titleKey && nativeFilter.titles?.has?.(titleKey);
-				if (!allowedById && !allowedByTitle) return;
+				if (!_getDialogControlItemIdentityKeys(item).some(key => nativeFilter.ids?.has(key))) return;
 			}
 			if (prefs.unreadOnly && !_isDialogControlUnreadMeta(recent)) return;
 			if (query) {
@@ -23421,7 +23399,7 @@ if (_presetChannel) {
 				if (id && !byId.has(id)) byId.set(id, item);
 			});
 			const titleKey = _normalizeDialogControlTitle(item.title);
-			if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, item);
+			if (titleKey) byTitle.set(titleKey, byTitle.has(titleKey) ? null : item);
 		});
 		return { byId, byTitle };
 	}
@@ -23435,7 +23413,7 @@ if (_presetChannel) {
 			const item = index.byId.get(id);
 			if (item) return item;
 		}
-		return (titleKey && index.byTitle.get(titleKey)) || null;
+		return (!rowIds.length && titleKey && index.byTitle.get(titleKey)) || null;
 	}
 
 	function _isDialogControlNativeRowMultiSelected(row, item) {
@@ -24415,7 +24393,9 @@ if (_presetChannel) {
 		if (!row._penaNativeDragBound) {
 			row._penaNativeDragBound = true;
 			row.addEventListener('dragstart', (event) => {
-				const currentItem = _getDialogControlItemForNativeRow(row) || _ensureDialogControlItemFromElement(row, { silent: true, mark: false });
+				const currentItem = _getDialogControlNativeRowIdentityKeys(row).length
+					? _getDialogControlItemForNativeRow(row) || _ensureDialogControlItemFromElement(row, { silent: true, mark: false })
+					: null;
 				if (!currentItem || _isDialogControlFolder(currentItem)) {
 					event.preventDefault();
 					return;
@@ -24513,14 +24493,11 @@ if (_presetChannel) {
 		const rowInfos = rows.map(row => {
 			const id = normId(getChatIdFromElement(row));
 			const titleKey = _normalizeDialogControlTitle(getChatTitleFromElement(row));
-			return { row, id, ids: _getDialogControlNativeRowIdentityKeys(row), titleKey, uid: _getDialogControlNativeRowUid(row) };
+			return { row, id, titleKey, uid: _getDialogControlNativeRowUid(row) };
 		});
 		const rowMap = new Map();
-		const rowTitleMap = new Map();
-		rowInfos.forEach(({ row, id, titleKey }) => {
+		rowInfos.forEach(({ row, id }) => {
 			if (id && !rowMap.has(id)) rowMap.set(id, row);
-			if (titleKey && !rowTitleMap.has(titleKey)) rowTitleMap.set(titleKey, row);
-			if (titleKey && !rowMap.has(`title:${titleKey}`)) rowMap.set(`title:${titleKey}`, row);
 		});
 
 		let titlesChanged = false;
@@ -24558,22 +24535,12 @@ if (_presetChannel) {
 		_dialogControlNativeViewSig = nativeViewSig;
 
 		const folderMap = _getDialogControlFolderMap(allItems);
-		const itemMap = new Map();
-		const itemTitleMap = new Map();
-		renderItems.forEach(item => {
-			if (_isDialogControlFolder(item)) return;
-			_getDialogControlItemIdentityKeys(item).forEach(id => {
-				if (id && !itemMap.has(id)) itemMap.set(id, item);
-			});
-			const titleKey = _normalizeDialogControlTitle(item.title);
-			if (titleKey && !itemTitleMap.has(titleKey)) itemTitleMap.set(titleKey, item);
-		});
-
-		rowInfos.forEach(({ row, id, ids, titleKey }) => {
-			const item = ids.map(key => itemMap.get(key)).find(Boolean) || (id ? itemMap.get(id) : null) || (titleKey ? itemTitleMap.get(titleKey) : null);
+		const itemIndex = _buildDialogControlNativeItemIndex(renderItems);
+		rowInfos.forEach(({ row, id }) => {
+			const item = _getDialogControlItemForNativeRow(row, renderItems, itemIndex);
 			if (!item) {
 				const appliedId = normId(row.dataset.penaNativeDialogId);
-				if (appliedId && (!id || id === appliedId)) {
+				if (appliedId && id === appliedId) {
 					_applyDialogControlNativeRowLayout(row);
 					return;
 				}

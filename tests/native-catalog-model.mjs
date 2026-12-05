@@ -81,6 +81,13 @@ function testDialogIdentityReconcile() {
 	assert.equal(reconcile(canonicalItems, candidates), 0, 'valid typed IDs must not be remapped by a stale unique title');
 	assert.deepEqual(canonicalItems, canonicalSnapshot, 'valid typed ID reconciliation mutated the catalog');
 
+	const sameTitle = [{id:'chat700',taskId:'101',title:'Series',folderId:'vip'},
+		{id:'chat701',taskId:'102',title:'Series',folderId:'done'}];
+	const remaining = new Map([['chat701',{id:'chat701',taskId:'102',displayTitle:'Series'}]]);
+	const saved = structuredClone(sameTitle);
+	assert.equal(reconcile(sameTitle,remaining),0);
+	assert.deepEqual(sameTitle,saved,'A missing task must never transfer its folder or ID to its namesake');
+
 	const restBackedItem = [{
 		id: 'legacy-anchor',
 		dialogId: 'chat5042',

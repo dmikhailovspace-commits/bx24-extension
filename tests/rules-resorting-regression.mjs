@@ -33,6 +33,19 @@ check('A manual placement without a match follows its first future rule, even fr
  assert.equal(f.item.awaitingFirstRule,undefined);assert.equal(f.tickets().length,0);
  assert.equal(f.apply(),0);
 });
+check('A withdrawn proposal cannot remove a dialog from its unrelated current folder',()=>{
+ for (const skip of [false,true]) {
+  const f=fixture();f.apply();
+  const journal=JSON.parse(f.storage.get(f.key+'.review'));
+  if(skip){const record=journal.records.chat1;record.dismissedSig=record.ticket.signature;record.ticket=null;f.storage.set(f.key+'.review',JSON.stringify(journal));}
+  f.metas.get('chat1').automationFacts.title='Beta';
+  for(const auto of [false,true,true]){
+   f.config(auto);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');assert.equal(f.tickets().length,0);
+  }
+  const state=JSON.parse(f.storage.get(f.key+'.review'));state.records.chat1.proposeRemoval=true;
+  f.storage.set(f.key+'.review',JSON.stringify(state));assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');
+ }
+});
 check('Disabling auto restores confirmation for subsequent changes',()=>{
  const f=fixture();f.config(true);f.apply();f.config(false,[{...titleRule,folderId:'folder:a'}]);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:b');assert.equal(f.tickets().length,1);
 });

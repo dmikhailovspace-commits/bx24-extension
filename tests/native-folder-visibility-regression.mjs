@@ -39,7 +39,8 @@ const probe = `
    if(kind==='prefetch') _dialogNativePrefetchActive=value;
   },
   items: () => _getDialogControlItems(),
-  item: row => _getDialogControlItemForNativeRow(row)
+  byTitle: _findDialogControlItemIdByTitle, taskMeta: _extractTaskMetaFromElement,
+  item: (row, items) => _getDialogControlItemForNativeRow(row,items)
  };
 `;
 assert.ok(source.includes(anchor));
@@ -413,6 +414,31 @@ try {
    return {keys:p.keys(row),matches:p.matches(row,{id:'chat987654'}, {folderId:'test',ids:new Set(['chat225']),titles:new Set()}),item:p.item(row)?.id||null};
   });
   assert.deepEqual(result.keys,['chat987654']); assert.equal(result.matches,false); assert.equal(result.item,null);
+ });
+ await scenario('same-title tasks keep independent identities across native row recycling', async page => {
+  const result = await page.evaluate(() => {
+   const p = folderProbe, title = 'Series · Main';
+   const items = ['10','11','12'].map(n => ({id:'chat'+n,taskId:'70'+n,title}));
+   const row = document.createElement('div');
+   row.innerHTML = '<span class="bx-im-chat-title__text"></span><span class="message-preview"><a href="/tasks/task/view/7012/">reference</a></span>';
+   row.firstChild.textContent = title;
+   row.dataset.taskId = '7010';
+   const ownTask = p.taskMeta(row)?.taskId;
+   delete row.dataset.taskId;
+   const previewOnly = p.taskMeta(row);
+   items[0].dialogId=items[2].id;
+   const exact = items.map(item => {row.dataset.id=item.id;return p.item(row,items)?.id;});
+   row.dataset.id = 'chat999';
+   const filter = {folderId:'test',ids:new Set(['chat10']),titles:new Set([title.toLowerCase()])};
+   const foreign = p.item(row,[items[0]])?.id || null;
+   const visible = p.matches(row,{id:'chat999'},filter);
+   delete row.dataset.id;
+   row.dataset.penaNativeDialogId = 'chat10';
+   return {ownTask,previewOnly,exact,foreign,visible,ambiguous:p.item(row,items)?.id || null,
+    active:p.byTitle(title,items), reversed:p.byTitle(title,[...items].reverse()), unique:p.byTitle(title,[items[0]])};
+  });
+  assert.deepEqual(result,{ownTask:'7010',previewOnly:null,exact:['chat10','chat11','chat12'],foreign:null,
+   visible:false,ambiguous:null,active:'',reversed:'',unique:'chat10'});
  });
  await scenario('DOM metadata cache follows the current dialog identity instead of the recycled node', async page => {
   const result=await page.evaluate(() => {
