@@ -46,6 +46,15 @@ check('A withdrawn proposal cannot remove a dialog from its unrelated current fo
   f.storage.set(f.key+'.review',JSON.stringify(state));assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');
  }
 });
+check('Skipping completion survives a change of owner in a lower-priority rule',()=>{
+ const f=fixture(),done={...titleRule,id:'done',conditions:[{field:'status',op:'eq',value:'5'}]};
+ const owner={...titleRule,id:'owner',folderId:'folder:a',conditions:[{field:'responsibleId',op:'eq',value:'8'}]};
+ f.metas.get('chat1').automationFacts.status='5';f.config(false,[done,owner]);f.apply();
+ const journal=JSON.parse(f.storage.get(f.key+'.review')),record=journal.records.chat1;
+ record.dismissedSig=record.ticket.signature;record.ticket=null;f.storage.set(f.key+'.review',JSON.stringify(journal));
+ f.metas.get('chat1').automationFacts.responsibleId='8';f.config(true,[done,owner]);
+ assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');assert.equal(f.tickets().length,0);
+});
 check('Disabling auto restores confirmation for subsequent changes',()=>{
  const f=fixture();f.config(true);f.apply();f.config(false,[{...titleRule,folderId:'folder:a'}]);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:b');assert.equal(f.tickets().length,1);
 });

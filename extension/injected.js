@@ -13531,7 +13531,7 @@ if (_presetChannel) {
 		} catch {}
 		return reviews;
 	}
-	function _dialogAutomationReview(previous,factsSig,decision,placement,title) {
+	function _dialogAutomationReview(previous,factsSig,decision,placement,title,rules) {
 		const target = decision?.folderId || '';
 		const record = previous || {factsSig,target,placement};
 		// Existing manual placements need a proposal even on the first scan.
@@ -13541,7 +13541,22 @@ if (_presetChannel) {
 		const signature = record.dismissedSig || (placement && placement !== target)
 			? JSON.stringify([factsSig,placement,target,decision?.ruleId||'']) : '';
 		// Another winning rule with the same facts/from/to is the same move.
-		if(record.dismissedSig&&record.dismissedSig!==signature)try{if(JSON.stringify(JSON.parse(record.dismissedSig).slice(0,3))===JSON.stringify([factsSig,placement,target]))record.dismissedSig=signature;}catch{}
+		if (record.dismissedSig && record.dismissedSig !== signature) {
+			try {
+				const [priorFacts, from, to, priorRule] = JSON.parse(record.dismissedSig);
+				if (from === placement && to === target) {
+					let same = priorFacts === factsSig;
+					if (!same && decision?.ruleId && priorRule === decision.ruleId) {
+						const winner = rules.find(rule => rule.id === priorRule);
+						const before = JSON.parse(priorFacts), after = JSON.parse(factsSig);
+						same = !!winner && winner.conditions.every(({field,op}) =>
+							JSON.stringify(before[field]) === JSON.stringify(after[field]) &&
+							(op !== 'overdue' || before.status === after.status));
+					}
+					if (same) record.dismissedSig = signature;
+				}
+			} catch {}
+		}
 		if(target || record.placement!==placement)record.proposeRemoval=false;
 		else if (record.target) record.proposeRemoval = record.target === placement ? placement : false;
 		else if (record.proposeRemoval !== placement) record.proposeRemoval = false;
@@ -13606,7 +13621,7 @@ if (_presetChannel) {
 					if (previous) previous.ticket = null;
 					continue;
 				}
-				const record = _dialogAutomationReview(previous,factsSig,decision,item.folderId || '',facts.title);
+				const record = _dialogAutomationReview(previous,factsSig,decision,item.folderId || '',facts.title,rules);
 				reviews[item.id] = record;
 				if ((item.awaitingFirstRule && target) || (record.ticket && config.autoAcceptTransfers === true)){
 					// Only an up-to-date proposal reaches here. Unknown task facts,
@@ -14527,7 +14542,7 @@ if (_presetChannel) {
 				if (decision?.folderId) matches.push({item,decision});
 				else if (!records[item.id] || !item.folderId) continue;
 				const relevant = Object.fromEntries(fields.map(field=>[field,facts[field]]));
-				const record = _dialogAutomationReview(records[item.id],model.automationFactsSignature(relevant),decision,item.folderId || '',facts.title);
+				const record = _dialogAutomationReview(records[item.id],model.automationFactsSignature(relevant),decision,item.folderId || '',facts.title,rules);
 				if (!decision?.folderId && !record.ticket && !record.dismissedSig) continue;
 				if(locked.has(item.id))protectedCount++;
 				else if(item.awaitingFirstRule && decision?.folderId && item.folderId!==decision.folderId)firstAssignments++;
