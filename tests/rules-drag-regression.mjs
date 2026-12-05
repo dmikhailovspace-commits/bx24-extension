@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {waitForReviewTicket} from './lib/resorting-confirmations.mjs';
 import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,cpSync,rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {resolve,join} from 'node:path';
@@ -61,7 +62,7 @@ try {
  phases.push('Escape, outside drop and click without movement preserve order and clean drag UI');
  await begin(1);await moveTo(0);await page.mouse.up();await page.getByRole('button',{name:'Проверить',exact:true}).click();assert.match(await page.locator('.pena-automation-status').innerText(),/№1 «Бета»/);
  await page.getByRole('button',{name:'Сохранить',exact:true}).click();await page.locator('.pena-automation-panel').waitFor({state:'detached'});
- await page.locator('.recent-host .pena-native-rules-button.--pending').waitFor();
+ await waitForReviewTicket(page,'chats','chat225','folder:priority');
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')).find(x=>x.id==='chat225').folderId),'folder:test');
  await open();assert.deepEqual(await names(),['Бета','Альфа','Гамма']);await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();assert.match(await page.locator('.pena-automation-tickets').innerText(),/Тестовая папка → Вторая папка/);assert.match(await page.locator('.pena-automation-tickets').innerText(),/Правило: Бета/);
  await page.getByRole('button',{name:'Закрыть',exact:true}).click();await page.reload();await open();assert.deepEqual(await names(),['Бета','Альфа','Гамма']);assert.equal(await page.locator('.pena-automation-rule-body:visible').count(),0);

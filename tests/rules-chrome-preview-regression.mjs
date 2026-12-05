@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {waitForReviewTicket} from './lib/resorting-confirmations.mjs';
 import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,cpSync,rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {resolve,join} from 'node:path';
@@ -81,7 +82,7 @@ try {
  });
  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')).find(x=>x.id==='user909090')?.folderId==='folder:test');
  await page.evaluate(()=>document.querySelector('.recent-host [data-id="user909090"] .bx-im-chat-title__text').textContent='Новое название');
- await page.locator('.recent-host .pena-native-rules-button.--pending').waitFor({timeout:8000}).catch(async error=>{
+ await waitForReviewTicket(page,'chats','user909090','').catch(async error=>{
   console.log(await page.evaluate(()=>({dom:document.querySelector('.recent-host [data-id="user909090"]')?.textContent,item:JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')).find(x=>x.id==='user909090'),reviews:Object.fromEntries(Object.keys(localStorage).filter(k=>k.endsWith('.chats.review')).map(k=>[k,JSON.parse(localStorage.getItem(k)).records?.user909090]))})));throw error;
  });
  assert.equal((await items()).find(x=>x.id==='user909090').folderId,'folder:test','Rename only proposes removing a previously sorted personal dialog');

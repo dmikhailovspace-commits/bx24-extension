@@ -27,6 +27,8 @@ const probe = `
   group: _setDialogControlActiveSegmentId,
   render: () => _renderDialogControlNativeSwitcher(findContainer(), _getDialogControlItems()),
   moveGroup: _moveDialogControlNativeDialogsToGroup, moveFolder: _moveDialogControlNativeDialogsToFolder,
+  rulesKey: _dialogAutomationKey, rulesFacts: _dialogAutomationFacts,
+  applyRules: _applyDialogAutomation, tickets: _dialogAutomationTickets,
   removeFolder: _removeDialogControlFolder, removeGroup: _removeDialogControlSegment,
   query: value => { filters.query=value; applyFilters(); },
   uniqueKey: _dialogControlUniqueKey,
@@ -67,6 +69,54 @@ async function scenario(name, run, mode = 'chats', lazy = false) {
  finally { console.log(report.phases.at(-1).status+' '+name); await page.close(); }
 }
 try {
+ for (const mode of ['chats','tasks']) for (const accept of [false,true]) {
+  await scenario(mode+' pending transfer keeps message counters on '+(accept?'accept':'skip'),async page=>{
+   const host=page.locator(mode==='tasks'?'.task-host':'.recent-host');
+   await page.evaluate(mode=>{
+    const p=folderProbe,items=p.items(),item=items.find(row=>row.id==='chat225');
+    p.segments([{id:'counter-group',title:'Проверка счётчиков'}]);
+    for (const id of ['source','target']) items.push({id:'folder:'+id,type:'folder',title:id,segmentId:'counter-group'});
+    item.folderId='folder:source';item.segmentId='counter-group';
+    p.save();p.group('counter-group');p.select('');p.render();
+    const rule={id:'counter-rule',name:'Проверка счётчиков',enabled:true,folderId:'folder:target',match:'all',
+     conditions:[{field:'title',op:'eq',value:p.rulesFacts(item).title}]};
+    localStorage.setItem(p.rulesKey(mode),JSON.stringify({version:1,rules:[rule],autoAcceptTransfers:false}));
+    p.applyRules(mode,items);
+   },mode);
+   const pending=()=>page.evaluate(mode=>folderProbe.tickets(mode).map(([id])=>id),mode);
+   const folderCount=id=>host.locator('[data-native-folder-id="folder:'+id+'"] .pena-native-tab-count').textContent();
+   const groupCount=()=>host.locator('[data-native-segment-id="counter-group"] .pena-native-tab-count').textContent();
+   assert.deepEqual(await pending(),['chat225']);
+   for (const [messageCount,later,mention] of [[0,false,false],[0,true,false],[0,false,true],[3,true,true]]) {
+    await page.evaluate(([count,later,mention])=>{
+     folderProbe.seed({id:'chat225',hasUnread:count>0,unreadCount:count,hasLater:later,hasMention:mention,counterConfirmedAt:Date.now()});
+     folderProbe.counters();
+    },[messageCount,later,mention]);
+    assert.equal(await folderCount('source'),String(messageCount));
+    assert.equal(await folderCount('target'),'0');
+    assert.equal(await groupCount(),String(messageCount));
+   }
+   await host.locator('.pena-native-rules-button').click();
+   const dialog=page.locator('.pena-automation-overlay');
+   await dialog.getByRole('button',{name:accept?'Подтвердить перенос':'Пропустить',exact:true}).click();
+   await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
+   assert.deepEqual(await pending(),[]);
+   const current=accept?'target':'source',other=accept?'source':'target';
+   await page.evaluate(()=>{folderProbe.render();folderProbe.counters();});
+   assert.equal(await folderCount(current),'3');
+   assert.equal(await folderCount(other),'0');
+   assert.equal(await groupCount(),'3');
+   assert.equal(await page.evaluate(()=>folderProbe.get('chat225').unreadCount),3);
+   await page.evaluate(({mode,other})=>{
+    localStorage.removeItem(folderProbe.rulesKey(mode));
+    folderProbe.moveFolder(['chat225'],'folder:'+other,'counter-group');
+    folderProbe.render();folderProbe.counters();
+   },{mode,other});
+   assert.equal(await folderCount(current),'0');
+   assert.equal(await folderCount(other),'3');
+   assert.equal(await groupCount(),'3');
+  },mode);
+ }
  for (const mode of ['chats','tasks']) await scenario(mode+' unique placement, counters, moves, search and persistence', async page => {
   const host=mode==='tasks'?'.task-host':'.recent-host';
   await page.evaluate(()=>{
@@ -233,9 +283,9 @@ try {
    folderProbe.notifyData();
   },reminder);
   const count=()=>page.locator('.test-host:not([hidden]) .pena-native-folder-tab[data-native-folder-id="folder:test"] .pena-native-tab-count').textContent();
-  assert.equal(await count(),'1','Folder must use the same v2 state as the unchanged native badge');
+  assert.equal(await count(),reminder?'0':'1','Only the native message count contributes to the folder number');
   await page.evaluate(()=>{folderProbe.snapshot({CHAT:{},DIALOG:{},CHAT_UNREAD:[],DIALOG_UNREAD:[]});folderProbe.notifyData();});
-  assert.equal(await count(),'1','An empty legacy REST projection must not erase v2 notifications');
+  assert.equal(await count(),reminder?'0':'1','An empty REST projection must preserve the native counter');
   assert.equal(await page.evaluate(()=>testCounterStore.listeners.size),1,'Only one native subscription');
   // The row never mutates again: the model must update counters outside the DOM window too.
   await page.evaluate(()=>{testCounterStore.state.counters.collection[225]={chatId:225,counter:4,isMarkedAsUnread:false};testCounterStore.mention=false;testCounterStore.emit('counters/setCounters');});
@@ -256,7 +306,7 @@ try {
   assert.equal(await count(),'0','Native clear must beat the old rendered badge');
   await page.evaluate(()=>{testCounterStore.state.counters.collection[225]={chatId:225,counter:0,isMarkedAsUnread:true};testCounterStore.emit('counters/setCounters');});
   await page.waitForFunction(()=>folderProbe.get('chat225').hasLater);
-  assert.equal(await count(),'1');
+  assert.equal(await count(),'0','A manual reminder alone has no unread messages');
   // Parent totals match Bitrix ItemCounters, without adding child reminders to a parent.
   await page.evaluate(()=>{testCounterStore.state.counters.collection[226]={chatId:226,parentChatId:225,counter:3,isMarkedAsUnread:false};testCounterStore.emit('counters/setCounters');});
   await page.waitForFunction(()=>folderProbe.get('chat225').unreadCount===3);

@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.24';
+	window.__ANITREC_RUNNING__ = '9.0.25';
 
-	const VER = '9.0.24';
+	const VER = '9.0.25';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -12174,7 +12174,7 @@ if (_presetChannel) {
 
 	function matchByFilters(meta) {
 	const taskChatMode = _currentPanelMode === 'tasks';
-	if (filters.unreadOnly && !meta.hasUnread && !meta.hasLater) return false;
+	if (filters.unreadOnly && !_isDialogControlUnreadMeta(meta)) return false;
 
 	const sel = Array.isArray(filters.typesSelected) ? filters.typesSelected : [];
 	if (sel.length && !sel.includes(meta.type)) return false;
@@ -13548,7 +13548,6 @@ if (_presetChannel) {
 			for(const id of locks)if(state.records?.[id]?.ticket){state.records[id].ticket=null;changed=true;}
 			if(changed)localStorage.setItem(key+'.review',JSON.stringify(state));
 		} catch {}
-		_syncDialogAutomationBadge();
 		document.dispatchEvent(new Event('pena-automation-review-changed'));
 		return true;
 	}
@@ -13651,7 +13650,10 @@ if (_presetChannel) {
 		if (!model?.automationDecision) return 0;
 		const reviewKey = _dialogAutomationKey(mode) + '.review';
 		if (!rules.some(rule=>rule.enabled)) {
-			if (!previewRules && localStorage.getItem(reviewKey)) { localStorage.removeItem(reviewKey);_syncDialogAutomationBadge(); }
+			if (!previewRules && localStorage.getItem(reviewKey)) {
+				localStorage.removeItem(reviewKey);
+				document.dispatchEvent(new Event('pena-automation-review-changed'));
+			}
 			return 0;
 		}
 		const rulesSig = JSON.stringify(_dialogAutomationSemanticRules(rules,model));
@@ -13741,7 +13743,6 @@ if (_presetChannel) {
 				return 0;
 			}
 			if(after!==before)document.dispatchEvent(new Event('pena-automation-review-changed'));
-			_syncDialogAutomationBadge();
 		}
 		return changed;
 	}
@@ -13768,13 +13769,6 @@ if (_presetChannel) {
 				return ticket&&item&&!_isDialogControlItemUnavailable(item)&&!locks.has(id)&&placement&&ticket.from===placement&&ticket.to!==placement;
 			});
 		} catch { return []; }
-	}
-	function _syncDialogAutomationBadge() {
-		const count = ['chats','tasks'].reduce((sum,mode)=>sum+_dialogAutomationTickets(mode).length,0);
-		document.querySelectorAll('.pena-native-rules-button').forEach(button=>{
-			button.classList.toggle('--pending',count>0);
-			button.title = count ? `Ожидают подтверждения: ${count}` : 'Автосортировка диалогов по папкам';
-		});
 	}
 	function _scheduleDialogAutomationDeadline(scope) {
 		clearTimeout(_dialogAutomationDeadlineTimer);_dialogAutomationDeadlineTimer=null;
@@ -14290,7 +14284,7 @@ if (_presetChannel) {
 				}catch{_showDialogDockToast('Не удалось сохранить все изменения. Проверьте оставшиеся предложения.','danger');}
 				finally{
 					bulkBusy=false;tickets.removeAttribute('aria-busy');
-					if(overlay.isConnected&&key===_dialogAutomationKey(mode)){drawTickets();_syncDialogAutomationBadge();_dialogControlNativeViewSig='';_notifyDialogRecentDataChanged();}
+					if(overlay.isConnected&&key===_dialogAutomationKey(mode)){drawTickets();_dialogControlNativeViewSig='';_notifyDialogRecentDataChanged();}
 					if(completed)_showDialogDockToast(`${accept?'Перенесено':'Добавлено в исключения'}: ${completed}`);
 				}
 			};
@@ -14333,7 +14327,7 @@ if (_presetChannel) {
 						if (key !== _dialogAutomationKey(mode)) return close();
 						try {
 							if (resolveTicketBatch(ticketMode,[entry],accept)) {
-								_syncDialogAutomationBadge(); _dialogControlNativeViewSig=''; _notifyDialogRecentDataChanged();
+								_dialogControlNativeViewSig=''; _notifyDialogRecentDataChanged();
 							}
 						} catch { _showDialogDockToast('Не удалось сохранить изменение. Повторите попытку.','danger'); }
 						drawTickets();
@@ -14700,7 +14694,6 @@ if (_presetChannel) {
 				}
 				if(entries.length>1)_commitSortingTransfer(entries);
 				else localStorage.setItem(key,entries[0][1]);
-				_syncDialogAutomationBadge();
 				close();_scheduleDialogAutomation();_showDialogDockToast('Правила сохранены', 'ok');
 			}catch(error){if(current())status.textContent=error.message||'Не удалось сохранить правила. Повторите попытку.';}
 			finally{saving=false;controls.forEach(el=>el.disabled=false);previewButton.disabled=false;}
@@ -14710,7 +14703,6 @@ if (_presetChannel) {
 	}
 	window.addEventListener('storage',event=>{
 		if(['chats','tasks'].some(mode=>event.key===_dialogAutomationKey(mode)||event.key===_dialogAutomationKey(mode)+'.locks'))_scheduleDialogAutomation();
-		if(event.key===_dialogAutomationKey('tasks')+'.review'||event.key===_dialogAutomationKey('chats')+'.review')_syncDialogAutomationBadge();
 	});
 	window.addEventListener('online',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-request',()=>_scheduleDialogAutomation());
@@ -15058,7 +15050,7 @@ if (_presetChannel) {
 			catch { _showDialogDockToast('Не удалось сохранить перенос. Повторите попытку.','danger');return false; }
 			_dialogControlItems[mode]=draft;_dialogControlStorageRaw[mode]=next;_dialogControlDataRevision++;
 			_dialogControlLastSig='';_dialogControlNativeViewSig='';_dialogControlNativeSwitcherSig='';
-			_scheduleDialogRecentCacheWrite(120);_syncDialogAutomationBadge();_scheduleDialogAutomation();
+			_scheduleDialogRecentCacheWrite(120);_scheduleDialogAutomation();
 			document.dispatchEvent(new Event('pena-automation-review-changed'));
 			if (delayed) {
 				_refreshDialogControlAfterStructureChange(filtersHost,{forceShow:true});
@@ -16695,7 +16687,7 @@ if (_presetChannel) {
 		if (!btn || !badge) return;
 		const unread = Number(status?.unreadCount) || 0;
 		badge.textContent = String(unread);
-		badge.title = unread > 0 ? `${unread} новых уведомлений` : 'Новых уведомлений нет';
+		badge.title = unread > 0 ? `Непрочитанных сообщений — ${unread}` : 'Непрочитанных сообщений нет';
 		badge.classList.toggle('--unread', unread > 0);
 		badge.classList.toggle('--mention', !!status?.hasMention);
 		badge.classList.toggle('--later', !!status?.hasLater && !status?.hasUnread);
@@ -21620,18 +21612,6 @@ if (_presetChannel) {
 		const searching = _isDialogNativeLazyMode() && !!String(filters.query || '').trim();
 		const source = _getDialogControlCounterItems(items, switcher._penaNativeRenderContext?.container || findContainer());
 		const emptyStatus = () => ({ childCount: 0, unreadCount: 0, hasUnread: false, hasMention: false, hasLater: false });
-		const addMeta = (status, meta) => {
-			if (!status || !meta) return;
-			status.childCount += 1;
-			if (meta.hasMention) status.hasMention = true;
-			if (meta.hasLater && !meta.hasUnread) status.hasLater = true;
-			if (meta.hasUnread) {
-				status.hasUnread = true;
-				status.unreadCount += Math.max(1, Number(meta.unreadCount) || 0);
-			} else if (meta.hasMention || meta.hasLater) {
-				status.unreadCount += 1;
-			}
-		};
 
 		const groupStatuses = new Map();
 		switcher.querySelectorAll('.pena-native-group-tab').forEach(btn => {
@@ -21656,22 +21636,22 @@ if (_presetChannel) {
 			if (!meta || (!searching && !_matchesDialogControlGlobalFilters(item, catalogOnlyIndex, meta))) return;
 			if (placement) {
 				const segmentId = placement.segmentOf(item), folderId = placement.folderOf(item);
-				addMeta(groupStatuses.get(segmentId), meta);
+				_addDialogControlNotificationMeta(groupStatuses.get(segmentId), meta);
 				if (segmentId === activeSegmentId) {
-					if (!folderId) addMeta(segmentStatus, meta);
-					else addMeta(folderStatuses.get(folderId), meta);
+					if (!folderId) _addDialogControlNotificationMeta(segmentStatus, meta);
+					else _addDialogControlNotificationMeta(folderStatuses.get(folderId), meta);
 				}
 				return;
 			}
-			addMeta(groupStatuses.get(''), meta);
+			_addDialogControlNotificationMeta(groupStatuses.get(''), meta);
 			const memberships = new Set([
 				String(item.segmentId || ''),
 				folderSegmentIds.get(String(item.folderId || '')) || ''
 			].filter(Boolean));
-			memberships.forEach(segmentId => addMeta(groupStatuses.get(segmentId), meta));
+			memberships.forEach(segmentId => _addDialogControlNotificationMeta(groupStatuses.get(segmentId), meta));
 			if (!activeSegmentId || memberships.has(activeSegmentId)) {
-				addMeta(segmentStatus, meta);
-				addMeta(folderStatuses.get(String(item.folderId || '')), meta);
+				_addDialogControlNotificationMeta(segmentStatus, meta);
+				_addDialogControlNotificationMeta(folderStatuses.get(String(item.folderId || '')), meta);
 			}
 		});
 
@@ -21714,12 +21694,7 @@ if (_presetChannel) {
 		const empty=()=>({childCount:0,unreadCount:0,hasUnread:false,hasMention:false,hasLater:false});
 		const append=(map,id,meta)=>{
 			let bucket=map.get(id);if(!bucket){bucket=empty();map.set(id,bucket);}
-			bucket.childCount++;
-			if(!meta)return;
-			bucket.hasMention ||= !!meta.hasMention;
-			bucket.hasLater ||= !!meta.hasLater&&!meta.hasUnread;
-			bucket.hasUnread ||= !!meta.hasUnread;
-			bucket.unreadCount += meta.hasUnread ? Math.max(1,Number(meta.unreadCount)||0) : meta.hasMention||meta.hasLater ? 1 : 0;
+			_addDialogControlNotificationMeta(bucket, meta);
 		};
 		for (const item of source) {
 			if (_isDialogControlFolder(item) || _isDialogControlItemUnavailable(item)) continue;
@@ -22454,7 +22429,6 @@ if (_presetChannel) {
 		_setDialogControlDockEmbedded(null);
 		switcher.replaceChildren(switcherContent);
 		document.dispatchEvent(new CustomEvent('pena-update-slot-ready'));
-		_syncDialogAutomationBadge();
 		_syncDialogRecentStatusControl(switcher);
 		_syncDialogTimeUi(switcher);
 		// The panel is assembled in a fragment, so it can be revealed immediately
@@ -24257,8 +24231,8 @@ if (_presetChannel) {
 		count.className = 'pena-native-folder-count';
 		const total = Number(status?.childCount) || visibleCount || 0;
 		const unread = Number(status?.unreadCount) || 0;
-		count.textContent = unread > 0 ? `${visibleCount}/${unread}` : String(visibleCount || total);
-		count.title = `${total} ${_ruPlural(total, 'диалог', 'диалога', 'диалогов')}`;
+		count.textContent = String(unread);
+		count.title = `Непрочитанных сообщений — ${unread}. В папке ${total} ${_ruPlural(total, 'диалог', 'диалога', 'диалогов')}`;
 		count.classList.toggle('--unread', unread > 0);
 
 		header.append(chevron, title, count);
@@ -25769,6 +25743,18 @@ if (_presetChannel) {
 		return matchByFilters(_getDialogControlItemFilterMeta(item, visibleChatIndex, liveMeta));
 	}
 
+	function _addDialogControlNotificationMeta(status, meta) {
+		if (!status) return;
+		status.childCount += 1;
+		if (!meta) return;
+		const count = typeof meta.unreadCount === 'string' ? Number(meta.unreadCount) : meta.unreadCount;
+		const messages = Number.isSafeInteger(count) && count > 0 ? count : 0;
+		status.unreadCount += messages;
+		status.hasUnread ||= messages > 0 || !!meta.hasUnread;
+		status.hasMention ||= !!meta.hasMention;
+		status.hasLater ||= !!meta.hasLater && !meta.hasUnread && !messages;
+	}
+
 	function _getDialogControlNotificationStatus(dialogItems, visibleChatIndex, metaCache = null) {
 		// The synchronous counter projection already fenced these exact items and
 		// captured their metadata. Other callers still validate their own input.
@@ -25776,23 +25762,12 @@ if (_presetChannel) {
 		const children = metaCache ? source : source.filter(item =>
 			!_isDialogControlFolder(item) && !_isDialogControlItemUnavailable(item)
 		);
-		let unreadCount = 0;
-		let hasUnread = false;
-		let hasMention = false;
-		let hasLater = false;
+		const status = { childCount: 0, unreadCount: 0, hasUnread: false, hasMention: false, hasLater: false };
 		children.forEach(child => {
 			const meta = metaCache?.has(child) ? metaCache.get(child) : _getDialogControlItemLiveMeta(child, visibleChatIndex);
-			if (!meta) return;
-			if (meta.hasMention) hasMention = true;
-			if (meta.hasLater && !meta.hasUnread) hasLater = true;
-			if (meta.hasUnread) {
-				hasUnread = true;
-				unreadCount += Math.max(1, Number(meta.unreadCount) || 0);
-			} else if (meta.hasMention || meta.hasLater) {
-				unreadCount += 1;
-			}
+			_addDialogControlNotificationMeta(status, meta);
 		});
-		return { childCount: children.length, unreadCount, hasUnread, hasMention, hasLater };
+		return status;
 	}
 
 	function _isDialogControlUnreadMeta(meta) {
@@ -25894,7 +25869,7 @@ if (_presetChannel) {
 	function _renderDialogControlState(stateEl, meta, emptyTitle = '') {
 		if (!stateEl) return;
 		const unreadCount = Number(meta?.unreadCount) || 0;
-		if (meta?.hasLater && !meta?.hasUnread && !meta?.hasMention) {
+		if (meta?.hasLater && !meta?.hasUnread && !meta?.hasMention && unreadCount <= 0) {
 			stateEl.title = 'Посмотреть позже';
 			stateEl.innerHTML = '<span class="dialog-control-dot --later"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></span>';
 		} else if (meta?.hasUnread || meta?.hasMention || unreadCount > 0) {
@@ -25971,7 +25946,7 @@ if (_presetChannel) {
 			_dialogControlOptimisticLater.delete(id);
 			return meta;
 		}
-		if (!_dialogControlOptimisticLater.size || !id || !_isDialogControlOptimisticLater(id) || meta?.hasUnread || meta?.hasMention) return meta;
+		if (!_dialogControlOptimisticLater.size || !id || !_isDialogControlOptimisticLater(id) || meta?.hasUnread || meta?.hasMention || Number(meta?.unreadCount) > 0) return meta;
 		return Object.assign({}, meta || {}, { hasUnread: false, hasLater: true, hasMention: false, unreadCount: 0 });
 	}
 
@@ -26000,7 +25975,7 @@ if (_presetChannel) {
 			const unreadCount = Number(meta?.unreadCount) || 0;
 			const isUnread = !!(meta?.hasUnread || meta?.hasLater || meta?.hasMention || unreadCount > 0);
 			row.classList.toggle('--unread', isUnread);
-			row.classList.toggle('--later', !!meta?.hasLater && !meta?.hasUnread);
+			row.classList.toggle('--later', !!meta?.hasLater && !meta?.hasUnread && unreadCount <= 0);
 			row.classList.toggle('--mention', !!meta?.hasMention);
 			_renderDialogControlState(row.querySelector('.dialog-control-state'), meta);
 			const folderId = String(row.dataset?.parentFolderId || '');
@@ -26141,25 +26116,13 @@ if (_presetChannel) {
 		const visibleChatIndex = buildChatElementIndex();
 		const statuses = new Map();
 		const allStatus = { childCount: 0, unreadCount: 0, hasUnread: false, hasMention: false, hasLater: false };
-		const addStatus = (bucket, item) => {
-			bucket.childCount += 1;
-			const meta = _getDialogControlItemLiveMeta(item, visibleChatIndex);
-			if (!meta) return;
-			if (meta.hasMention) bucket.hasMention = true;
-			if (meta.hasLater && !meta.hasUnread) bucket.hasLater = true;
-			if (meta.hasUnread) {
-				bucket.hasUnread = true;
-				bucket.unreadCount += Math.max(1, Number(meta.unreadCount) || 0);
-			} else if (meta.hasMention || meta.hasLater) {
-				bucket.unreadCount += 1;
-			}
-		};
 		items.forEach(item => {
 			if (_isDialogControlFolder(item)) return;
 			const id = String(item.segmentId || '');
 			if (!statuses.has(id)) statuses.set(id, { childCount: 0, unreadCount: 0, hasUnread: false, hasMention: false, hasLater: false });
-			addStatus(statuses.get(id), item);
-			addStatus(allStatus, item);
+			const meta = _getDialogControlItemLiveMeta(item, visibleChatIndex);
+			_addDialogControlNotificationMeta(statuses.get(id), meta);
+			_addDialogControlNotificationMeta(allStatus, meta);
 		});
 		host.innerHTML = '';
 		const segmentDragMime = 'application/x-pena-dialog-control-segment-id';
@@ -29754,8 +29717,8 @@ if (_presetChannel) {
 				}
 			}
 			const folderColor = _normalizeDialogControlColor(parentFolder?.color);
-			const unreadCount = meta?.unreadCount || 0;
-			const isUnread = !!(meta?.hasUnread || meta?.hasLater || meta?.hasMention);
+			const unreadCount = Number(meta?.unreadCount) || 0;
+			const isUnread = !!(meta?.hasUnread || meta?.hasLater || meta?.hasMention || unreadCount > 0);
 			const row = document.createElement('div');
 			row.className = 'dialog-control-chip';
 			row.setAttribute('role', 'button');
@@ -29764,7 +29727,7 @@ if (_presetChannel) {
 			const isMultiSelected = _dialogControlMultiSelected.has(String(item.id));
 			const isCurrentDialog = !!currentDialogId && normId(item.id) === currentDialogId;
 			row.classList.toggle('--unread', isUnread);
-			row.classList.toggle('--later', !!meta?.hasLater && !meta?.hasUnread);
+			row.classList.toggle('--later', !!meta?.hasLater && !meta?.hasUnread && unreadCount <= 0);
 			row.classList.toggle('--mention', !!meta?.hasMention);
 			row.classList.toggle('--in-folder', !!parentFolder);
 			row.classList.toggle('--folder-hidden', parentFolderCollapsed);

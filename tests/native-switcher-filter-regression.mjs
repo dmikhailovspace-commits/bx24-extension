@@ -60,7 +60,8 @@ function fixture() {
   };
   vm.createContext(sandbox);
   for (const name of ['_getDialogControlNativeDialogItemsForSegment', '_getDialogControlNativeFoldersForSegment',
-    '_getDialogControlNotificationStatus', '_getDialogControlItemFilterMeta', '_matchesDialogControlGlobalFilters', 'matchByFilters',
+    '_addDialogControlNotificationMeta', '_getDialogControlNotificationStatus', '_isDialogControlUnreadMeta',
+    '_getDialogControlItemFilterMeta', '_matchesDialogControlGlobalFilters', 'matchByFilters',
     '_getDialogControlCounterItems', '_getDialogControlCounterProjection']) {
     vm.runInContext(extract(name), sandbox);
   }
@@ -93,8 +94,10 @@ phase('one actual filter pass preserves all/group/colored-folder membership and 
   assert.equal(result.groups[''].childCount, 4);
   assert.equal(result.groups.g1.childCount, 3);
   assert.equal(result.groups.g2.childCount, 2);
-  assert.equal(result.groups[''].unreadCount, 4);
-  assert.equal(result.segment.unreadCount, 3);
+  assert.equal(result.groups[''].unreadCount, 2);
+  assert.equal(result.groups[''].hasMention, true);
+  assert.equal(result.segment.unreadCount, 2);
+  assert.equal(result.segment.hasLater, true);
   assert.equal(result.folders.f1.childCount, 2);
   assert.equal(result.folders.f1.unreadCount, 2);
   return { filterCalls: f.state.calls.size, groups: result.groups };
@@ -104,8 +107,11 @@ phase('unread, project, search and reset are fresh on each subsequent render', (
   f.render();
   f.sandbox.filters = { unreadOnly: true };
   assert.deepEqual(f.render().ids, ['a', 'd']);
-  f.rows.find(item => item.id === 'b').hasUnread = true;
-  assert.deepEqual(f.render().ids, ['a', 'b', 'd']);
+  const updated = f.rows.find(item => item.id === 'b');
+  Object.assign(updated, { unreadCount: 3, hasUnread: false });
+  const withMessages = f.render();
+  assert.deepEqual(withMessages.ids, ['a', 'b', 'd']);
+  assert.equal(withMessages.segment.unreadCount, 5);
   f.sandbox.filters = { projectIndexes: [2] };
   assert.deepEqual(f.render().ids, ['b', 'd']);
   f.sandbox.filters = { query: 'alpha' };

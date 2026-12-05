@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {waitForReviewTicket} from './lib/resorting-confirmations.mjs';
 import {createRequire} from 'node:module';
 import {mkdirSync,readFileSync} from 'node:fs';
 import {startHarnessServer, collectPageErrors} from './lib/harness-server.mjs';
@@ -226,8 +227,16 @@ try {
   await page.waitForFunction(before=>window.automationDetailReplies>before,before);
  };
  const taskFolder=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks')).find(item=>item.id==='chat101').folderId||'');
+ const rulesButton=page.locator('.task-host .pena-native-rules-button');
+ const buttonState=()=>rulesButton.evaluate(button=>({
+  markup:button.outerHTML,shadow:getComputedStyle(button).boxShadow,content:getComputedStyle(button,'::after').content
+ }));
+ const neutralButton=await buttonState();
+ assert.equal(await rulesButton.getAttribute('title'),'Автосортировка диалогов по папкам');
  await pull({RESPONSIBLE_ID:'77'});
- await page.locator('.task-host .pena-native-rules-button.--pending').waitFor();
+ await waitForReviewTicket(page,'tasks','chat101','folder:other');
+ assert.deepEqual(await buttonState(),neutralButton,'A pending proposal must leave the Rules button unchanged');
+ assert.equal(await page.locator('.pena-automation-panel').count(),0,'A pending proposal must not open the review dialog');
  assert.equal(await taskFolder(),'folder:test','A changed responsible must not move an existing task silently');
  await page.locator('.task-host .pena-native-rules-button').click();
  assert.equal(await page.getByRole('tab',{name:'Пересортировка',exact:true}).getAttribute('aria-selected'),'true');
@@ -235,10 +244,10 @@ try {
  await page.getByText('Нет переносов для подтверждения',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
  await page.evaluate(()=>window.dispatchEvent(new Event('online')));await page.waitForTimeout(400);
- assert.equal(await page.locator('.pena-native-rules-button.--pending').count(),0,'Rejected change does not reopen');
+ await waitForReviewTicket(page,'tasks','chat101',null);
  await pull({RESPONSIBLE_ID:'12'});await page.waitForTimeout(500);
  await pull({RESPONSIBLE_ID:'77'});
- await page.locator('.task-host .pena-native-rules-button.--pending').waitFor();
+ await waitForReviewTicket(page,'tasks','chat101','folder:other');
  await page.locator('.task-host .pena-native-rules-button').click();
  // A confirmation already drawn on screen must recheck a newer Pull before
  // applying its captured destination, even before the scheduled redraw runs.
@@ -260,11 +269,11 @@ try {
  assert.equal(await taskFolder(),'folder:other');
  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
  await pull({RESPONSIBLE_ID:'12',TITLE:'Переименованная задача'});
- await page.locator('.task-host .pena-native-rules-button.--pending').waitFor();
+ await waitForReviewTicket(page,'tasks','chat101','');
  assert.equal(await taskFolder(),'folder:other','Title no longer matching proposes removal without moving');
  await pull({RESPONSIBLE_ID:'77'});
  await page.waitForTimeout(500);
- assert.equal(await page.locator('.pena-native-rules-button.--pending').count(),0,'Returning to current destination cancels stale ticket');
+ await waitForReviewTicket(page,'tasks','chat101',null);
  await page.evaluate(()=>{
   const key='pena.dialogControl.v1.tasks',items=JSON.parse(localStorage.getItem(key));
   items.find(item=>item.id==='chat101').segmentId='segment:keep';
@@ -273,7 +282,7 @@ try {
   window.dispatchEvent(new StorageEvent('storage',{key,newValue:JSON.stringify(items)}));
  });
  await pull({RESPONSIBLE_ID:'12'});
- await page.locator('.task-host .pena-native-rules-button.--pending').waitFor();
+ await waitForReviewTicket(page,'tasks','chat101','');
  await page.locator('.task-host .pena-native-rules-button').click();
  await page.getByRole('button',{name:'Подтвердить перенос',exact:true}).click();
  assert.equal(await taskFolder(),'');

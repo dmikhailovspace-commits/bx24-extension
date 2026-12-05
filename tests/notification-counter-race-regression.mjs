@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source=readFileSync(process.env.PENA_COUNTER_SOURCE || new URL('../extension/injected.js',import.meta.url),'utf8');
 const names=['_fetchDialogCounterSnapshot','_applyDialogCounterSnapshot','_scheduleDialogCounterReconcile','_getDialogControlNotificationStatus'];
-for (const name of ['_getPendingDialogNativeCounters','_getPendingDialogNativeCounterAt']) {
+for (const name of ['_getPendingDialogNativeCounters','_getPendingDialogNativeCounterAt','_addDialogControlNotificationMeta']) {
  if(source.includes('function '+name+'(')) names.push(name);
 }
 function extract(name) {
@@ -54,6 +54,20 @@ function record(id,count,at,extra={}) {
 function snapshot(count,extra={}) {
  return {complete:true,coverage:{chatCounts:true,chatManual:true},states:new Map([['chat1',{unreadCount:count,manualUnread:false,countSeen:true,manualSeen:true}]]),...extra};
 }
+await phase('numeric totals need message counts; unread, later and mention flags stay independent',()=>{
+ context._dialogRecentMeta.clear();
+ const items=[
+  record('chat1',0,100,{hasUnread:true}),
+  record('chat2',0,100,{hasLater:true}),
+  record('chat3',0,100,{hasMention:true}),
+  record('chat4',3,100,{hasUnread:false})
+ ];
+ const totals=items.map(item=>context._getDialogControlNotificationStatus([item],new Map()).unreadCount);
+ assert.deepEqual(totals,[0,0,0,3]);
+ const status=context._getDialogControlNotificationStatus(items,new Map());
+ assert.equal(status.childCount,4);assert.equal(status.unreadCount,3);
+ assert.equal(status.hasUnread,true);assert.equal(status.hasLater,true);assert.equal(status.hasMention,true);
+});
 await phase('unchanged native counters of 4000 known chats need no chat-model resolver calls',()=>{
  const nativeMeta=vm.runInContext('('+extract('_getDialogNativeCounterMeta')+')',context);
  context._normalizeDialogControlRestDialogId=id=>String(id).replace(/^user/,'');
@@ -159,7 +173,8 @@ for(const [name,before,live,reply] of [
  assert.equal(newer.unreadCount,live);assert.equal(newer.hasLater,name.startsWith('new reminder'));
  assert.equal(newer.counterFetchedAt,1100);
  const status=context._getDialogControlNotificationStatus([{id:'chat1'}],new Map());
- assert.equal(status.unreadCount,live||(newer.hasLater?1:0));
+ assert.equal(status.unreadCount,live);
+ assert.equal(status.hasLater,newer.hasLater);
 });
 await phase('same millisecond read wins and unrelated stale dialogs still receive the snapshot',async()=>{
  context._dialogRecentMeta.clear(); now=3000;

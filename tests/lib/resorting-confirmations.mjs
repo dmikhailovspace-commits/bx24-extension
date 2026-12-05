@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 
+export function waitForReviewTicket(page,mode,id,destination) {
+ return page.waitForFunction(({mode,id,destination})=>{
+  const key=Object.keys(localStorage).find(key=>key.startsWith('pena.automation.v1.')&&key.endsWith('.'+mode+'.review'));
+  const record=key&&JSON.parse(localStorage.getItem(key)).records?.[id];
+  return record && (destination===null ? record.ticket===null : record.ticket?.to===destination);
+ },{mode,id,destination},{timeout:8000});
+}
+
 // Real integration and controls, isolated synthetic portal and local storage.
 export async function verifyResorting(browser, server, source) {
  const page=await browser.newPage({viewport:{width:1100,height:800}}),errors=[];

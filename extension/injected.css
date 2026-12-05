@@ -1146,7 +1146,6 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-automation-exclusions-list{display:grid;gap:12px;min-height:0;overflow:hidden}
 .pena-automation-exclusions-list>:first-child{margin-top:12px}
 .pena-automation-exclusions-list>.pena-automation-hint{padding:0 8px 8px}
-.pena-native-rules-button.--pending{box-shadow:0 0 0 2px #eab308 inset!important}
 .pena-automation-panel,.pena-automation-panel *{box-sizing:border-box}
 .pena-automation-panel [hidden]{display:none!important}
 .pena-automation-panel p{margin:0;font:inherit}

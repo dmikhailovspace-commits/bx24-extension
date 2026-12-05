@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 const source=readFileSync(new URL('../extension/injected.js',import.meta.url),'utf8');
 const baseline=readFileSync(new URL('./fixtures/render-baseline-8.0.66.js',import.meta.url),'utf8');
 const extract=name=>{const start=source.indexOf('\tfunction '+name+'(');assert.ok(start>=0,name);return source.slice(start,source.indexOf('\n\tfunction ',start+2));};
-const shared=['_getDialogControlItemFilterMeta','_matchesDialogControlGlobalFilters','_getDialogControlNotificationStatus','_isDialogControlUnreadMeta','matchByFilters'].map(extract).join('\n');
+const shared=['_getDialogControlItemFilterMeta','_matchesDialogControlGlobalFilters','_addDialogControlNotificationMeta','_getDialogControlNotificationStatus','_isDialogControlUnreadMeta','matchByFilters'].map(extract).join('\n');
 let reads=0, unique=false;
 const groups=Array.from({length:40},(_,i)=>({id:'g'+i}));
 const sandbox={Map,Set,Number,String,Array,Math,filters:{},_currentPanelMode:'chats',IS_OL_FRAME:false,window:{},
