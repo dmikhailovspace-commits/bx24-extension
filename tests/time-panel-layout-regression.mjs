@@ -23,6 +23,12 @@ const server = createServer((request, response) => {
 
 const closeEnough = (left, right, tolerance = 1) => Math.abs(left - right) <= tolerance;
 const onEightGrid = value => closeEnough(value / 8, Math.round(value / 8), 0.01);
+const assertScrollRail = layout => {
+	assert.equal(layout.overflowX, 'visible');
+	assert.equal(layout.styles.scroll.overflowX, 'hidden');
+	assert.ok(closeEnough(layout.scroll.right - layout.panel.right, 11), 'The native scrollbar must sit outside the window border');
+	assert.ok(layout.scrollOverflow <= 1 && layout.scroll.right < layout.viewport.width, 'The rail and its contents must fit the viewport');
+};
 const measure = page => page.locator('.pena-native-time-panel').evaluate(panel => {
 	const box = element => {
 		const rect = element?.getBoundingClientRect?.();
@@ -61,6 +67,7 @@ const measure = page => page.locator('.pena-native-time-panel').evaluate(panel =
 		return /^(auto|scroll)$/.test(getComputedStyle(element).overflowY);
 	}).map(element => element.className || element.tagName);
 	const visibleOverflow = Array.from(panel.querySelectorAll('*')).filter(element => {
+		if (element === scroll) return false;
 		if (!element.getClientRects().length || getComputedStyle(element).visibility === 'hidden') return false;
 		const rect = element.getBoundingClientRect();
 		const panelRect = panel.getBoundingClientRect();
@@ -73,6 +80,7 @@ const measure = page => page.locator('.pena-native-time-panel').evaluate(panel =
 		records: box(records),
 		body: box(body),
 		scroll: box(scroll),
+		scrollOverflow: scroll.scrollWidth-scroll.clientWidth,
 		summary: box(summary),
 		header: box(header),
 		tracker: box(tracker),
@@ -103,7 +111,7 @@ const measure = page => page.locator('.pena-native-time-panel').evaluate(panel =
 
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, ignoreDefaultArgs:['--hide-scrollbars'] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
 try {
@@ -141,12 +149,12 @@ try {
 	assert.ok(wide.activity.right < wide.records.left, `Wide columns overlap: ${JSON.stringify(wide)}`);
 	assert.ok(closeEnough(wide.summary.left, wide.body.left) && closeEnough(wide.summary.right, wide.body.right),
 		`Summary and cards do not share the same horizontal edges: ${JSON.stringify(wide)}`);
-	assert.equal(wide.overflowX, 'hidden');
+	assertScrollRail(wide);
 	assert.match(wide.scrollbarGutter, /stable/);
 	assert.deepEqual(wide.scrollOwners, ['pena-native-time-scroll', 'pena-native-time-tracker'], `The time window must keep its content and fixed timer as separate scroll owners: ${JSON.stringify(wide.scrollOwners)}`);
 	assert.deepEqual(wide.visibleOverflow, []);
 	for (const side of ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']) {
-		assert.ok(closeEnough(wide.styles.scroll[side], 16), `Desktop scroll ${side} is off-grid: ${JSON.stringify(wide.styles.scroll)}`);
+		assert.ok(closeEnough(wide.styles.scroll[side], side==='paddingRight'?22:16), `Desktop scroll ${side} is off-grid: ${JSON.stringify(wide.styles.scroll)}`);
 		assert.ok(closeEnough(wide.styles.summary[side], 16), `Summary ${side} is off-grid: ${JSON.stringify(wide.styles.summary)}`);
 		assert.ok(closeEnough(wide.styles.tracker[side], 16), `Tracker ${side} is off-grid: ${JSON.stringify(wide.styles.tracker)}`);
 		assert.ok(closeEnough(wide.styles.manual[side], 16), `Manual card ${side} is off-grid: ${JSON.stringify(wide.styles.manual)}`);
@@ -340,7 +348,8 @@ try {
 		await page.setViewportSize(viewport);
 		panel = await open();
 		const current = await measure(page);
-		const expectedWidth = viewport.width <= 680 ? Math.min(520, viewport.width - 16) : Math.min(960, viewport.width - 32);
+		assertScrollRail(current);
+		const expectedWidth = viewport.width <= 680 ? Math.min(520, viewport.width - 28) : Math.min(960, viewport.width - 44);
 		const expectedHeight = viewport.width <= 680 ? viewport.height - 16 : Math.min(720, viewport.height - 32);
 		assert.ok(closeEnough(current.panel.width, expectedWidth),
 			`Window width is unstable at ${viewport.width}px: ${JSON.stringify(current.panel)}`);
@@ -356,7 +365,7 @@ try {
 		assert.deepEqual(current.scrollOwners, ['pena-native-time-scroll', 'pena-native-time-tracker'],
 			`Nested scroll owner at ${viewport.width}px: ${JSON.stringify(current.scrollOwners)}`);
 		assert.ok(closeEnough(current.styles.scroll.paddingLeft, viewport.width <= 680 ? 8 : 16) &&
-			closeEnough(current.styles.scroll.paddingRight, viewport.width <= 680 ? 8 : 16),
+			closeEnough(current.styles.scroll.paddingRight, viewport.width <= 680 ? 14 : 22),
 			`Responsive padding is off-grid at ${viewport.width}px: ${JSON.stringify(current.styles.scroll)}`);
 		assert.ok(closeEnough(current.styles.body.columnGap, 16) && closeEnough(current.styles.body.rowGap, 16),
 			`Responsive body gap is off-grid at ${viewport.width}px: ${JSON.stringify(current.styles.body)}`);

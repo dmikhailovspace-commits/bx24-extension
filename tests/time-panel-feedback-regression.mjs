@@ -136,16 +136,19 @@ try {
   await page.waitForFunction(()=>!document.querySelector('.pena-native-time-refresh')?.disabled&&window.feedback.toastLog.some(toast=>toast.tone==='ok'&&toast.text.includes('Обновлено')),{},{timeout:22000});
   const recovered=await snapshot('background-timeout-manual-successor-ready');
   assert.equal(recovered.total,'1 ч 30 мин');assert.equal(recovered.error,'');
+  assert.deepEqual(recovered.range,held.range,'Only the owner of the selected range can complete this refresh');
   assert.equal(recovered.toastLog.slice(held.toastLog.length).some(toast=>toast.tone==='danger'),false);
   report.backgroundTimeoutTrace=await page.evaluate(()=>window.__PENA_REST_DIAGNOSTICS__.snapshot().samples.filter(sample=>['batch:task.elapseditem.getlist','task.elapseditem.getlist'].includes(sample.method)));
   const timeoutIndex=report.backgroundTimeoutTrace.findIndex(sample=>sample.code==='TIMEOUT');
   assert.equal(report.backgroundTimeoutTrace.filter(sample=>sample.code==='TIMEOUT').length,1);
-  const failedRead=report.backgroundTimeoutTrace[timeoutIndex], successorRead=report.backgroundTimeoutTrace[timeoutIndex+1];
-  assert.equal(failedRead.method,'batch:task.elapseditem.getlist');assert.equal(successorRead.method,'task.elapseditem.getlist','Manual successor must use the global journal');
+  const failedRead=report.backgroundTimeoutTrace[timeoutIndex], afterFailure=report.backgroundTimeoutTrace.slice(timeoutIndex+1);
+  assert.equal(failedRead.method,'batch:task.elapseditem.getlist');
+  assert.deepEqual(afterFailure.map(read=>[read.method,read.status]),[['task.elapseditem.getlist','ok']],
+   'A manual refresh owns this range and must finish in one global read without a second background retry');
   // Manual refresh now discovers selected tasks before elapsed. The catalog
   // request may consume the cooldown; measure dispatch time, not queue time
   // of the later elapsed job in isolation.
-  assert(successorRead.startedAt-(failedRead.startedAt+failedRead.durationMs)>=cooldown-250,'Manual successor bypassed the real timeout cooldown');
+  assert(afterFailure.every(read=>read.startedAt-(failedRead.startedAt+failedRead.durationMs)>=cooldown-250),'An elapsed read bypassed the real timeout cooldown');
  });
 
  await page.evaluate(()=>{window.feedback.holdAdd=true;window.feedback.readMode='hold';window.feedbackProbe.prepare({taskId:'101',title:'Задача 101'});});

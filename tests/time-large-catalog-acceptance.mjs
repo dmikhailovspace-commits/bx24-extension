@@ -50,10 +50,18 @@ await run('4149-task scan exceeding empty TTL completes once; warm reopen and pe
  const beforeHints=f.requests();for(let i=0;i<3;i++){f.s.now+=10000;await f.load();}e.threePeriodicHintRequests=f.requests()-beforeHints;
  assert.equal(e.immediateReopenRequests,0);assert.equal(e.threePeriodicHintRequests,0);
 });
-await run('one confirmed task event rereads exactly that task after a long idle',async e=>{
- const f=fixture();await f.load();f.s.now+=600000;f.s.rows.set('2048',300);f.c._dialogTimeTaskRevisions.set('2048',1);
+await run('a confirmed event before audit expiry rereads exactly one task',async e=>{
+ const f=fixture();await f.load();f.s.now+=119999;f.s.rows.set('2048',300);f.c._dialogTimeTaskRevisions.set('2048',1);
  const before=f.s.calls.length;const data=await f.load();e.ids=f.s.calls.slice(before).flat();e.seconds=data.totalSeconds;
  assert.equal(e.ids.length,1);assert.deepEqual(e.ids,['2048']);assert.equal(data.totalSeconds,2100);
+});
+await run('after idle the expired audit finds both announced and unannounced changes in one pass',async e=>{
+ const f=fixture();await f.load();f.s.now+=600000;
+ f.s.rows.set('2048',300);f.c._dialogTimeTaskRevisions.set('2048',1);f.s.rows.set('2049',240);
+ const before=f.s.calls.length;const data=await f.load(),ids=f.s.calls.slice(before).flat();
+ e.requests=ids.length;e.unique=new Set(ids).size;e.seconds=data.totalSeconds;
+ assert.equal(e.requests,4149);assert.equal(e.unique,4149);assert.equal(e.seconds,2340);
+ const after=f.requests();await f.load();assert.equal(f.requests(),after);
 });
 await run('two concurrent manual refresh requests share exactly one full 4149-task pass',async e=>{
  const f=fixture();await f.load();const before=f.s.calls.length;

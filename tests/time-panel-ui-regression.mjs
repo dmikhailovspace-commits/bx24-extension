@@ -9,6 +9,7 @@ const anchor = '\tconst _PENA_TIME_CONTROL = window.__PENA_TIME_CONTROL__ || nul
 assert.equal(source.split(anchor).length, 2);
 const instrumented = source.replace(anchor, `${anchor}
  window.timeUiProbe = {
+  reloadIcon:()=>_PENA_RELOAD_ICON,
   record: () => _getDialogTimeRecord(_getDialogTimeSelectedRange()),
  idle: () => !_dialogTimeCatalogPromise && !_dialogTimeInFlight.size,
  holdPrepare(taskId='101') {
@@ -24,8 +25,9 @@ const instrumented = source.replace(anchor, `${anchor}
    const range=_PENA_TIME_CONTROL.normalizeRange(dateKey,dateKey),today=_getDialogTimeTodayKey();
    const base=dateKey===today?90000:80000;
    const items=Array.from({length:count},(_,i)=>({ID:String(base+i),TASK_ID:'101',USER_ID:'7',SECONDS:60,CREATED_DATE:dateKey+'T12:00:00+03:00'}));
-   const data={..._PENA_TIME_CONTROL.aggregateElapsedItems(items),range,coverage:{checkedTasks:1,totalTasks:1,complete:true}};
-   _setDialogTimeCacheRecord(_getDialogTimeCacheKey(range),{status:'ready',range,data,hasVerifiedData:true,hasCompleteSnapshot:true,error:'',updatedAt:Date.now(),taskFreshness:Object.fromEntries(_getDialogTimeWorkingTaskIds(range).map(id=>[id,{at:Date.now(),revision:_dialogTimeTaskRevisions.get(id)||0}]))});
+   const taskIds=_getDialogTimeWorkingTaskIds(range),auditedAt=Date.now();
+   const data={..._PENA_TIME_CONTROL.aggregateElapsedItems(items),range,coverage:{checkedTasks:taskIds.length,totalTasks:taskIds.length,complete:true}};
+   _setDialogTimeCacheRecord(_getDialogTimeCacheKey(range),{status:'ready',range,data,hasVerifiedData:true,hasCompleteSnapshot:true,error:'',updatedAt:auditedAt,auditedAt,taskFreshness:Object.fromEntries(taskIds.map(id=>[id,{at:auditedAt,revision:_dialogTimeTaskRevisions.get(id)||0}]))});
    _dialogTimeView='day';_dialogTimeTrackedExpanded=true;_syncDialogTimeUi(_dialogControlNativeSwitcherNode);
    return dateKey;
   },
@@ -109,6 +111,7 @@ const snapshot = () => page.evaluate(() => {
  const record = timeUiProbe.record();
  const body = panel.querySelector('.pena-native-time-body').getBoundingClientRect();
  const icon = refresh.querySelector('svg');
+ const reference=document.createElement('template');reference.innerHTML=timeUiProbe.reloadIcon();
  const iconBox = icon.getBoundingClientRect(), buttonBox = refresh.getBoundingClientRect();
  return {
   total: panel.querySelector('.pena-native-time-total-value').textContent,
@@ -124,7 +127,8 @@ const snapshot = () => page.evaluate(() => {
   statusPresent: !!status, meta:panel.querySelector('.pena-native-time-meta').textContent, metaTitle:panel.querySelector('.pena-native-time-meta').title, refreshTitle:refresh.title, busy:refresh.getAttribute('aria-busy'),
   bodyTop: body.top, iconCenterX: iconBox.x+iconBox.width/2-buttonBox.x-buttonBox.width/2,
   iconCenterY: iconBox.y+iconBox.height/2-buttonBox.y-buttonBox.height/2,
-  rotation: icon.querySelectorAll('path')[1]?.getAttribute('transform')
+  sharedIcon:icon.isEqualNode(reference.content.firstElementChild), iconViewBox:icon.getAttribute('viewBox'),
+  glyphWidth:icon.getBBox().width,glyphHeight:icon.getBBox().height
  };
 });
 try {
@@ -205,7 +209,8 @@ try {
   assert.equal(state.statusPresent,false); assert.equal(state.busy,'false');
   assert.equal(state.bodyTop,ready.bodyTop);
   assert.ok(Math.abs(state.iconCenterX)<0.5 && Math.abs(state.iconCenterY)<0.5);
-  assert.equal(state.rotation,'rotate(180 12 12)');
+  assert.equal(state.sharedIcon,true);assert.equal(state.iconViewBox,'0 0 24 24');
+  assert.ok(state.glyphWidth>=15&&state.glyphHeight>=15,'Refresh glyph is visible at its intended scale');
   await page.waitForTimeout(180);
   await page.locator('.pena-native-time-panel').screenshot({path:'tests/artifacts/time-panel-background.png'});
   return state;

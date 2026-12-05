@@ -13,22 +13,10 @@ const expectedVersion = JSON.parse(readFileSync(manifestPath, 'utf8')).version;
 const messageCount = 12;
 const catalogSize = 1000;
 
-const addEntryHook = (source, signature, metric) => {
-	const matches = source.split(signature).length - 1;
-	assert.equal(matches, 1, `Instrumentation anchor changed for ${metric}: ${signature}`);
-	return source.replace(
-		signature,
-		`${signature}\n\t\twindow.__PENA_TEST_PERF_METRICS__?.hit?.('${metric}');`
-	);
-};
-
-const addOptionalEntryHook = (source, signature, metric) => {
-	const matches = source.split(signature).length - 1;
-	assert.ok(matches <= 1, `Instrumentation anchor is ambiguous for ${metric}: ${signature}`);
-	return matches ? source.replace(
-		signature,
-		`${signature}\n\t\twindow.__PENA_TEST_PERF_METRICS__?.hit?.('${metric}');`
-	) : source;
+const addEntryHook = (source, name, metric) => {
+	const entry = new RegExp(`^\\t(?:async )?function ${name}\\([^\\n]*\\) \\{`, 'gm');
+	assert.equal([...source.matchAll(entry)].length, 1, `Missing or ambiguous entry for ${metric}: ${name}`);
+	return source.replace(entry, match => `${match}\n\t\twindow.__PENA_TEST_PERF_METRICS__?.hit?.('${metric}');`);
 };
 
 const emulateLegacyBroadClassifier = source => {
@@ -47,23 +35,20 @@ const instrumentInjected = rawSource => {
 	let source = process.env.PENA_TEST_EMULATE_BROAD_CLASSIFIER === '1'
 		? emulateLegacyBroadClassifier(rawSource)
 		: rawSource;
-	for (const [signature, metric] of [
-		['\tfunction applyFilters() {', 'applyFilters'],
-		['\tfunction _refreshDialogNativeVisibleWindow() {', 'visibleWindowRefresh'],
-		['\tfunction _commitDialogNativeCatalog(target, state, options = {}) {', 'catalogCommit'],
-		['\tasync function _runDialogNativeOriginalScrollLoad(options = {}) {', 'fullNativeMaterialization'],
-		['\tasync function _probeDialogNativeTail(mode, container = findContainer()) {', 'tailProbe'],
-		['\tfunction _renderDialogControlNativeSwitcher(container, items) {', 'toolbarRender'],
-		['\tfunction _renderDialogControlPanel(h = filtersHost) {', 'panelRender'],
-		['\tfunction _applyDialogControlNativeView(container = findContainer(), options = {}) {', 'nativeViewApply'],
-		['\tfunction _scheduleDialogNativePassThroughRefresh(delay = 120) {', 'passThroughRefreshSchedule'],
-		['\tasync function _writeDialogRecentCache() {', 'cacheWrite']
-	]) source = addEntryHook(source, signature, metric);
-	for (const [signature, metric] of [
-		['\tfunction _scheduleDialogNativeStatusRefresh(container = findContainer(), dialogIds = [], delay = 70) {', 'statusRefreshSchedule'],
-		['\tfunction _scheduleDialogNativePresentationRefresh(container = findContainer(), delay = 500) {', 'presentationRefreshSchedule'],
-		['\tfunction _scheduleDialogNativePresentationRefresh(container = findContainer(), rows = [], delay = 500) {', 'presentationRefreshSchedule']
-	]) source = addOptionalEntryHook(source, signature, metric);
+	for (const [name, metric] of [
+		['applyFilters', 'applyFilters'],
+		['_refreshDialogNativeVisibleWindow', 'visibleWindowRefresh'],
+		['_commitDialogNativeCatalog', 'catalogCommit'],
+		['_runDialogNativeOriginalScrollLoad', 'fullNativeMaterialization'],
+		['_probeDialogNativeTail', 'tailProbe'],
+		['_renderDialogControlNativeSwitcher', 'toolbarRender'],
+		['_renderDialogControlPanel', 'panelRender'],
+		['_applyDialogControlNativeView', 'nativeViewApply'],
+		['_scheduleDialogNativePassThroughRefresh', 'passThroughRefreshSchedule'],
+		['_writeDialogRecentCache', 'cacheWrite'],
+		['_scheduleDialogNativeStatusRefresh', 'statusRefreshSchedule'],
+		['_scheduleDialogNativePresentationRefresh', 'presentationRefreshSchedule']
+	]) source = addEntryHook(source, name, metric);
 
 	for (const [flushAnchor, metric, required] of [
 		[source.includes('\t\t\tconst request = _dialogNativeStatusRefreshRequest;')

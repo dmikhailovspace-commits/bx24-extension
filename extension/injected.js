@@ -5221,7 +5221,7 @@
 				...record, range, data, status:'loading', error:'', failedAt:0,
 				hasVerifiedData:expands && record.hasVerifiedData === true, hasCompleteSnapshot:false,
 				scopeSelectionPending:!expands, globalSnapshotRead:false, taskFreshness:{}, taskIdsKey:'', readRevision:undefined, readScope:undefined,
-				readForce:false, failedTaskRevisions:null,
+				readFullAudit:false, failedTaskRevisions:null,
 				readProgress:{ completedTasks:0, totalTasks:0 }
 			});
 		}
@@ -20470,9 +20470,9 @@ if (_presetChannel) {
 		if (_dialogTimeInFlight.has(key)) {
 			const running = _dialogTimeInFlight.get(key);
 			const sameRead = cached?.readRevision === revision && cached.readScope === scope;
-			// Refresh during first loading joins that audit instead of starting the
-			// same portal-wide pass twice. A second caller also joins a forced audit.
-			if (sameRead && force && (!cached.hasCompleteSnapshot || cached.readForce === true)) return running;
+			// A full sweep of the same catalog already covers a manual refresh,
+			// including a recovery after a failed warm audit.
+			if (sameRead && force && cached.taskIdsKey === taskIdsKey && (!cached.hasCompleteSnapshot || cached.readFullAudit)) return running;
 			// A task event can arrive after that task's page was accepted, or while
 			// its page is in flight. One coalesced follow-up drains that dirty state;
 			// unchanged tasks take the cache fast path and create no REST requests.
@@ -20495,7 +20495,7 @@ if (_presetChannel) {
 		const base = { ...cached, range: normalized, status: 'loading', data: cached?.data || null, hasVerifiedData:_hasDialogTimeVerifiedData(cached) || verifiedEmptyCatalog,
 			hasCompleteSnapshot:cached?.hasCompleteSnapshot === true || hasCompleteCoverage(), error: '', errorCode:'', failedAt:0, taskIdsKey, taskFreshness: freshness,
 			auditedAt:staleAudit ? now : auditedAt, recoveryPending:false,
-			readToken:{}, readRevision: revision, readScope:scope, readForce:force, readProgress: { completedTasks:0, totalTasks:pendingIds.length } };
+			readToken:{}, readRevision: revision, readScope:scope, readFullAudit:pendingIds.length === taskIds.length, readProgress: { completedTasks:0, totalTasks:pendingIds.length } };
 		_setDialogTimeCacheRecord(key, base);
 		_queueDialogTimeUiSync();
 		const diagnostics = { strategy:tryGlobal ? 'global' : (cached?.hasCompleteSnapshot && !force ? 'point' : 'legacy'), tasks:taskIds.length, pendingTasks:pendingIds.length, pages:0, attemptedGlobalPages:0, fallbackReason:globalCapability?.reason || '', from:normalized.from, to:normalized.to, startedAt:Date.now(), state:'loading', errorCode:'' };
@@ -20668,15 +20668,23 @@ if (_presetChannel) {
 					// delayed retry against navigation, manual refresh and newer requests.
 					latest.recoveryAttempts = (latest.recoveryAttempts || 0) + 1;
 					latest.recoveryPending = true;
-					setTimeout(() => {
+					const recover = () => {
 						const owner = _dialogTimeCache.get(key);
 						if (!owner || owner.readToken !== latest.readToken) return;
+						// If catalog refresh fails before it starts an elapsed read,
+						// the same pending recovery still belongs to this range.
+						const manual = _dialogTimePanelRefreshes.get(key);
+						if (manual && readable()) {
+							manual.then(recover, recover);
+							return;
+						}
 						owner.recoveryPending = false;
 						if (!readable()) return;
 						owner.failedAt = 0;
 						for (const proof of Object.values(owner.taskFreshness || {})) if (proof.unavailable) proof.at = 0;
 						_loadDialogTimeRange(normalized, { bootstrap }).catch(() => {});
-					}, latest.recoveryAttempts * 1500);
+					};
+					setTimeout(recover, latest.recoveryAttempts * 1500);
 				}
 			}
 			_queueDialogTimeUiSync();

@@ -84,6 +84,17 @@ function fixture(count = 2) {
  return {state,api:sandbox};
 }
 const entry=(id,task,seconds,date='2026-09-07')=>({ID:String(id),TASK_ID:String(task),USER_ID:'7',SECONDS:seconds,CREATED_DATE:date+'T12:00:00'});
+async function failedWarmRead(count=2) {
+ const {state,api}=fixture(count),timers=[];
+ api.setTimeout=(fn,delay)=>{timers.push({fn,delay});return timers.length;};
+ state.seed([entry(1,1,600)]);
+ const gate=deferred();state.hold=gate;
+ const failed=api._loadDialogTimeRange(range,{force:true});
+ await Promise.resolve();gate.reject(Object.assign(new Error('TIMEOUT'),{code:'TIMEOUT'}));
+ await assert.rejects(failed);assert.equal(timers[0].delay,1500);
+ state.calls.length=0;
+ return {api,state,timers,key:api._getDialogTimeCacheKey(range)};
+}
 const phases=[];
 async function phase(name,fn) { const at=performance.now(); try { const metrics=await fn(); phases.push({name,status:'PASS',ms:performance.now()-at,...metrics}); } catch(e) { phases.push({name,status:'FAIL',ms:performance.now()-at,error:e.stack}); throw e; } }
 try {
@@ -487,6 +498,79 @@ try {
   assert.equal(api._dialogTimePanelRefreshes.size,0);
   await api._reconcileDialogTimeVisible();assert.deepEqual(state.calls.flat(),['1','2']);
   return {manualTaskReads:2,concurrentPeriodicReads:0,postRefreshReads:0};
+ });
+ await phase('a manual refresh waiting on its catalog owns recovery; its own failure can retry',async()=>{
+  const {api,state,timers,key}=await failedWarmRead(),catalog=deferred();
+  api._refreshDialogTimeTaskCatalog=()=>catalog.promise;
+  const manual=api._refreshDialogTimePanel(range);timers.shift().fn();
+  assert.equal(state.calls.length,0);
+  const fail=deferred();state.hold=fail;catalog.resolve(true);
+  await Promise.resolve();fail.reject(Object.assign(new Error('TIMEOUT'),{code:'TIMEOUT'}));
+  await assert.rejects(manual);assert.equal(api._dialogTimePanelRefreshes.size,0);
+  assert.equal(timers.length,1);timers.shift().fn();await api._dialogTimeInFlight.get(key);
+  assert.deepEqual(state.calls.flat(),['1','2','1','2']);assert.equal(state.record().error,'');
+  return {readsDuringCatalog:0,failedManualPages:2,successfulRetryPages:2};
+ });
+ await phase('a failed manual catalog releases exactly one pending automatic recovery',async()=>{
+  for(const outcome of ['false','reject','switchUser','switchDate']){
+   const {api,state,timers,key}=await failedWarmRead(41),catalog=deferred();
+   api._refreshDialogTimeTaskCatalog=()=>catalog.promise;
+   const manual=api._refreshDialogTimePanel(range);timers.shift().fn();
+   assert.equal(state.calls.length,0);
+   if(outcome==='switchUser')state.scope='portal:8';
+   if(outcome==='switchDate')api._dialogTimeRange={from:'2026-08-03',to:'2026-08-03'};
+   if(outcome==='reject'){catalog.reject(new Error('catalog failed'));await assert.rejects(manual);}
+   else {catalog.resolve(false);await manual;}
+   await Promise.resolve();await api._dialogTimeInFlight.get(key);
+   const expected=outcome==='false'||outcome==='reject'?41:0;
+   assert.equal(state.calls.flat().length,expected);assert.equal(new Set(state.calls.flat()).size,expected);
+   assert.equal(timers.length,0);assert.equal(state.record().recoveryPending,false);
+  }
+  return {resumedUniquePages:41,staleScopePages:0,extraTimers:0};
+ });
+ await phase('a recovery stays scoped to the current user and selected range',async()=>{
+  const other={from:'2026-08-03',to:'2026-08-03'};
+  for(const switchTo of ['user','date','otherOwner']){
+   const {api,state,timers,key}=await failedWarmRead();
+   if(switchTo==='user') state.scope='portal:8';
+   if(switchTo==='date') api._dialogTimeRange=other;
+   const catalog=deferred();api._refreshDialogTimeTaskCatalog=()=>catalog.promise;
+   const otherRefresh=switchTo==='otherOwner'?api._refreshDialogTimePanel(other):null;
+   timers.shift().fn();await api._dialogTimeInFlight.get(key);
+   assert.deepEqual(state.calls.flat(),switchTo==='otherOwner'?['1','2']:[]);
+   catalog.resolve(false);await otherRefresh;
+  }
+  return {staleUserPages:0,staleDatePages:0,independentRangeRecoveryPages:2};
+ });
+ await phase('manual refresh joins an automatic recovery already reading the entire current catalog',async()=>{
+  const {api,state,timers,key}=await failedWarmRead(),gate=deferred();
+  state.hold=gate;timers.shift().fn();const automatic=api._dialogTimeInFlight.get(key);
+  assert.ok(automatic);assert.deepEqual(state.calls.flat(),['1','2']);
+  const manual=api._refreshDialogTimePanel(range);await Promise.resolve();gate.resolve();
+  await Promise.all([automatic,manual]);assert.deepEqual(state.calls.flat(),['1','2']);
+  return {automaticPages:2,repeatedManualPages:0};
+ });
+ await phase('a manual refresh still covers every task after a partial automatic read',async()=>{
+  const {state,api}=fixture(3);state.seed([entry(1,1,600)]);
+  api._dialogTimeTaskRevisions.set('1',1);const gate=deferred();state.hold=gate;
+  const automatic=api._loadDialogTimeRange(range);await Promise.resolve();
+  assert.deepEqual(state.calls.flat(),['1']);
+  const manual=api._refreshDialogTimePanel(range);await Promise.resolve();gate.resolve();
+  await Promise.all([automatic,manual]);
+  assert.deepEqual(state.calls.flat().slice(1),['1','2','3']);
+  return {partialAutomaticPages:1,completeManualPages:3};
+ });
+ await phase('catalog ownership does not add attempts to a failing automatic recovery',async()=>{
+  const {api,state,timers,key}=await failedWarmRead();
+  for(let attempt=1;attempt<=2;attempt++){
+   const catalog=deferred();api._refreshDialogTimeTaskCatalog=()=>catalog.promise;
+   const manual=api._refreshDialogTimePanel(range);assert.equal(timers.length,1);timers.shift().fn();
+   const fail=deferred();state.hold=fail;catalog.resolve(false);await manual;await Promise.resolve();
+   const automatic=api._dialogTimeInFlight.get(key);assert.ok(automatic);fail.reject(Object.assign(new Error('TIMEOUT'),{code:'TIMEOUT'}));
+   await assert.rejects(automatic);
+  }
+  assert.equal(timers.length,0);assert.equal(state.record().recoveryAttempts,2);
+  return {attemptsAfterInitialFailure:2,extraTimers:0};
  });
  await phase('manual refresh also supersedes a periodic wake already awaiting its catalog',async()=>{
   const {state,api}=fixture(2),periodicCatalog=deferred(),manualCatalog=deferred();

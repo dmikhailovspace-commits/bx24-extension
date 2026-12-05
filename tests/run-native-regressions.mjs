@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { verifyEmployeeSearchIntegration } from './lib/employee-search.mjs';
 import { verifyTimeTimeoutRecovery } from './lib/native-time-timeout-recovery.mjs';
 import { selectTimeTrackerTask } from './lib/native-time-task-search.mjs';
+import { verifyExternalScrollRail } from './lib/popup-scroll-geometry.mjs';
 import { createReadStream, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
@@ -81,7 +82,7 @@ const openMarkerPalette = async row => {
 await listen();
 const address = server.address();
 const base = `http://127.0.0.1:${address.port}`;
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
 const page = await browser.newPage({ viewport: { width: 420, height: 760 },
 	...(process.env.PENA_TEST_BROWSER_TIMEZONE ? {timezoneId:process.env.PENA_TEST_BROWSER_TIMEZONE} : {}) });
 await page.addInitScript(() => {
@@ -459,7 +460,10 @@ try {
 		refreshLabel: panel.querySelector('.pena-native-time-refresh').getAttribute('aria-label'),
 		refreshBorder: getComputedStyle(panel.querySelector('.pena-native-time-refresh')).borderTopWidth
 	})});
-	assert.ok(timeWindow.width >= 400, `Time workspace did not open as a wide window in ${mode}: ${JSON.stringify(timeWindow)}`);
+	const viewportWidth = page.viewportSize().width;
+	const expectedWidth = viewportWidth <= 680 ? Math.min(520, viewportWidth - 28) : Math.min(960, viewportWidth - 44);
+	assert.ok(Math.abs(timeWindow.width - expectedWidth) <= 1, `Time workspace does not reserve the external scroll rail in ${mode}: ${JSON.stringify(timeWindow)}`);
+	await verifyExternalScrollRail(timePanel, '.pena-native-time-scroll');
 	assert.equal(timeWindow.position, 'fixed');
 	assert.match(timeWindow.gap, /16px/);
 	assert.equal(timeWindow.overflowY, 'auto');
@@ -1924,9 +1928,12 @@ try {
 	const penaContextMenu = page.locator('.dialog-control-context-menu');
 	await penaContextMenu.waitFor({ state: 'visible', timeout: 2000 });
 	assert.equal(await page.evaluate(() => window.nativeContextMenus), 0, 'Default right click leaked into the Bitrix menu');
-	await penaContextMenu.locator('.dialog-control-context-original').click();
-	await page.locator('#bitrix-native-menu').waitFor({ state: 'visible', timeout: 2000 });
-	assert.equal(await page.evaluate(() => window.nativeContextMenus), 1, 'Embedded original-menu action did not open Bitrix context menu');
+	assert.equal(await penaContextMenu.count(), 1);
+	assert.equal(await penaContextMenu.getByRole('menuitem', {name:'Оригинальное меню Bitrix24',exact:true}).count(), 0);
+	await penaContextMenu.getByRole('menuitem', {name:'Добавить в новую папку',exact:true}).click();
+	await page.getByPlaceholder('Название папки').waitFor({state:'visible',timeout:2000});
+	await page.keyboard.press('Escape');
+	assert.equal(await page.locator('#bitrix-native-menu').count(), 0, 'An integrated action opened a second context menu');
 
 	await page.goto(`${base}/tests/native-consistency-harness.html?mode=chats&nativeCatalog=1&passThrough=1&fallbackAvatar=1`);
 	await page.waitForFunction(() => {

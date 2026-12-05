@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {verifyExternalScrollRail} from './lib/popup-scroll-geometry.mjs';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { startHarnessServer, collectPageErrors } from './lib/harness-server.mjs';
@@ -80,7 +81,8 @@ try {
    const r=panel.getBoundingClientRect(), hit=document.elementFromPoint(r.x+30,r.y+80);
    return {top:modal.matches(':popover-open'),hit:panel.contains(hit),width:r.width};
   });
-  assert.equal(result.top,true);assert.equal(result.hit,true);assert.equal(result.width,960);
+  assert.equal(result.top,true);assert.equal(result.hit,true);assert.equal(result.width,Math.min(960,page.viewportSize().width-44));
+  await verifyExternalScrollRail(page.locator('.pena-native-time-panel'),'.pena-native-time-scroll');
   await page.evaluate(()=>document.getElementById('foreign-badge').remove());
  });
  await phase('scrolling summary and centered icon geometry',async()=>{

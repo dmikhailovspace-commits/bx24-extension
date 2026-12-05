@@ -140,17 +140,23 @@ if (!baseline) {
     assert.equal(f.state.calls.length, calls, 'Fresh reopening must not repeat empty-task reads');
     return { expectedSeconds: 1800, actualSeconds: data.totalSeconds, tasksRead: 41, coldBatches: calls, freshReopenRequests: 0 };
   });
-  await run('idle age does not reread confirmed tasks; events and explicit refresh reconcile external changes', async () => {
+  await run('fresh journals reuse confirmed tasks; expiry and manual refresh catch missed events', async () => {
     const f = loadFixture(); await f.context._loadDialogTimeRange(f.range);
     f.state.rows[0].SECONDS = 900; f.state.rows.push(raw(3, '30', 300));
-    const before=f.state.calls.length;f.state.now += 600000;
+    const before=f.state.calls.length;f.state.now += 119999;
     const retained=await f.context._loadDialogTimeRange(f.range);
     assert.equal(retained.totalSeconds,1800);assert.equal(f.state.calls.length,before);
     f.context._dialogTimeTaskRevisions.set('40',1);
     const changed=await f.context._loadDialogTimeRange(f.range);
     assert.equal(changed.totalSeconds,2100);assert.deepEqual([...f.state.calls.at(-1)],['40']);
-    const manual=await f.context._loadDialogTimeRange(f.range,{force:true});assert.equal(manual.totalSeconds,2400);assert.equal(manual.entryCount,3);
-    return { idleSeconds:600,idleRequests:0,eventRequests:1,manualDiscoveredUnsignaledSeconds:300,expectedFinalSeconds:2400,actualFinalSeconds:manual.totalSeconds };
+    const callsBeforeExpiry=f.state.calls.length;
+    f.state.now++;
+    const renewed=await f.context._loadDialogTimeRange(f.range);
+    assert.equal(renewed.totalSeconds,2400);assert.equal(renewed.entryCount,3);
+    assert.deepEqual(f.state.calls.slice(callsBeforeExpiry).flat().map(Number).sort((a,b)=>a-b),Array.from({length:41},(_,i)=>i+1));
+    f.state.rows.push(raw(4,'29',60));
+    const manual=await f.context._loadDialogTimeRange(f.range,{force:true});assert.equal(manual.totalSeconds,2460);assert.equal(manual.entryCount,4);
+    return { freshRequests:0,eventRequests:1,auditDiscoveredSeconds:300,manualDiscoveredSeconds:60,actualFinalSeconds:manual.totalSeconds };
   });
   await run('access-denied task does not erase other available records or claim complete coverage', async () => {
     const f = loadFixture(); f.state.denied.add('1');
