@@ -1323,3 +1323,5 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-transfer-footer{border-radius:0 0 15px 15px}
 @media(max-width:680px){.pena-native-time-panel.pena-native-command-popover{width:min(520px,calc(100vw - 28px))}.pena-native-time-scroll{padding-right:14px}}
 @media(max-width:560px){.pena-transfer-body{padding-right:22px}}
+.pena-native-rules-button.--pending{box-shadow:inset 0 0 0 2px #eab308,0 0 6px #eab30880!important}
+@media(forced-colors:active){.pena-native-rules-button.--pending{border:2px solid Highlight!important}}

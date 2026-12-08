@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.25';
+	window.__ANITREC_RUNNING__ = '9.0.26';
 
-	const VER = '9.0.25';
+	const VER = '9.0.26';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -13887,6 +13887,19 @@ if (_presetChannel) {
 			});
 		} catch { return []; }
 	}
+	function _hasDialogAutomationTickets() {
+		return ['chats','tasks'].some(mode => _dialogAutomationTickets(mode).length > 0);
+	}
+	function _setDialogRulesButtonState(button, pending) {
+		button.classList.toggle('--pending', pending);
+		button.title = pending ? 'Есть переносы для подтверждения' : 'Автосортировка диалогов по папкам';
+	}
+	function _syncDialogRulesButtons() {
+		const buttons = document.querySelectorAll('.pena-native-rules-button');
+		if (!buttons.length) return;
+		const pending = _hasDialogAutomationTickets();
+		buttons.forEach(button => _setDialogRulesButtonState(button, pending));
+	}
 	function _scheduleDialogAutomationDeadline(scope) {
 		clearTimeout(_dialogAutomationDeadlineTimer);_dialogAutomationDeadlineTimer=null;
 		if (!_isPenaExtensionEnabled() || !scope || scope!==_getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine===false) return;
@@ -14332,6 +14345,7 @@ if (_presetChannel) {
 				lockDrafts.delete(entry.key);
 				selectedTickets.delete(entry.key);
 			}
+			_syncDialogRulesButtons();
 			return updates.size;
 		}
 		const drawTickets=()=>{
@@ -14816,10 +14830,13 @@ if (_presetChannel) {
 			finally{saving=false;controls.forEach(el=>el.disabled=false);previewButton.disabled=false;}
 		});
 		for(const ticketMode of ['chats','tasks']){const items=_getDialogControlItemsForMode(ticketMode);_applyDialogAutomation(ticketMode,items,null,null,true);}
-		draw();showTab(['chats','tasks'].some(mode=>_dialogAutomationTickets(mode).length>0));document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
+		draw();showTab(_hasDialogAutomationTickets());document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
 	}
+	document.addEventListener('pena-automation-review-changed', _syncDialogRulesButtons);
 	window.addEventListener('storage',event=>{
 		if(['chats','tasks'].some(mode=>event.key===_dialogAutomationKey(mode)||event.key===_dialogAutomationKey(mode)+'.locks'))_scheduleDialogAutomation();
+		if (!event.key || ['chats','tasks'].some(mode => event.key === _dialogAutomationKey(mode)+'.review' ||
+			event.key === _dialogAutomationKey(mode)+'.locks' || event.key === _LS_DIALOG_CONTROL+'.'+mode)) _syncDialogRulesButtons();
 	});
 	window.addEventListener('online',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-request',()=>_scheduleDialogAutomation());
@@ -21961,6 +21978,7 @@ if (_presetChannel) {
 		}
 		const rulesButton = document.createElement('button');rulesButton.type='button';rulesButton.className='pena-native-command-btn pena-native-rules-button';
 		rulesButton.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6H4zM14 15h6v6h-6zM7 11v7h7M10 8h7v7"/></svg><span>Правила</span>';rulesButton.setAttribute('aria-haspopup','dialog');rulesButton.title='Автосортировка диалогов по папкам';
+		_setDialogRulesButtonState(rulesButton, _hasDialogAutomationTickets());
 		rulesButton.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();_openDialogAutomation();});workspaceTabs.append(rulesButton);
 		const syncChip = document.createElement('button');
 		syncChip.type = 'button';

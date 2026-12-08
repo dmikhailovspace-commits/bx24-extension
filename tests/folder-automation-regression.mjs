@@ -235,13 +235,17 @@ try {
  assert.equal(await rulesButton.getAttribute('title'),'Автосортировка диалогов по папкам');
  await pull({RESPONSIBLE_ID:'77'});
  await waitForReviewTicket(page,'tasks','chat101','folder:other');
- assert.deepEqual(await buttonState(),neutralButton,'A pending proposal must leave the Rules button unchanged');
+ const pendingButton=await buttonState();
+ assert.notEqual(pendingButton.shadow,neutralButton.shadow,'Pending transfers must light up the Rules button');
+ assert.equal(await rulesButton.textContent(),'Правила');
+ assert.equal(await rulesButton.getAttribute('title'),'Есть переносы для подтверждения');
  assert.equal(await page.locator('.pena-automation-panel').count(),0,'A pending proposal must not open the review dialog');
  assert.equal(await taskFolder(),'folder:test','A changed responsible must not move an existing task silently');
  await page.locator('.task-host .pena-native-rules-button').click();
  assert.equal(await page.getByRole('tab',{name:'Пересортировка',exact:true}).getAttribute('aria-selected'),'true');
  await page.getByRole('button',{name:'Пропустить',exact:true}).click();
  await page.getByText('Нет переносов для подтверждения',{exact:true}).waitFor();
+ assert.equal((await buttonState()).shadow,neutralButton.shadow,'Skipping the last proposal clears the glow');
  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
  await page.evaluate(()=>window.dispatchEvent(new Event('online')));await page.waitForTimeout(400);
  await waitForReviewTicket(page,'tasks','chat101',null);
