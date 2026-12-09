@@ -13377,6 +13377,24 @@ if (_presetChannel) {
 		});
 	}
 	function _sortingTransferEntriesMatch(entries) {return entries.every(([key,value])=>localStorage.getItem(key)===value);}
+	function _sortingTransferRestoreMatches(entries) {
+		return entries.every(([key,before])=>{
+			const current=localStorage.getItem(key);
+			if(current===before)return true;
+			if(!/^pena\.dialogControl\.v1\.(chats|tasks)$/.test(key))return false;
+			// Bitrix refreshes dialog titles and task links during startup.
+			// Folder titles, IDs, assignments and all other settings must still match.
+			const settings=raw=>{
+				const rows=JSON.parse(raw);
+				if(!Array.isArray(rows))throw new Error();
+				for(const row of rows)if(row.type!=='folder' && /^(chat|user)[1-9]\d*$/.test(row.id)){
+					delete row.title;delete row.taskUrl;
+				}
+				return JSON.stringify(rows);
+			};
+			try{return settings(before)===settings(current);}catch{return false;}
+		});
+	}
 	function _sortingTransferRecordBackup(record, scope) {
 		if(record?.pending){
 			if(_sortingTransferEntriesMatch(record.pending.after))return record.pending.nextBackup;
@@ -13427,14 +13445,21 @@ if (_presetChannel) {
 				journal={backup:previous,pending:{before,after:[...target,[legacyKey,null]],nextBackup:restore?null:{scope,entries:before.slice(0,-1)}}};
 				return journal;
 			});
-			let applied;
+			let applied,writing=false;
 			try{
 				guard();
-				if(!_sortingTransferEntriesMatch(journal.pending.before))throw new Error('Настройки изменились. Проверьте код или выберите файл заново.');
+				const matches=restore?_sortingTransferRestoreMatches:_sortingTransferEntriesMatch;
+				if(!matches(journal.pending.before)){
+					throw new Error(restore?'Настройки изменились. Повторите отмену импорта.':'Настройки изменились. Проверьте код или выберите файл заново.');
+				}
+				writing=true;
 				applied=_commitSortingTransfer(journal.pending.after,true);
 			}catch(error){
-				// Do not discard a recovery journal if even the rollback was interrupted.
-				if(_sortingTransferEntriesMatch(journal.pending.before))await _sortingTransferBackupRecord(scope,record=>JSON.stringify(record)===JSON.stringify(journal)?{backup:journal.backup}:record).catch(()=>{});
+				// A rejected guard made no local writes. Preserve the actual backup,
+				// otherwise a concurrent change looks like a partially applied import.
+				if(!writing || _sortingTransferEntriesMatch(journal.pending.before)){
+					await _sortingTransferBackupRecord(scope,record=>JSON.stringify(record)===JSON.stringify(journal)?{backup:journal.backup}:record).catch(()=>{});
+				}
 				if(error?.name==='QuotaExceededError')throw new Error('Недостаточно места для новых настроек. Импорт отменён, прежние настройки и резервная копия сохранены.');
 				throw error;
 			}
@@ -13601,6 +13626,12 @@ if (_presetChannel) {
 					const replacement={modes:{}};
 					for(const mode of ['chats','tasks']){
 						const physical=new Set(_dialogNativeMaterializedSources.get(mode)?.ids||[]);
+						if(mode===_pMode()){
+							for(const row of _getDialogNativeSourceRows(findContainer())){
+								const id=normId(getChatIdFromElement(row));
+								if(id)physical.add(id);
+							}
+						}
 						const items=[],knownIds=new Set(physical);
 						for(const item of _getDialogControlItemsForMode(mode)){
 							if(_isDialogControlFolder(item)||!/^(chat|user)[1-9]\d*$/.test(item.id))continue;
@@ -13608,7 +13639,7 @@ if (_presetChannel) {
 							// Protect its ID from first assignment without restoring its placement.
 							knownIds.add(item.id);
 							const meta=_getDialogRecentMeta(item.id);
-							if(meta?_isDialogRecentPublishable(meta):physical.has(item.id))items.push(item);
+							if((meta && _isDialogRecentPublishable(meta)) || (physical.has(item.id) && !_isDialogRecentUnavailable(meta)))items.push(item);
 						}
 						replacement.modes[mode]=model.mergeSortingTransfer({items,knownIds},snapshot.modes[mode],{confirmAutoAccept:true});
 					}
@@ -13637,7 +13668,7 @@ if (_presetChannel) {
 				try {
 					current();if(saving||exportBusy)return;const expected=_sortingTransferState(),snapshot={modes:Object.fromEntries(['chats','tasks'].map(mode=>[mode,{items:[],segments:[],automation:{},locks:[]}]))};
 					setSaving(true);status.textContent='Восстанавливаем настройки…';
-					await _persistSortingTransfer(scope,_sortingTransferEntries(snapshot),()=>{current();if(!_sortingTransferStateMatches(expected))throw new Error('Настройки изменились. Повторите отмену импорта.');},true,()=>scope===_getDialogTimeIdentityScopeKey());
+					await _persistSortingTransfer(scope,_sortingTransferEntries(snapshot),()=>{current();if(!_sortingTransferRestoreMatches(expected.values))throw new Error('Настройки изменились. Повторите отмену импорта.');},true,()=>scope===_getDialogTimeIdentityScopeKey());
 					backupAvailable=false;
 					if(overlay.isConnected&&scope===_getDialogTimeIdentityScopeKey()){resetImport();invalidateExport();status.textContent='Настройки восстановлены.';}
 				}catch(e){if(overlay.isConnected)showError(e);}finally{if(overlay.isConnected)setSaving(false);}

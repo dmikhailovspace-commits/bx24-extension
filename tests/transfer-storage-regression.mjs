@@ -68,5 +68,26 @@ try{
   return {restored,blocked};
  });
  assert.deepEqual(navigation,{restored:true,blocked:true});results.push({name:'Ten-key undo restores settings, clears obsolete selection and rejects unrelated keys',passed:true});
+ for(const field of ['title','taskUrl','folderId','folder title']){
+  const outcome=await page.evaluate(async field=>{
+   const scope='startup~7',key='pena.dialogControl.v1.tasks',entries=[[key,null]];
+   const original=JSON.stringify([{id:'folder:original',type:'folder',title:'Original'}]);
+   const rows=[{id:'folder:new',type:'folder',title:'Folder'},{id:'chat41',title:'Title',folderId:'folder:new'}];
+   localStorage.setItem(key,original);
+   await transferTest.persist(scope,[[key,JSON.stringify(rows)]],()=>{});
+   let checks=0,blocked=false;
+   try{await transferTest.persist(scope,entries,()=>{
+    if(++checks!==2)return;
+    if(field==='folder title')rows[0].title='Rename';else rows[1][field]='Changed';
+    localStorage.setItem(key,JSON.stringify(rows));
+   },true);}catch{blocked=true;}
+   const preserved=localStorage.getItem(key)===JSON.stringify(rows);
+   if(blocked)await transferTest.persist(scope,entries,()=>{},true);
+   return {blocked,preserved,restored:localStorage.getItem(key)===original};
+  },field);
+  const conflict=field==='folderId'||field==='folder title';
+  assert.deepEqual(outcome,{blocked:conflict,preserved:conflict,restored:true});
+  results.push({name:'Startup undo with concurrent '+field,passed:true});
+ }
  mkdirSync('tests/artifacts',{recursive:true});writeFileSync('tests/artifacts/transfer-storage.json',JSON.stringify({passed:true,realBrowser:'Chromium',cases:results},null,2));console.log(`PASS transfer storage: ${results.length} durable backup / real quota cases`);
 }finally{await browser.close();await server.close();}
