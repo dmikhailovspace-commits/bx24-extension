@@ -8,8 +8,10 @@ const server=await startHarnessServer(),browser=await chromium.launch({headless:
 const errors=[];
 const injected=source.replace('\tasync function boot() {',`\tasync function boot() {
  window.previewRace={items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,receive:_receiveDialogAutomationTask,apply:_applyDialogAutomation,facts:_dialogAutomationFacts,open:_openDialogAutomation};
- const originalPrepare=_prepareDialogAutomationSnapshot;
- _prepareDialogAutomationSnapshot=async(...args)=>{if(window.raceHoldSave)await new Promise(resolve=>window.raceReleaseSave=resolve);return originalPrepare(...args);};`);
+ const realReady=_dialogAutomationBaselineReady;
+ _dialogAutomationBaselineReady=mode=>window.testReady??realReady(mode);
+ const realAudit=_runDialogNativeExpectedCatalogAudit;
+ _runDialogNativeExpectedCatalogAudit=(...args)=>window.testReady===false?Promise.resolve({complete:false}):realAudit(...args);`);
 async function fixture(legacy=false){
  const page=await browser.newPage({viewport:{width:1100,height:850}});page.on('pageerror',e=>errors.push(e.message));
  let body=injected;
@@ -118,14 +120,48 @@ try{
   assert.match(await page.locator('.pena-automation-status').innerText(),/Порядок изменён/);
   assert.deepEqual(await snapshot(page),before);assert.match(await check(page),/Совпадений:/);
  });
- await phase('Save supersedes a pending preview and keeps all controls locked until activation completes',async page=>{
-  await addOwnerRule(page);await dirty(page);await beginHeld(page);await page.evaluate(()=>raceHoldSave=true);
-  await page.getByRole('button',{name:'Сохранить',exact:true}).click();await page.waitForFunction(()=>typeof raceReleaseSave==='function');
+ await phase('Save supersedes a pending preview without waiting for a full catalog',async page=>{
+  await addOwnerRule(page);await dirty(page);await beginHeld(page);
+  await page.evaluate(()=>window.testReady=false);
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.locator('.pena-automation-panel').waitFor({state:'detached',timeout:1500});
+  const saved=JSON.parse((await snapshot(page)).rules);
+  assert.equal(saved.rules[0].conditions[0].value,'7');assert.equal(saved.baselinePending,true);
   await release(page);await page.waitForTimeout(80);
-  assert.equal(await page.getByRole('button',{name:'Проверить',exact:true}).isDisabled(),true);
-  assert.equal(await page.locator('.pena-automation-status').innerText(),'Проверяем список существующих диалогов…');
-  await page.evaluate(()=>raceReleaseSave());await page.locator('.pena-automation-panel').waitFor({state:'detached',timeout:20000});
-  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem(previewRace.key('tasks'))).rules[0].conditions[0].value),'7');
+  assert.deepEqual(JSON.parse((await snapshot(page)).rules),saved);
+ });
+ for(const existing of [false,true])await phase('Offline preview, save and reopen, include existing = '+existing,async page=>{
+  await addOwnerRule(page);
+  await page.getByLabel('Поле условия').selectOption('title');
+  await page.getByLabel('Значение условия').fill('Задача');
+  await page.evaluate(()=>{window.testReady=false;});
+  if(existing)await page.getByLabel('Распределить уже существующие диалоги').check();
+  assert.match(await check(page),/Совпадений:/);
+  await page.context().setOffline(true);
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.locator('.pena-automation-panel').waitFor({state:'detached',timeout:1500});
+  const saved=JSON.parse((await snapshot(page)).rules);
+  assert.equal(!!saved.baselinePending,!existing);assert.equal(saved.excludedIds.length>0,!existing);
+  await page.evaluate(()=>previewRace.open());await page.getByRole('tab',{name:'Правила',exact:true}).click();
+  assert.equal(await page.locator('.pena-automation-rule').count(),1);
+  await page.context().setOffline(false);
+  if(!existing){
+   const result=await page.evaluate(()=>{
+    const api=previewRace,items=api.items('tasks'),sample=items.find(x=>x.taskId);
+    const old={...sample,id:'chat877701',title:'Задача 877701',taskId:'877701',folderId:'',automationHandled:false};
+    items.push(old);api.save('tasks',items);api.apply('tasks',items);
+    const pending=old.folderId;
+    window.testReady=true;api.apply('tasks',items);
+    const config=JSON.parse(localStorage.getItem(api.key('tasks')));
+    const fresh={...old,id:'chat877702',taskId:'877702'};items.push(fresh);api.apply('tasks',items);
+    return [pending,old.folderId,config.excludedIds.includes(old.id),!!config.baselinePending,fresh.folderId];
+   });
+   assert.deepEqual(result,['','',true,false,'folder:test']);
+  }
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.locator('.pena-automation-panel').waitFor({state:'detached',timeout:1500});
+  await page.reload();await page.waitForFunction(()=>window.previewRace?.key('tasks'));
+  assert.equal(JSON.parse((await snapshot(page)).rules).rules[0].conditions[0].value,'Задача');
  });
  await phase('Existing unassigned dialogs have no review step and explicit inclusion assigns them',async page=>{
   await page.evaluate(()=>{

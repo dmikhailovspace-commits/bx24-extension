@@ -8057,6 +8057,7 @@
 				// confirmed makes a later failed confirmation replace the last-known-good
 				// catalog with a partial/intermediate value.
 				if (!awaitingColdConfirmation) {
+					if (_readDialogAutomationConfig(mode).baselinePending) _scheduleDialogAutomation();
 					_dialogNativeModeCounts.set(mode,
 						_getDialogNativeCurrentCatalogCount(mode, state.seen.size, sourceGeneration));
 				}
@@ -13611,24 +13612,62 @@ if (_presetChannel) {
 		} catch {}
 		return {version:1,rules:[],excludedIds:[]};
 	}
-	async function _prepareDialogAutomationSnapshot(mode, isCurrent) {
+	function _dialogAutomationBaselineReady(mode) {
 		const source = _dialogNativeSourceGenerations.get(mode);
-		if (!source || !isCurrent()) throw new Error('Откройте список диалогов и повторите сохранение.');
-		const taskOutcome = _syncDialogTaskCatalog({force:true,deferMerge:true}).then(value=>({value,error:null}),error=>({value:null,error}));
-		const audit = await _runDialogNativeExpectedCatalogAudit(mode,source.generation,{forceApi:true,sourceContainer:source.list,sourceViewport:source.viewport,taskCatalogOutcomePromise:taskOutcome});
-		const tasks = await taskOutcome;
-		if (!isCurrent() || !audit.complete || tasks.error || !tasks.value?.complete || tasks.value?.discarded) {
-			throw new Error('Не удалось получить полный список диалогов. Правила пока не изменены. Повторите сохранение после восстановления связи.');
+		if (!source) return false;
+		const physical = _dialogNativeMaterializedSources.get(mode);
+		if (physical && !physical.needsColdConfirmation && _isDialogNativeMaterializationCurrent(mode,source.list)) return true;
+		const proof = _dialogNativeExpectedCatalogs.get(mode);
+		return proof?.kind === 'api' && _isDialogNativeExpectedAuditCurrent(proof,mode,source.generation);
+	}
+	function _dialogAutomationExistingIds(mode, previous) {
+		const ids = new Set(previous);
+		for (const item of _getDialogRecentUniqueMeta()) ids.add(item.id);
+		for (const item of _getDialogControlItemsForMode(mode)) if (!_isDialogControlFolder(item)) ids.add(item.id);
+		const shared = _dialogNativeSharedExpectedCatalog;
+		if (shared?.scopeKey === _getDialogTimeIdentityScopeKey()) {
+			for (const list of Object.values(shared.idsByMode || {})) for (const id of list) ids.add(id);
 		}
-		// Reuse the audited metadata without scrolling the native list. All IDs
-		// known by the end of activation belong to the existing-dialog snapshot.
-		for (const [id,meta] of audit.metadata) {
-			_setDialogRecentMeta(_dialogRecentMeta,_mergeDialogNativeExpectedAuditMeta(_getDialogRecentMeta(id),meta,audit.startedAt));
+		const proof = _dialogNativeExpectedCatalogs.get(mode);
+		if (proof?.scopeKey === _getDialogNativeExpectedAuditScopeKey(mode)) {
+			for (const id of proof.ids || []) ids.add(id);
 		}
-		_commitDialogTaskCatalogResult(tasks.value);
-		_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
-		return [...new Set([...audit.metadata.keys(),..._getDialogRecentUniqueMeta().map(item=>item.id),
-			..._getDialogControlItemsForMode(mode).filter(item=>!_isDialogControlFolder(item)).map(item=>item.id)])];
+		for (const id of _dialogNativeMaterializedSources.get(mode)?.ids || []) ids.add(id);
+		return [...ids];
+	}
+	const _dialogAutomationBaselineRetries = new Map();
+	function _finishDialogAutomationBaseline(mode,config) {
+		const key = _dialogAutomationKey(mode);
+		if (!key || document.hidden || navigator.onLine === false) return;
+		if (!_dialogAutomationBaselineReady(mode)) {
+			const source = _dialogNativeSourceGenerations.get(mode);
+			const retry = _dialogAutomationBaselineRetries.get(key) || {attempt:0,timer:null};
+			if (retry.timer || !source?.list?.isConnected || !source.viewport?.isConnected) return;
+			// Share the native audit. Re-read the current rules after the request so a late reply cannot restore a draft.
+			const delays = _getDialogNativeMetadataRetryDelays();
+			retry.timer = setTimeout(()=>{
+				retry.timer = null;
+				if (key === _dialogAutomationKey(mode) && _readDialogAutomationConfig(mode).baselinePending) _scheduleDialogAutomation();
+				else _dialogAutomationBaselineRetries.delete(key);
+			},delays[Math.min(retry.attempt++,delays.length-1)]);
+			_dialogAutomationBaselineRetries.set(key,retry);
+			_runDialogNativeExpectedCatalogAudit(mode,source.generation).then(proof=>{
+				if (!proof.complete || key !== _dialogAutomationKey(mode) || !_isPenaExtensionEnabled()) return;
+				const latest = _readDialogAutomationConfig(mode);
+				if (!latest.baselinePending || !_dialogAutomationBaselineReady(mode)) return;
+				_finishDialogAutomationBaseline(mode,latest);
+				_scheduleDialogAutomation();
+			}).catch(()=>{});
+			return;
+		}
+		clearTimeout(_dialogAutomationBaselineRetries.get(key)?.timer);
+		_dialogAutomationBaselineRetries.delete(key);
+		const next = {...config,excludedIds:_dialogAutomationExistingIds(mode,config.excludedIds)};
+		delete next.baselinePending;
+		try { localStorage.setItem(key,JSON.stringify(next)); }
+		catch { _showDialogDockToast('Не удалось запомнить список диалогов. Проверьте свободное место.', 'danger'); return; }
+		config.excludedIds = next.excludedIds;
+		delete config.baselinePending;
 	}
 	function _dialogAutomationFacts(item, fields = null) {
 		const meta = _getDialogRecentMeta(item.id) || {};
@@ -13761,6 +13800,7 @@ if (_presetChannel) {
 		const scope = _getDialogTimeIdentityScopeKey();
 		const model = window.__PENA_NATIVE_CATALOG__;
 		const config = _readDialogAutomationConfig(mode);
+		if (!previewRules && config.baselinePending) _finishDialogAutomationBaseline(mode,config);
 		const rules = previewRules || config.rules;
 		const excluded = new Set(previewRules ? [] : config.excludedIds || []);
 		const locked = _dialogAutomationLocks(mode);
@@ -13822,7 +13862,7 @@ if (_presetChannel) {
 				// Only a real assignment/manual action or activation snapshot blocks it.
 				if (record.dismissedSig) continue;
 			}
-			if (item.folderId || item.automationHandled || excluded.has(item.id)) continue;
+			if (item.folderId || item.automationHandled || excluded.has(item.id) || (!previewRules && config.baselinePending)) continue;
 			if (!decision?.folderId) continue;
 			changed++;
 			if (previewRules) continue;
@@ -14137,6 +14177,17 @@ if (_presetChannel) {
 		if (!key) { _showDialogDockToast('Дождитесь определения пользователя Bitrix24', 'danger'); return; }
 		const model = window.__PENA_NATIVE_CATALOG__;
 		let base = localStorage.getItem(key);
+		const configChanged = () => {
+			const raw = localStorage.getItem(key);
+			if (raw === base) return false;
+			const before = JSON.parse(base || '{}'), after = JSON.parse(raw || '{}');
+			if (!before.baselinePending || after.baselinePending) return true;
+			delete before.baselinePending;
+			before.excludedIds = after.excludedIds;
+			if (JSON.stringify(before) !== raw) return true;
+			base = raw;
+			return false;
+		};
 		const rules = JSON.parse(JSON.stringify(_readDialogAutomation(mode)));
 		// Every opening starts compact. Draft redraws preserve the current state;
 		// a newly added rule (not in this set) still opens for editing.
@@ -14362,13 +14413,13 @@ if (_presetChannel) {
 			autoAccept.addEventListener('change',()=>{
 				if(key!==_dialogAutomationKey(mode))return close();
 				if(saving){autoAccept.checked=_readDialogAutomationConfig(mode).autoAcceptTransfers===true;return;}
-				if(localStorage.getItem(key)!==base){autoAccept.checked=_readDialogAutomationConfig(mode).autoAcceptTransfers===true;autoStatus.textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
+				if(configChanged()){autoAccept.checked=_readDialogAutomationConfig(mode).autoAcceptTransfers===true;autoStatus.textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
 				const enabled=autoAccept.checked;
 				autoAccept.checked=_readDialogAutomationConfig(mode).autoAcceptTransfers===true;
 				const commit=()=>{
 				if(!overlay.isConnected||key!==_dialogAutomationKey(mode))return;
 				if(saving||bulkBusy)return;
-				if(localStorage.getItem(key)!==base){drawTickets();tickets.querySelector('.pena-automation-auto-status').textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
+				if(configChanged()){drawTickets();tickets.querySelector('.pena-automation-auto-status').textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
 				try {
 					const config=_readDialogAutomationConfig(mode),next=JSON.stringify({...config,autoAcceptTransfers:enabled});
 					localStorage.setItem(key,next);base=next;
@@ -14793,21 +14844,24 @@ if (_presetChannel) {
 			}
 		});
 		let saving=false;
-		button('Сохранить',actions,async()=>{
+		button('Сохранить',actions,()=>{
 			finishRuleDrag(false);
 			if(saving)return;
 			if(key!==_dialogAutomationKey(mode)){status.textContent='Пользователь изменился. Откройте настройки заново.';return;}
 			if(!valid()){showInvalid();return;}
-			if(localStorage.getItem(key)!==base){status.textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
+			if(configChanged()){status.textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
 			saving=true;previewRun++;const controls=[...panel.querySelectorAll('input,select,button')].filter(el=>el!==closeButton&&!el.disabled);controls.forEach(el=>el.disabled=true);
-			status.textContent='Проверяем список существующих диалогов…';
+			status.textContent='Сохраняем правила…';
 			const current=()=>overlay.isConnected&&key===_dialogAutomationKey(mode)&&mode===_pMode();
 			try{
-				const ids=rules.some(rule=>rule.enabled)?await _prepareDialogAutomationSnapshot(mode,current):[];
+				const previous=_readDialogAutomationConfig(mode);
+				const protectExisting=!includeExisting.checked && rules.some(rule=>rule.enabled);
+				const ids=protectExisting?_dialogAutomationExistingIds(mode,previous.excludedIds):[];
 				if(!current())return;
-				if(localStorage.getItem(key)!==base)throw new Error('Правила изменились в другом окне. Откройте настройки заново.');
+				if(configChanged())throw new Error('Правила изменились в другом окне. Откройте настройки заново.');
 				if(!valid())throw new Error('Папка назначения удалена. Выберите другую папку.');
-				const config={version:1,rules,excludedIds:includeExisting.checked?[]:ids,activatedAt:Date.now(),autoAcceptTransfers:_readDialogAutomationConfig(mode).autoAcceptTransfers===true};
+				const config={version:1,rules,excludedIds:ids,activatedAt:Date.now(),autoAcceptTransfers:previous.autoAcceptTransfers===true};
+				if(protectExisting && !_dialogAutomationBaselineReady(mode))config.baselinePending=true;
 				const entries=[[key,JSON.stringify(config)]];
 				if(includeExisting.checked){
 					const itemKey=_LS_DIALOG_CONTROL+'.'+mode;
@@ -14825,7 +14879,9 @@ if (_presetChannel) {
 				}
 				if(entries.length>1)_commitSortingTransfer(entries);
 				else localStorage.setItem(key,entries[0][1]);
-				close();_scheduleDialogAutomation();_showDialogDockToast('Правила сохранены', 'ok');
+				close();
+				_scheduleDialogAutomation();
+				_showDialogDockToast(config.baselinePending?'Правила сохранены. Новые диалоги начнут распределяться после загрузки списка.':'Правила сохранены', 'ok');
 			}catch(error){if(current())status.textContent=error.message||'Не удалось сохранить правила. Повторите попытку.';}
 			finally{saving=false;controls.forEach(el=>el.disabled=false);previewButton.disabled=false;}
 		});

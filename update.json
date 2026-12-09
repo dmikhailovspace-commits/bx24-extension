@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "version": "9.0.26",
-  "release_date": "2026-12-08",
+  "release_date": "2026-12-09",
   "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.26",
   "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.26",
   "extension_files": [
@@ -34,9 +34,10 @@
     "installers/macos/updater.sh"
   ],
   "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.26/extension/injected.js",
-  "changelog": "Кнопка «Правила» подсвечивается, когда есть переносы для подтверждения.",
+  "changelog": "Кнопка «Правила» подсвечивается, когда есть переносы для подтверждения. Правила сохраняются, даже если Битрикс24 ещё загружает список диалогов.",
   "release_notes": [
-    "Кнопка «Правила» подсвечивается, когда есть переносы для подтверждения."
+    "Кнопка «Правила» подсвечивается, когда есть переносы для подтверждения.",
+    "Правила сохраняются, даже если Битрикс24 ещё загружает список диалогов."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",

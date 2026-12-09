@@ -71,18 +71,18 @@ try{
   });
   return results;
  },{helper,title,merge});report.push(...results);
- const prepare=section('\tasync function _prepareDialogAutomationSnapshot(', '\n\tfunction _dialogAutomationFacts');
- const metas=new Map([['chat1',{id:'chat1',displayTitle:'After',title:'after',titleObservedAt:300,recentListFetchedAt:100}]]);
- const bindings={normId:x=>x,_mergeDialogRecentMessageState:(previous,meta)=>({...previous,...meta}),
-  _dialogNativeSourceGenerations:new Map([['chats',{generation:1}]]),_syncDialogTaskCatalog:async()=>({complete:true}),
-  _runDialogNativeExpectedCatalogAudit:async()=>({complete:true,startedAt:200,metadata:new Map([['chat1',{id:'chat1',displayTitle:'Before',title:'before',recentListFetchedAt:250}]])}),
-  _dialogRecentMeta:metas,_getDialogRecentMeta:id=>metas.get(id),_setDialogRecentMeta:(target,meta)=>target.set(meta.id,meta),
-  _commitDialogTaskCatalogResult(){},_hydrateAllDialogControlModesFromRecent(){},_getDialogRecentUniqueMeta:()=>[...metas.values()],
-  _getDialogControlItemsForMode:()=>[],_isDialogControlFolder:()=>false};
- const activate=new Function(...Object.keys(bindings),merge+prepare+';return _prepareDialogAutomationSnapshot;')(...Object.values(bindings));
- await activate('chats',()=>true);
- assert.equal(metas.get('chat1').displayTitle,'After','Saving rules cannot revert a rename made during its audit');
- report.push({name:'Rule activation preserves a rename made during the snapshot request',passed:true});
+ const prepare=section('\tfunction _dialogAutomationExistingIds(', '\n\tconst _dialogAutomationBaselineRetries');
+ const meta=Object.freeze({id:'chat1',displayTitle:'After',titleObservedAt:300});
+ const bindings={_getDialogRecentUniqueMeta:()=>[meta],_getDialogControlItemsForMode:()=>[],_isDialogControlFolder:()=>false,
+  _dialogNativeSharedExpectedCatalog:{scopeKey:'portal~42',idsByMode:{chats:['chat1','chat2']},metadata:new Map([['chat1',{displayTitle:'Before'}]])},
+  _getDialogTimeIdentityScopeKey:()=>'portal~42',_getDialogNativeExpectedAuditScopeKey:()=>'portal~42:chats',
+  _dialogNativeMaterializedSources:new Map(),_dialogNativeExpectedCatalogs:new Map()};
+ const collect=new Function(...Object.keys(bindings),prepare+';return _dialogAutomationExistingIds;')(...Object.values(bindings));
+ assert.deepEqual(collect('chats',['chat3']),['chat3','chat1','chat2']);
+ assert.equal(meta.displayTitle,'After');
+ bindings._dialogNativeSharedExpectedCatalog.scopeKey='portal~43';
+ assert.deepEqual(collect('chats',[]),['chat1']);
+ report.push({name:'Saving reads IDs only, preserving live titles and ignoring another account',passed:true});
 }finally{await browser.close();mkdirSync('tests/artifacts',{recursive:true});writeFileSync('tests/artifacts/rules-native-title.json',JSON.stringify(report,null,2));}
 for(const result of report)console.log(`${result.passed?'PASS':'FAIL'} ${result.name}${result.error?'\n  '+result.error:''}`);
 if(report.some(x=>!x.passed))process.exitCode=1;
