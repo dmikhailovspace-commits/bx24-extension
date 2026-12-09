@@ -5,7 +5,7 @@ import {startHarnessServer} from './lib/harness-server.mjs';
 const {chromium}=createRequire(import.meta.url)('playwright');
 const source=readFileSync('extension/injected.js','utf8');
 const helpers=source.slice(source.indexOf('\tfunction _commitSortingTransfer('),source.indexOf('\tfunction _openSortingTransfer()'));
-const script=`(()=>{let _dialogControlItems,_dialogControlStorageRaw,_dialogControlDataRevision=0,_dialogControlLastSig,_dialogControlNativeViewSig,_dialogControlNativeSwitcherSig;const _clearDialogControlMultiSelection=()=>{},_notifyDialogRecentDataChanged=()=>{},_scheduleDialogAutomation=()=>{};${helpers};window.transferTest={commit:_commitSortingTransfer,persist:_persistSortingTransfer,read:_readSortingTransferBackup,record:_sortingTransferBackupRecord};})()`;
+const script=`(()=>{let _dialogControlItems,_dialogControlStorageRaw,_dialogControlDataRevision=0,_dialogControlLastSig,_dialogControlNativeViewSig,_dialogControlNativeSwitcherSig;const _clearDialogControlMultiSelection=()=>{},_notifyDialogRecentDataChanged=()=>{},_syncDialogRulesButtons=()=>{};${helpers};window.transferTest={commit:_commitSortingTransfer,persist:_persistSortingTransfer,read:_readSortingTransferBackup,record:_sortingTransferBackupRecord};})()`;
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true});
 const results=[];
 try{
@@ -55,5 +55,18 @@ try{
  assert.equal(guard.blocked,true);assert.equal(guard.a,'before A');assert.equal(guard.backup,null);results.push({name:'scope/close guard rechecked after durable backup before local mutation',passed:true});
  const legacy=await page.evaluate(async()=>{const scope='quota~7',key=`pena.sortingTransfer.backup.v1.${scope}`;localStorage.setItem(key,JSON.stringify({scope,entries:[['a','legacy A'],['b','legacy B']]}));await transferTest.persist(scope,[['a','next A'],['b','next B']],()=>{});return {old:localStorage.getItem(key),backup:(await transferTest.read(scope)).entries};});
  assert.equal(legacy.old,null);assert.deepEqual(legacy.backup,[['a','before A'],['b','before B']]);results.push({name:'legacy localStorage backup migrates without duplicate local quota',passed:true});
+ const navigation=await page.evaluate(async()=>{
+  const scope='portal~7',base=['chats','tasks'].flatMap(mode=>['items','segments','rules','locks','review'].map(name=>[name+'.'+mode,'original']));
+  const active='pena.dialogControlNativeFolder.v1.chats';
+  await transferTest.record(scope,()=>({backup:{scope,entries:base}}));
+  localStorage.setItem(active,'folder:missing');
+  await transferTest.persist(scope,[...base,[active,null]],()=>{},true);
+  const restored=base.every(([key])=>localStorage.getItem(key)==='original')&&localStorage.getItem(active)===null;
+  await transferTest.record(scope,()=>({backup:{scope,entries:[...base,['unrelated','bad']]}}));
+  let blocked=false;
+  try{await transferTest.persist(scope,[...base,[active,null]],()=>{},true);}catch{blocked=true;}
+  return {restored,blocked};
+ });
+ assert.deepEqual(navigation,{restored:true,blocked:true});results.push({name:'Ten-key undo restores settings, clears obsolete selection and rejects unrelated keys',passed:true});
  mkdirSync('tests/artifacts',{recursive:true});writeFileSync('tests/artifacts/transfer-storage.json',JSON.stringify({passed:true,realBrowser:'Chromium',cases:results},null,2));console.log(`PASS transfer storage: ${results.length} durable backup / real quota cases`);
 }finally{await browser.close();await server.close();}

@@ -697,6 +697,7 @@
 			yield {mode,phase:'references',processed:items.length,total:items.length};
 			const config = data.automation; if (config?.version !== 1) fail();
 			if(config.autoAcceptTransfers!==undefined&&typeof config.autoAcceptTransfers!=='boolean')fail();
+			if(config.baselinePending!==undefined&&typeof config.baselinePending!=='boolean')fail();
 			const rules = unique(yield* mapSteps(array(config.rules,50),x => {
 				if (typeof x.enabled !== 'boolean' || !['all','any'].includes(x.match) || (x.enabled && !folders.has(x.folderId))) fail();
 				const conditions = array(x.conditions,50).map(c => {
@@ -719,7 +720,7 @@
 			},mode,'rules'));
 			const excludedIds=[...new Set(yield* mapSteps(array(config.excludedIds||[],50000),id,mode,'excludedIds'))];
 			const locks=[...new Set(yield* mapSteps(array(data.locks||[],50000),id,mode,'locks'))];
-			result.modes[mode] = {segments,items,automation:{version:1,rules,excludedIds,autoAcceptTransfers:config.autoAcceptTransfers===true},locks};
+			result.modes[mode] = {segments,items,automation:{version:1,rules,excludedIds,autoAcceptTransfers:config.autoAcceptTransfers===true,...(config.baselinePending?{baselinePending:true}:{})},locks};
 		}
 		return result;
 	}
@@ -736,12 +737,33 @@
 		}
 	}
 
-	function mergeSortingTransfer(local, incoming) {
-		const merge = (a,b) => { const map=new Map(a.map(x=>[x.id,{...x}])); for(const x of b)map.set(x.id,{...map.get(x.id),...x});return [...map.values()]; };
-		const items = merge(local.items,incoming.items);
-		return {items,segments:merge(local.segments,incoming.segments),
-			automation:{...incoming.automation,autoAcceptTransfers:false,excludedIds:[...new Set([...incoming.automation.excludedIds,...items.filter(x=>x.type!=='folder').map(x=>x.id)])]},
-			locks:[...new Set([...local.locks,...incoming.locks])]};
+	function mergeSortingTransfer(local, incoming, {confirmAutoAccept = false} = {}) {
+		// Native rows are data, not settings. Never carry folder IDs, placement flags,
+		// colours, locks or rules across the replacement, even for matching IDs.
+		const rows = new Map(), existing = new Set(local.knownIds);
+		for (const item of local.items) {
+			if (item.type === 'folder' || item.recentMissing || !/^(chat|user)[1-9]\d*$/.test(item.id)) continue;
+			const {id,title,dialogId,taskId,taskUrl,addedAt,lastMessageTs,lastMessageTsSource,nativeRecentRank} = item;
+			rows.set(id,{id,title,dialogId,taskId,taskUrl,addedAt,lastMessageTs,lastMessageTsSource,nativeRecentRank,recentManaged:true});
+		}
+		const items = incoming.items.map(item => {
+			const row = rows.get(item.id);
+			rows.delete(item.id);
+			existing.delete(item.id);
+			if (item.type === 'folder') return {...item};
+			return {...row,...item,importAwaitingSource:true};
+		});
+		const excluded = new Set(incoming.automation.excludedIds);
+		for (const id of existing) excluded.add(id);
+		for (const row of rows.values()) {
+			items.push(row);
+			excluded.add(row.id);
+		}
+		if (items.length > 50000 || excluded.size > 50000) throw new Error('В списке больше 50 000 диалогов. Настройки не изменены.');
+		return {
+			items,segments:incoming.segments,locks:incoming.locks,
+			automation:{...incoming.automation,excludedIds:[...excluded],autoAcceptTransfers:confirmAutoAccept === true && incoming.automation.autoAcceptTransfers===true}
+		};
 	}
 
 	return Object.freeze({

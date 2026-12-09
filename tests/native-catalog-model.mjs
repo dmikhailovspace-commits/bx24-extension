@@ -546,13 +546,24 @@ console.log('ok - physical tail anchors survive DOM presentation reordering');
   x=>x.modes.chats.automation.rules[0].conditions[0].op='unknown',x=>x.modes.chats.items[1].id='__proto__']) {
   const broken=structuredClone(input);change(broken);assert.throws(()=>catalog.sortingTransfer(broken,input.scope));
  }
- const local={items:[{id:'chat42',folderId:'old',lastText:'local'}, {id:'chat77',title:'Retained'}],segments:[{id:'local',title:'Local'}],locks:['chat77']};
+ const local={items:[{id:'folder:stale',type:'folder'},{id:'chat42',folderId:'old',lastText:'local',awaitingFirstRule:true,automationHandled:true}, {id:'chat77',title:'Retained',folderId:'folder:stale',segmentId:'local',color:'red',automationRuleId:'stale',awaitingFirstRule:true}],segments:[{id:'local',title:'Local'}],locks:['chat77']};
  const before=JSON.stringify(local), merged=catalog.mergeSortingTransfer(local,result.modes.chats);
  assert.equal(JSON.stringify(local),before);
  assert.equal(merged.items.find(x=>x.id==='chat42').folderId,'folder:one');
- assert.equal(merged.items.find(x=>x.id==='chat42').lastText,'local');
+ assert.equal(merged.items.find(x=>x.id==='chat42').lastText,undefined);
+ assert.ok(merged.items.find(x=>x.id==='chat42').importAwaitingSource);
+ assert.ok(!merged.items.some(x=>x.id==='folder:stale'));
+ assert.ok(!merged.items.some(x=>x.awaitingFirstRule||x.automationHandled||x.automationRuleId||x.color==='red'));
+ assert.ok(!merged.items.find(x=>x.id==='chat77').folderId && !merged.items.find(x=>x.id==='chat77').segmentId);
  assert.ok(!merged.items.find(x=>x.id==='chat77').automationHandled);
  assert.ok(merged.automation.excludedIds.includes('chat77'));
+ const pending=structuredClone(input);pending.modes.tasks.automation.baselinePending=true;
+ const protectedMode=catalog.sortingTransfer(pending,input.scope).modes.tasks;
+ const partial=catalog.mergeSortingTransfer({items:[],knownIds:['chat888','chat42']},protectedMode);
+ assert.equal(partial.automation.baselinePending,true);
+ assert.deepEqual(partial.automation.excludedIds,['chat42','chat888']);
+ assert.ok(!partial.items.some(x=>x.id==='chat888'));
+ pending.modes.tasks.automation.baselinePending='true';assert.throws(()=>catalog.sortingTransfer(pending,input.scope));
  const protectedCopy=structuredClone(input);
  protectedCopy.modes.chats.items[1].folderId='';
  protectedCopy.modes.chats.items[1].automationHandled=true;
@@ -560,11 +571,11 @@ console.log('ok - physical tail anchors survive DOM presentation reordering');
  assert.equal(catalog.mergeSortingTransfer(local,portable).items.find(x=>x.id==='chat42').automationHandled,true);
  protectedCopy.modes.chats.items[1].awaitingFirstRule=true;
  const waiting=catalog.sortingTransfer(protectedCopy,input.scope).modes.chats;
- assert.equal(catalog.mergeSortingTransfer(local,waiting).items[0].awaitingFirstRule,true);
+ assert.equal(catalog.mergeSortingTransfer(local,waiting).items.find(x=>x.id==='chat42').awaitingFirstRule,true);
  protectedCopy.modes.chats.items[1].awaitingFirstRule='false';
  assert.throws(()=>catalog.sortingTransfer(protectedCopy,input.scope));
- assert.deepEqual(merged.locks,['chat77','chat42']);assert.equal(merged.segments.length,2);
- console.log('ok - scoped sorting transfer round trip, validation, private-field exclusion and safe merge');
+ assert.deepEqual(merged.locks,['chat42']);assert.deepEqual(merged.segments,result.modes.chats.segments);
+ console.log('ok - scoped sorting transfer round trip, validation, private-field exclusion and full replacement');
 }
 
 {
@@ -572,7 +583,7 @@ console.log('ok - physical tail anchors survive DOM presentation reordering');
  const values=new Map([['a','old-a'],['b','old-b']]);let failure=true, notifications=0;
  const context={localStorage:{getItem:key=>values.get(key)??null,setItem:(key,v)=>{if(key==='b'&&failure){failure=false;throw Error('quota');}values.set(key,v);},removeItem:key=>values.delete(key)},
   _dialogControlItems:{},_dialogControlStorageRaw:{},_dialogControlDataRevision:0,_dialogControlLastSig:'',_dialogControlNativeViewSig:'',_dialogControlNativeSwitcherSig:'',
-  _clearDialogControlMultiSelection:()=>{},_notifyDialogRecentDataChanged:()=>notifications++,_scheduleDialogAutomation:()=>{}};
+  _clearDialogControlMultiSelection:()=>{},_notifyDialogRecentDataChanged:()=>notifications++,_syncDialogRulesButtons:()=>{}};
  vm.createContext(context);vm.runInContext(code,context);
  assert.throws(()=>context._commitSortingTransfer([['a','new-a'],['b','new-b']]),/quota/);
  assert.deepEqual([...values],[['a','old-a'],['b','old-b']]);assert.equal(notifications,0);

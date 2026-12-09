@@ -56,6 +56,15 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
+ for(const imported of [false,true]) await scenario('Pull before dialog metadata, imported='+imported,async page=>{
+  await page.evaluate(imported=>{
+   liveRules.save('tasks',[...liveRules.items('tasks'),{id:'chat99006',taskId:'88006',title:'Live task',folderId:'folder:live-a',automationHandled:true,importAwaitingSource:imported}]);
+   liveTaskRecords['88006']={id:'88006',chatId:'99006',title:'Live task',status:'5'};
+   liveEmit('88006');
+  },imported);
+  await placed(page,'chat99006','folder:live-b');
+  assert.equal(await page.evaluate(()=>liveRequests.filter(id=>id==='88006').length),1);
+ });
  await scenario('owner assignment after an earlier participant rule with expanded REST roles',async page=>{
   await page.evaluate(()=>{
    const rule=(id,field,value,folderId)=>({id,enabled:true,folderId,match:'all',conditions:[{field,op:'eq',value}]});
@@ -69,6 +78,24 @@ try{
   assert.deepEqual(await page.evaluate(()=>liveRequests.filter(id=>id==='88012')),['88012']);
   await page.evaluate(()=>{liveTaskRecords['88012'].accomplicesData={'12':{id:'12'}};liveEmit('88012');});
   await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id,r])=>id==='chat99012'&&r.ticket.to==='folder:live-a'));
+ });
+ for(const auto of [false,true]) await scenario('Expired task facts cannot trigger a transfer before server verification, auto='+auto,async page=>{
+  await page.evaluate(auto=>{
+   liveConfigure(auto);window.liveListHold=true;
+   for(const id of ['88031','88032']){
+    const chat='chat'+(Number(id)+11000);
+    liveSeed(chat,id,'5');
+    liveRules.seed({...liveRules.get(chat),taskCatalogFetchedAt:Date.now()-7200000});
+    liveTaskRecords[id]={id,chatId:chat.slice(4),title:'Live task',status:id==='88031'?'3':'5'};
+   }
+   liveRules.schedule();
+  },auto);
+  await page.waitForFunction(()=>liveListRequests.some(ids=>ids.includes('88031'))&&liveHeld.length>0);
+  const state=()=>page.evaluate(()=>['chat99031','chat99032'].map(id=>[liveRules.items('tasks').find(x=>x.id===id).folderId,liveRules.tickets('tasks').some(([key])=>key===id)]));
+  assert.deepEqual(await state(),[['folder:live-a',false],['folder:live-a',false]]);
+  await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
+  await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat99032')||liveRules.items('tasks').find(x=>x.id==='chat99032').folderId==='folder:live-b');
+  assert.deepEqual(await state(),[['folder:live-a',false],[auto?'folder:live-b':'folder:live-a',!auto]]);
  });
  await scenario('missed Pull refreshes a previously assigned task on resume',async page=>{
   await page.evaluate(()=>{

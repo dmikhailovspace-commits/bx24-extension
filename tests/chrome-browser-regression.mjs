@@ -123,6 +123,7 @@ try {
   await page.screenshot({path:'tests/artifacts/sorting-transfer-preview.png'});
   assert.ok(!(await page.evaluate(()=>localStorage.getItem('pena.dialogControl.v1.chats'))).includes('folder:transfer'),'Preview never changes assignments');
   await transfer.getByRole('button',{name:'Подтвердить импорт'}).click();
+  await page.getByRole('button',{name:'Заменить',exact:true}).click();
   await transfer.getByRole('status').filter({hasText:'Настройки перенесены'}).waitFor();
   const imported=await page.evaluate(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')));
   assert.equal(imported.find(x=>x.id==='chat100').folderId,'folder:transfer');
@@ -137,7 +138,7 @@ try {
   await transfer.getByRole('status').filter({hasText:'Настройки восстановлены'}).waitFor();
   assert.ok(!(await page.evaluate(()=>localStorage.getItem('pena.dialogControl.v1.chats'))).includes('folder:transfer'));
   await transfer.getByRole('button',{name:'Закрыть',exact:true}).click();
-  phases.push({name:'sorting transfer: scope rejection, inert preview, explicit merge, download and undo',status:'PASS'});
+  phases.push({name:'sorting transfer: scope rejection, inert preview, confirmed replacement, download and undo',status:'PASS'});
   await openTransferSettings(page);
   await checkTransferCode(page,'chrome');
   phases.push({name:'code transfer: clipboard denial, schema/scope validation, stale confirmation, responsive layout and undo after reopen',status:'PASS'});

@@ -97,7 +97,7 @@ try{
  await page.evaluate(()=>peopleTest.transfer());
  await page.getByText('Вставить код вместо файла',{exact:true}).click();await page.getByLabel('Код импорта').fill(imported);
  await page.getByRole('button',{name:'Проверить код',exact:true}).click();await page.getByRole('status').filter({hasText:'Папок:'}).waitFor();
- await page.getByRole('button',{name:'Подтвердить импорт',exact:true}).click();await page.getByRole('status').filter({hasText:'Настройки перенесены'}).waitFor();await close();
+ await page.getByRole('button',{name:'Подтвердить импорт',exact:true}).click();await page.getByRole('button',{name:'Заменить',exact:true}).click();await page.getByRole('status').filter({hasText:'Настройки перенесены'}).waitFor();await close();
  await page.evaluate(()=>peopleTest.open());await page.getByRole('button',{name:'Развернуть правило',exact:true}).click();
  assert.equal(await input().inputValue(),'Анна из файла');
  const importedCondition=await page.evaluate(()=>peopleTest.snapshot().modes.tasks.automation.rules[0].conditions[0]);

@@ -68,6 +68,42 @@ try {
  const largePanel=large.getByRole('dialog',{name:'Перенос настроек',exact:true});
  await buildAndCheckExport(largePanel);
  const original=JSON.parse(await largePanel.getByLabel('Код экспорта').inputValue());
+ // Import a disjoint configuration, then verify both the new state and durable undo.
+ const scope=original.scope,key='pena.automation.v1.'+scope+'.tasks';
+ const oldKeys={
+  'pena.dialogControl.v1.tasks':JSON.stringify([{id:'folder:old',type:'folder',title:'Прежняя',segmentId:'old'},{id:'chat9777',type:'chat',folderId:'folder:old',automationHandled:true,awaitingFirstRule:true}]),
+  'pena.dialogControlSegments.v1.tasks':JSON.stringify([{id:'old',title:'Прежняя группа'}]),
+  'pena.dialogControlSegments.v1.active.tasks':'old','pena.dialogControlNativeFolder.v1.tasks':'folder:old',
+  'pena.dialogControlSegments.v1.order.tasks':'["old"]','pena.dialogControlNativeFolder.v1.order.tasks.old':'["folder:old"]',
+  [key]:JSON.stringify({version:1,rules:[],excludedIds:['chat9888']}),[key+'.locks']:'["chat9777"]'
+ };
+ await large.evaluate(values=>{for(const [key,newValue] of Object.entries(values)){localStorage.setItem(key,newValue);window.dispatchEvent(new StorageEvent('storage',{key,newValue}));}},oldKeys);
+ const imported=structuredClone(original);
+ imported.modes.tasks={segments:[],items:[{id:'folder:new',type:'folder',title:'Новая'},{id:'chat9777',type:'chat',title:'Диалог',folderId:'folder:new'}],automation:{version:1,rules:[],excludedIds:[],autoAcceptTransfers:true},locks:['chat9666']};
+ const file=largePanel.getByLabel('Файл настроек');
+ await file.setInputFiles({name:'replace.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(imported))});
+ await largePanel.getByRole('status').filter({hasText:'Папок:'}).waitFor();
+ await largePanel.getByRole('button',{name:'Подтвердить импорт'}).click();
+ const confirmation=large.getByRole('alertdialog');
+ assert.match(await confirmation.innerText(),/задачах включатся автоматические переносы без подтверждения/);
+ const readState=()=>large.evaluate(keys=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)])),Object.keys(oldKeys));
+ const before=await readState();assert.equal(before[key],oldKeys[key]);
+ await confirmation.getByRole('button',{name:'Заменить и включить',exact:true}).click();
+ await largePanel.getByRole('status').filter({hasText:'Настройки перенесены'}).waitFor();
+ const after=await readState(),rows=JSON.parse(after['pena.dialogControl.v1.tasks']);
+ assert.ok(!rows.some(x=>x.id==='folder:old'));
+ const row=rows.find(x=>x.id==='chat9777');
+ assert.equal(row.folderId,'folder:new');assert.equal(row.importAwaitingSource,true);
+ assert.equal(row.automationHandled,undefined);assert.equal(row.awaitingFirstRule,undefined);
+ assert.equal(JSON.parse(after[key]).autoAcceptTransfers,true);assert.ok(!JSON.parse(after[key]).excludedIds.includes('chat9888'));
+ assert.equal(after[key+'.locks'],'["chat9666"]');
+ for(const k of Object.keys(oldKeys).filter(k=>k.includes('.order.')||k.includes('.active.')||k==='pena.dialogControlNativeFolder.v1.tasks'))assert.equal(after[k],null,k);
+ await largePanel.getByRole('button',{name:'Отменить последний импорт'}).click();
+ await large.getByRole('button',{name:'Восстановить',exact:true}).click();
+ await largePanel.getByRole('status').filter({hasText:'Настройки восстановлены'}).waitFor();
+ const undone=await readState();
+ for(const k of Object.keys(before).filter(k=>k!=='pena.dialogControl.v1.tasks'))assert.equal(undone[k],before[k],k);
+ assert.ok(JSON.parse(undone['pena.dialogControl.v1.tasks']).some(x=>x.id==='folder:old'));
  const importSizes=[];
  for(const target of [512*1024,2*1024*1024]){
   const incoming=structuredClone(original);incoming.modes.chats.items=[];
@@ -78,6 +114,7 @@ try {
   await largePanel.getByLabel('Файл настроек').setInputFiles({name:'large-valid.json',mimeType:'application/json',buffer:bytes});
   await largePanel.getByRole('status').filter({hasText:'Папок:'}).waitFor();
   await largePanel.getByRole('button',{name:'Подтвердить импорт'}).click();
+  await large.getByRole('button',{name:'Заменить',exact:true}).click();
   await largePanel.getByRole('status').filter({hasText:'Настройки перенесены'}).waitFor();
   const {snapshot:output}=await buildAndCheckExport(largePanel);
   assert.equal(output.modes.chats.items.filter(x=>Number(x.id.replace('chat',''))>=100000).length,count,'Full-size transfer preserves every imported assignment');

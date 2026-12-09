@@ -7,7 +7,7 @@ const source=readFileSync('extension/injected.js','utf8');
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),phases=[];
 const errors=[];
 const injected=source.replace('\tasync function boot() {',`\tasync function boot() {
- window.previewRace={items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,receive:_receiveDialogAutomationTask,apply:_applyDialogAutomation,facts:_dialogAutomationFacts,open:_openDialogAutomation};
+ window.previewRace={seed:item=>_setDialogRecentMeta(_dialogRecentMeta,{id:item.id,taskId:item.taskId,isTask:true,displayTitle:item.title,availability:'available'}),items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,receive:_receiveDialogAutomationTask,apply:_applyDialogAutomation,facts:_dialogAutomationFacts,open:_openDialogAutomation};
  const realReady=_dialogAutomationBaselineReady;
  _dialogAutomationBaselineReady=mode=>window.testReady??realReady(mode);
  const realAudit=_runDialogNativeExpectedCatalogAudit;
@@ -16,7 +16,7 @@ async function fixture(legacy=false){
  const page=await browser.newPage({viewport:{width:1100,height:850}});page.on('pageerror',e=>errors.push(e.message));
  let body=injected;
  if(legacy){
-  const fixed="(_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId)&&previewFacts.get(item.id)?.identity!==identity(item))";
+  const fixed="(_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId)&&!freshPreview(item))";
   assert.ok(body.includes(fixed),'Legacy probe must target only the dirty-preview cache fix');
   body=body.replace(fixed,"_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId)");
  }
@@ -149,11 +149,11 @@ try{
    const result=await page.evaluate(()=>{
     const api=previewRace,items=api.items('tasks'),sample=items.find(x=>x.taskId);
     const old={...sample,id:'chat877701',title:'Задача 877701',taskId:'877701',folderId:'',automationHandled:false};
-    items.push(old);api.save('tasks',items);api.apply('tasks',items);
+    items.push(old);api.seed(old);api.save('tasks',items);api.apply('tasks',items);
     const pending=old.folderId;
     window.testReady=true;api.apply('tasks',items);
     const config=JSON.parse(localStorage.getItem(api.key('tasks')));
-    const fresh={...old,id:'chat877702',taskId:'877702'};items.push(fresh);api.apply('tasks',items);
+    const fresh={...old,id:'chat877702',taskId:'877702'};items.push(fresh);api.seed(fresh);api.apply('tasks',items);
     return [pending,old.folderId,config.excludedIds.includes(old.id),!!config.baselinePending,fresh.folderId];
    });
    assert.deepEqual(result,['','',true,false,'folder:test']);

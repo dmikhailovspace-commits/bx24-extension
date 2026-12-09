@@ -65,6 +65,8 @@ assert.deepEqual(model.sortingTransfer(transferred,scope),transferred);
 const merged=model.mergeSortingTransfer({items:[],segments:[],locks:[]},transferred.modes.tasks);
 assert.equal(merged.automation.autoAcceptTransfers,false,'Import never enables automatic moves without explicit user activation');
 assert.deepEqual(merged.automation.rules[0].conditions,conditions);
+assert.equal(model.mergeSortingTransfer({items:[]},transferred.modes.tasks,{confirmAutoAccept:true}).automation.autoAcceptTransfers,true);
+assert.equal(model.mergeSortingTransfer({items:[]},transferred.modes.chats,{confirmAutoAccept:true}).automation.autoAcceptTransfers,false);
 const facts=model.taskAutomationFacts({RESPONSIBLE_ID:{ID:'0012'},CREATED_BY:12,ACCOMPLICES:[{id:12}],AUDITORS:[12],TITLE:'Проект',SENSITIVE:'private'});
 assert.equal(facts.SENSITIVE,undefined);
 assert.deepEqual(model.automationDecision(merged.automation.rules,facts,'tasks',folders),{ruleId:'rule:1',folderId:'folder:1'});

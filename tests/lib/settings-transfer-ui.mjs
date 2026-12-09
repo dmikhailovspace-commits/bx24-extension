@@ -233,7 +233,13 @@ export async function checkTransferCode(page, platform) {
  await check.click();await status.filter({hasText:'Папок:'}).waitFor();
  await page.evaluate(()=>{const key='pena.dialogControl.v1.chats',items=JSON.parse(localStorage.getItem(key));items[0].title+=' changed';const raw=JSON.stringify(items);localStorage.setItem(key,raw);window.dispatchEvent(new StorageEvent('storage',{key,newValue:raw}));});
  await confirm.click();await status.filter({hasText:'Настройки изменились'}).waitFor();assert.equal(await confirm.isDisabled(),true);
- await check.click();await confirm.click();await status.filter({hasText:'Настройки перенесены'}).waitFor();
+ await check.click();await confirm.click();
+ const replace=page.getByRole('alertdialog');
+ assert.match(await replace.innerText(),/заменятся полностью/);
+ await replace.getByRole('button',{name:'Отмена',exact:true}).click();
+ assert.ok(await page.evaluate(()=>localStorage.getItem('pena.dialogControl.v1.chats').includes(' changed')),'Cancel leaves assignments untouched');
+ await confirm.click();await replace.getByRole('button',{name:'Заменить',exact:true}).click();
+ await status.filter({hasText:'Настройки перенесены'}).waitFor();
  assert.equal(await panel.getByLabel('Код экспорта').inputValue(),'','Import invalidates the previous export instead of rebuilding automatically');
  const rebuilt=await buildAndCheckExport(panel);
  await panel.getByRole('button',{name:'Скопировать код'}).click();await status.filter({hasText:'Код выделен'}).waitFor();

@@ -241,6 +241,31 @@ try {
  assert.equal(await rulesButton.getAttribute('title'),'Есть переносы для подтверждения');
  assert.equal(await page.locator('.pena-automation-panel').count(),0,'A pending proposal must not open the review dialog');
  assert.equal(await taskFolder(),'folder:test','A changed responsible must not move an existing task silently');
+ // A repeated event does not revoke a proposal while Bitrix checks the same owner.
+ await page.evaluate(()=>{
+  const call=BX.rest.callMethod;
+  BX.rest.callMethod=function(method,params,callback){
+   if(method==='tasks.task.get' && String(params.taskId)==='101'){
+    BX.rest.callMethod=call;
+    window.resumeOwner=()=>callback({error:()=>null,data:()=>({task:structuredClone(window.automationTask)})});
+    return;
+   }
+   return call.call(this,method,params,callback);
+  };
+  for(const fn of nativeCustomEventHandlers.get('onPullEvent-tasks')||[])fn('task_update',{TASK_ID:'101',FIELDS_AFTER:{ID:'101',RESPONSIBLE_ID:'77'}});
+ });
+ await page.waitForFunction(()=>typeof resumeOwner==='function');
+ assert.equal((await buttonState()).shadow,pendingButton.shadow);
+ await rulesButton.click();
+ const waiting=page.locator('.pena-automation-ticket').filter({hasText:'Уточняем данные'});
+ await waiting.waitFor({timeout:3000});
+ assert.equal(await waiting.locator('button,input').count(),0);
+ await page.evaluate(()=>resumeOwner());
+ await waiting.waitFor({state:'detached',timeout:5000});
+ await page.getByRole('button',{name:'Пропустить',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Закрыть',exact:true}).click();
+ assert.equal((await buttonState()).shadow,pendingButton.shadow);
+
  await page.locator('.task-host .pena-native-rules-button').click();
  assert.equal(await page.getByRole('tab',{name:'Пересортировка',exact:true}).getAttribute('aria-selected'),'true');
  await page.getByRole('button',{name:'Пропустить',exact:true}).click();

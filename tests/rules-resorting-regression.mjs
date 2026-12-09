@@ -93,6 +93,29 @@ check('One-time dismissal survives auto enable; changing actual conditions permi
  const f=fixture();f.apply();const state=JSON.parse(f.storage.get(f.key+'.review'));state.records.chat1.dismissedSig=state.records.chat1.ticket.signature;state.records.chat1.ticket=null;f.storage.set(f.key+'.review',JSON.stringify(state));
  f.config(true);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');f.metas.get('chat1').automationFacts.title='Alpha changed';assert.equal(f.apply(),1);
 });
+for(const mode of ['chats','tasks'])check(mode+': loading gaps preserve a skip in both manual and automatic modes',()=>{
+ const f=fixture(mode);f.apply();
+ const key=f.key+'.review',journal=JSON.parse(f.storage.get(key)),row=journal.records.chat1;
+ row.dismissedSig=row.ticket.signature;row.ticket=null;f.storage.set(key,JSON.stringify(journal));
+ const saved=f.metas.get('chat1');
+ for(const auto of [false,true]){
+  f.config(auto);
+  f.metas.delete('chat1');f.apply();f.metas.set('chat1',saved);
+  f.item.unavailable=true;f.apply();delete f.item.unavailable;
+  f.api.apply(mode,[]);f.apply();
+  assert.ok(JSON.parse(f.storage.get(key)).records.chat1.dismissedSig);
+  assert.equal(f.tickets().length,0);assert.equal(f.item.folderId,'folder:a');
+ }
+ f.metas.get('chat1').automationFacts.title='Alpha updated';f.apply();assert.equal(f.item.folderId,'folder:b');
+});
+check('Imported task title needs a confirmed task identity before a move',()=>{
+ const f=fixture();f.item.importAwaitingSource=true;f.config(true);
+ const meta=f.metas.get('chat1');delete meta.taskId;
+ for(const patch of [{isTask:null},{isTask:false,taskId:'1'},{isTask:true,taskId:'2'}]){
+  Object.assign(meta,patch);assert.equal(f.apply(),0);assert.equal(f.item.folderId,'folder:a');
+ }
+ meta.taskId='1';assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
+});
 check('Pending higher-priority condition and dirty task data suspend auto acceptance',()=>{
  const f=fixture(),owner={...titleRule,id:'owner',conditions:[{field:'responsibleId',op:'eq',value:'8'}]};
  delete f.metas.get('chat1').automationFacts.responsibleId;f.config(true,[owner,titleRule]);assert.equal(f.apply(),0);assert.equal(f.tickets().length,0);
