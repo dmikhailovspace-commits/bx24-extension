@@ -21,7 +21,7 @@ function harness() {
   _isPenaExtensionEnabled:()=>true,_getDialogRecentUniqueMeta:()=>[...metas.values()],_dialogRecentMeta:metas,
   _setDialogRecentMeta:(target,meta)=>target.set(meta.id,meta),_scheduleDialogRecentCacheWrite(){},
   _isDialogControlFolder:item=>item.type==='folder',_isDialogControlItemUnavailable:item=>!!item.unavailable,
-  _getDialogControlItemsForMode:mode=>items[mode],_saveDialogControlItemsForMode(){},_notifyDialogRecentDataChanged(){},_dialogControlNativeViewSig:'',
+  _dialogControlDataRevision:0,_getDialogControlItemsForMode:mode=>items[mode],_saveDialogControlItemsForMode(){},_notifyDialogRecentDataChanged(){},_dialogControlNativeViewSig:'',
   _callBxRestMethod:(method,args)=>new Promise((resolve,reject)=>requests.push({method,args,resolve,reject})),_extractTaskRecordFromData:data=>data.task,
   _dialogTimeTaskTitles:new Map(),_dialogTimePendingTaskTitles:new Map(),_dialogTimeTaskIdsByChatDialogId:new Map(),
   _dialogTimeTaskTitleTimer:null,_markDialogRecentRepositoryDirty(){},_dialogRecentDataRevision:0,_queueDialogTimeUiSync(){},normId:id=>id,

@@ -40,7 +40,7 @@ function fixture(){
   document:{hidden:false,dispatchEvent(){},querySelectorAll:()=>[]},navigator:{onLine:true},Event:class{},setTimeout:()=>1,clearTimeout(){},
   _getDialogTimeIdentityScopeKey:()=>scope,_pMode:()=> 'tasks',_getDialogRecentMeta:id=>metas.get(id),_isPenaExtensionEnabled:()=>true,
   _getDialogRecentUniqueMeta:()=>[...metas.values()],_dialogRecentMeta:metas,_setDialogRecentMeta:(target,meta)=>target.set(meta.id,meta),_scheduleDialogRecentCacheWrite(){},
-  _isDialogControlFolder:item=>item.type==='folder',_isDialogControlItemUnavailable:()=>false,_getDialogControlItemsForMode:()=>items};
+  _isDialogControlFolder:item=>item.type==='folder',_isDialogControlItemUnavailable:()=>false,_dialogControlDataRevision:0,_getDialogControlItemsForMode:()=>items};
  const at=source.indexOf('\tlet _dialogAutomationTimer = null;'),end=source.indexOf('\tfunction _openDialogAutomation(',at);
  runInNewContext(source.slice(at,end)+'\nthis.api={apply:_applyDialogAutomation,tickets:_dialogAutomationTickets};',context);
  const rules=value=>storage.set(key,JSON.stringify({version:1,rules:value,excludedIds:[]}));

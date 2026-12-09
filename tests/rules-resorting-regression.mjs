@@ -15,7 +15,7 @@ function fixture(mode='tasks'){
   document:{hidden:false,dispatchEvent(){},querySelectorAll:()=>[]},navigator:{onLine:true},Event:class{},setTimeout:()=>1,clearTimeout(){},
   _getDialogTimeIdentityScopeKey:()=>scope,_pMode:()=>mode,_getDialogRecentMeta:id=>metas.get(id),_isPenaExtensionEnabled:()=>enabled,
   _getDialogRecentUniqueMeta:()=>[...metas.values()],_dialogRecentMeta:metas,_setDialogRecentMeta:(target,meta)=>target.set(meta.id,meta),_scheduleDialogRecentCacheWrite(){},
-  _isDialogControlFolder:item=>item.type==='folder',_isDialogControlItemUnavailable:item=>!!item.unavailable,_getDialogControlItemsForMode:()=>items,_saveDialogControlItemsForMode:()=>placementSaved};
+  _isDialogControlFolder:item=>item.type==='folder',_isDialogControlItemUnavailable:item=>!!item.unavailable,_dialogControlDataRevision:0,_getDialogControlItemsForMode:()=>items,_saveDialogControlItemsForMode:()=>placementSaved};
  const at=source.indexOf('\tlet _dialogAutomationTimer = null;'),end=source.indexOf('\tfunction _openDialogAutomation(',at);
  runInNewContext(source.slice(at,end)+'\nthis.api={apply:_applyDialogAutomation,tickets:_dialogAutomationTickets,exclude:_excludeDialogAutomationTransfers,dirty:_dialogAutomationDirtyTasks};',context);
  const config=(auto=false,rules=[titleRule])=>storage.set(key,JSON.stringify({version:1,rules,excludedIds:[],autoAcceptTransfers:auto}));config();

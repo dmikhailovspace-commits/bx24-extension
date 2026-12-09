@@ -73,7 +73,7 @@ export async function verifyAutomationAudit(model,injectedSource) {
   _getDialogRecentUniqueMeta:()=>[...metas.values()],_dialogRecentMeta:metas,
   _setDialogRecentMeta:(target,meta)=>target.set(meta.id,meta),_scheduleDialogRecentCacheWrite(){},
   _isDialogControlFolder:item=>item.type==='folder',_isDialogControlItemUnavailable:item=>!!item.unavailable,
-  _getDialogControlItemsForMode:mode=>items[mode],_saveDialogControlItemsForMode(){},_notifyDialogRecentDataChanged(){},_dialogControlNativeViewSig:'',
+  _dialogControlDataRevision:0,_getDialogControlItemsForMode:mode=>items[mode],_saveDialogControlItemsForMode(){},_notifyDialogRecentDataChanged(){},_dialogControlNativeViewSig:'',
   _callBxRestMethod:()=>new Promise(resolve=>pendingResponses.push(resolve)),_extractTaskRecordFromData:data=>data.task,
   normId:id=>id,_readDialogTaskTimeTrackingFlag:()=>null,_parseDialogRecentDate:()=>0,
   _buildTaskUrl:id=>'/task/'+id,_normalizeDialogControlRestDialogId:id=>id,

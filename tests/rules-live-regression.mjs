@@ -65,6 +65,19 @@ try{
   await placed(page,'chat99006','folder:live-b');
   assert.equal(await page.evaluate(()=>liveRequests.filter(id=>id==='88006').length),1);
  });
+ for(const pull of [false,true]) await scenario('One task with two imported chat IDs uses only the server chat, Pull='+pull,async page=>{
+  await page.evaluate(pull=>{
+   const rows=['chat99006','chat99007'].map(id=>({id,taskId:'88006',title:'Live task',folderId:'folder:live-a',automationHandled:true,importAwaitingSource:true}));
+   for (const row of rows) liveRules.seed({...row,isTask:true,displayTitle:row.title,automationFacts:{title:row.title,status:'5'},availability:'available'});
+   liveRules.save('tasks',[...liveRules.items('tasks'),...rows]);
+   liveTaskRecords['88006']={id:'88006',chatId:'99006',title:'Live task',status:'5'};
+   if(pull)liveEmit('88006');else liveRules.schedule();
+  },pull);
+  await placed(page,'chat99006','folder:live-b');
+  const actual=await page.evaluate(()=>[liveRules.items('tasks').find(x=>x.id==='chat99007').folderId,
+   liveRequests.filter(id=>id==='88006').length,liveListRequests.filter(ids=>ids.includes('88006')).length]);
+  assert.deepEqual(actual,['folder:live-a',pull?1:0,pull?0:1]);
+ });
  await scenario('owner assignment after an earlier participant rule with expanded REST roles',async page=>{
   await page.evaluate(()=>{
    const rule=(id,field,value,folderId)=>({id,enabled:true,folderId,match:'all',conditions:[{field,op:'eq',value}]});

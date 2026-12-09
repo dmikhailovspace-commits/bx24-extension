@@ -5779,7 +5779,7 @@
 			const previous = _getDialogRecentMeta(id) || {};
 			const taskKey = scope+':'+rawTaskId;
 			const changedAfterRead = automationEvidence && ((_dialogAutomationTaskRevisions.get(taskKey)||0) !== (automationEvidence.revisions.get(taskKey)||0) ||
-				(automationEvidence.readAt && (_dialogAutomationVerifiedTasks.get(taskKey)||0)>automationEvidence.readAt));
+				(automationEvidence.readAt && (_dialogAutomationVerifiedTasks.get(taskKey)?.at||0)>automationEvidence.readAt));
 			const displayTitle = String(changedAfterRead
 				? (previous.automationFacts?.title ?? previous.displayTitle ?? '')
 				: (task?.TITLE ?? task?.title ?? previous.displayTitle ?? '')).replace(/\s+/g, ' ').trim();
@@ -5809,7 +5809,12 @@
 					? window.__PENA_NATIVE_CATALOG__.automationFactsSignature(previous[key] || {}) !== window.__PENA_NATIVE_CATALOG__.automationFactsSignature(meta[key] || {})
 					: previous[key] !== meta[key]))) automationEvidence.changedIds.add(id);
 			_setDialogRecentMeta(_dialogRecentMeta, meta, [id, rawChatId]);
-			if (!changedAfterRead && automationEvidence?.readAt) _dialogAutomationVerifiedTasks.set(taskKey, automationEvidence.readAt);
+			if (!changedAfterRead && automationEvidence?.readAt) {
+				if (_dialogAutomationVerifiedTasks.get(taskKey)?.id !== id && _dialogAutomationAliases().has(rawTaskId)) {
+					automationEvidence.changedIds?.add(id);
+				}
+				_dialogAutomationVerifiedTasks.set(taskKey,{at:automationEvidence.readAt,id});
+			}
 			if (explicitTimeTrackingEnabled != null) _setDialogTimeTaskEligibility(rawTaskId, explicitTimeTrackingEnabled, fetchedAt);
 			if (displayTitle) _dialogTimeTaskTitles.set(rawTaskId, displayTitle);
 			merged += 1;
@@ -13854,9 +13859,26 @@ if (_presetChannel) {
 		return at>0 && (at>now || now-at>=_DIALOG_AUTOMATION_REFRESH_MS);
 	}
 	const _dialogAutomationPhysicalIds = new WeakMap();
+	let _dialogAutomationAliasIndex;
+	function _dialogAutomationAliases() {
+		const items = _getDialogControlItemsForMode('tasks');
+		if (_dialogAutomationAliasIndex?.items === items && _dialogAutomationAliasIndex.revision === _dialogControlDataRevision) return _dialogAutomationAliasIndex.aliases;
+		const first = new Map(), aliases = new Map();
+		for (const item of items) {
+			if (!item.taskId || _isDialogControlFolder(item)) continue;
+			const key = String(item.taskId);
+			if (!first.has(key)) { first.set(key,item.id); continue; }
+			if (!aliases.has(key)) aliases.set(key,new Set([first.get(key)]));
+			aliases.get(key).add(item.id);
+		}
+		_dialogAutomationAliasIndex = {items,revision:_dialogControlDataRevision,aliases};
+		return aliases;
+	}
 	function _dialogAutomationSourceMissing(item,mode) {
 		const meta = _getDialogRecentMeta(item.id);
 		if (!meta || _isDialogControlItemUnavailable(item)) return true;
+		if (mode==='tasks' && item.taskId && _dialogAutomationAliases().has(String(item.taskId)) &&
+			_dialogAutomationVerifiedTasks.get(_getDialogTimeIdentityScopeKey()+':'+item.taskId)?.id !== item.id) return true;
 		if (!item.importAwaitingSource) return false;
 		if (meta.isTask != null && meta.isTask !== (mode === 'tasks')) return true;
 		if (mode==='tasks' && item.taskId && String(item.taskId) !== String(meta.taskId || '')) return true;
@@ -14096,7 +14118,7 @@ if (_presetChannel) {
 			if (!/^\d+$/.test(taskId) || _isDialogControlFolder(item) || locked.has(item.id)) continue;
 			const key = scope+':'+taskId;
 			if (_dialogAutomationDirtyTasks.has(key)) continue;
-			const due = Math.max((_dialogAutomationVerifiedTasks.get(key)||0) + _DIALOG_AUTOMATION_REFRESH_MS,
+			const due = Math.max((_dialogAutomationVerifiedTasks.get(key)?.at||0) + _DIALOG_AUTOMATION_REFRESH_MS,
 				_dialogAutomationRefreshAttempts.get(key)||0);
 			if (Number.isFinite(batchLimit) && due > now) continue;
 			if (_isDialogControlItemUnavailable(item)) continue;
@@ -14148,9 +14170,9 @@ if (_presetChannel) {
 				for (const task of _extractDialogTaskCatalogRows(page?.data)) {
 					const taskId=String(task?.ID ?? task?.id ?? ''),entry=requested.get(taskId);
 					if (!entry || (_dialogAutomationTaskRevisions.get(entry.key)||0)!==(evidence.revisions.get(entry.key)||0)) continue;
-					if (entry.item.importAwaitingSource && !_dialogAutomationTaskChatId(task,taskId,'')) continue;
-					const chatId=_dialogAutomationTaskChatId(task,taskId,entry.item.id);
-					if (!chatId) continue;
+					const aliases = _dialogAutomationAliases().get(taskId);
+					const chatId = _dialogAutomationTaskChatId(task,taskId,aliases || entry.item.importAwaitingSource ? '' : entry.item.id);
+					if (!chatId || !(aliases ? aliases.has(chatId) : chatId === entry.item.id)) continue;
 					accepted.push({...task,CHAT_ID:chatId});
 				}
 				if (_mergeDialogTaskCatalogRows(accepted,evidence)) {
@@ -14216,7 +14238,14 @@ if (_presetChannel) {
 			}
 			const requestKey = item => scope+':'+(item.taskId || 'dialog:'+item.id);
 			const retryAt = item => (_dialogAutomationAttempts.get(requestKey(item))||0)+(_dialogAutomationRetryDelays.get(requestKey(item))||60000)+1;
-			const pending = unresolved.filter(item=>Date.now()>=retryAt(item)).slice(0,10);
+			const pending = [], queued = new Set();
+			for (const item of unresolved) {
+				const key = requestKey(item);
+				if (queued.has(key) || Date.now()<retryAt(item)) continue;
+				queued.add(key);
+				pending.push(item);
+				if (pending.length===10) break;
+			}
 			if (!pending.length) {
 				if (unresolved.length) {
 					const delay=Math.max(1,unresolved.reduce((next,item)=>Math.min(next,retryAt(item)),Infinity)-Date.now());
@@ -14251,8 +14280,9 @@ if (_presetChannel) {
 						if (!current()) break;
 						if (_dialogAutomationTaskRevisions.get(taskKey) !== revision) { _dialogAutomationAttempts.delete(key); continue; }
 						const task = _extractTaskRecordFromData(data);
-						const chatId = _dialogAutomationTaskChatId(task,taskId,item.id);
-						if (!chatId) continue;
+						const aliases = _dialogAutomationAliases().get(taskId);
+						const chatId = _dialogAutomationTaskChatId(task,taskId,aliases ? '' : item.id);
+						if (!chatId || (aliases && !aliases.has(chatId))) continue;
 						if (!_mergeDialogTaskCatalogRows([{...task,CHAT_ID:chatId}],{scope,readAt,revisions:new Map([[taskKey,revision||0]])})) continue;
 						_dialogAutomationDirtyTasks.delete(taskKey);
 						_dialogAutomationRetryDelays.delete(key);
