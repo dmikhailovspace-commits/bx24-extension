@@ -76,6 +76,11 @@ try {
  await page.getByLabel('Оператор').first().selectOption('eq');await title.fill('Личный тест');
  await page.getByLabel('Значение условия').nth(1).selectOption('personal');
  await page.getByRole('button',{name:'Сохранить',exact:true}).click();await page.locator('.pena-automation-panel').waitFor({state:'detached'});
+ await page.waitForFunction(()=>{
+  const key=Object.keys(localStorage).find(key=>key.startsWith('pena.automation.v1.')&&key.endsWith('.chats'));
+  const config=key && JSON.parse(localStorage.getItem(key));
+  return config?.rules?.[0]?.conditions?.[0]?.value==='Личный тест' && !config.baselinePending;
+ });
  await page.evaluate(()=>{
   const list=document.querySelector('.recent-host .bx-im-list-container-recent__elements');
   const row=list.querySelector('[data-id="chat5"]').cloneNode(true);row.dataset.id='user909090';row.querySelector('.bx-im-chat-title__text').textContent='Личный тест';list.append(row);
