@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.27';
+	window.__ANITREC_RUNNING__ = '9.0.28';
 
-	const VER = '9.0.27';
+	const VER = '9.0.28';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -1966,7 +1966,7 @@
 	}
 
 	function _countDialogRecentMeta(target = _dialogRecentMeta) {
-		return new Set(Array.from(target?.values?.() || [])).size;
+		return new Set(target?.values?.() || []).size;
 	}
 
 	function _isDialogRecentInteractionBlocked() {
@@ -2123,26 +2123,33 @@
 		};
 		const activeNativeTraversal = (_dialogNativeOriginalScrollActive || _dialogNativeOriginalScrollFinishing) &&
 			_dialogNativeOriginalScrollMode === activeMode;
-		const count = _countDialogRecentMeta();
+		const uniqueMeta = new Set(_dialogRecentMeta.values());
+		const count = uniqueMeta.size;
+		let availableCount = 0, unavailableCount = 0;
+		for (const meta of uniqueMeta) {
+			if (!meta || !normId(meta.id)) continue;
+			if (_isDialogRecentPublishable(meta)) availableCount++;
+			else if (_isDialogRecentUnavailable(meta)) unavailableCount++;
+		}
 		const loadLimit = _getDialogRecentLoadLimit();
-		const mandatoryItems = _getDialogRecentMandatoryItems();
+		const mandatoryItems = _getDialogRecentMandatoryItems(false);
 		const controlledCount = mandatoryItems.size;
-		const controlledMeta = Array.from(mandatoryItems.keys()).map(id => _getDialogRecentMeta(id));
-		const controlledReadyCount = controlledMeta.filter(_isDialogRecentPublishable).length;
-		const controlledPendingCount = controlledMeta.filter(_isDialogRecentPending).length;
-		const controlledPendingDialogs = Array.from(mandatoryItems.entries()).map(([id, record]) => {
+		let controlledReadyCount = 0, controlledOutsideReadyCount = 0;
+		const controlledPendingDialogs = [];
+		for (const [id, record] of mandatoryItems) {
 			const meta = _getDialogRecentMeta(id);
-			if (!_isDialogRecentPending(meta)) return null;
-			return Object.freeze({
-				id,
-				title: String(meta?.displayTitle || record?.item?.title || `Диалог ${id.replace(/^(?:chat|user)/, '')}`).trim(),
-				reason: String(meta?.availabilityReason || '').trim()
-			});
-		}).filter(Boolean);
-		const controlledOutsideReadyCount = controlledMeta.filter(meta =>
-			_isDialogRecentPublishable(meta) && !(Number(meta?.recentListFetchedAt) > 0)
-		).length;
-		const availableCount = _getDialogRecentUniqueMeta().filter(_isDialogRecentPublishable).length;
+			if (_isDialogRecentPublishable(meta)) {
+				controlledReadyCount++;
+				if (!(Number(meta.recentListFetchedAt) > 0)) controlledOutsideReadyCount++;
+			} else if (_isDialogRecentPending(meta)) {
+				controlledPendingDialogs.push(Object.freeze({
+					id,
+					title: String(meta.displayTitle || record?.item?.title || `Диалог ${id.replace(/^(?:chat|user)/, '')}`).trim(),
+					reason: String(meta.availabilityReason || '').trim()
+				}));
+			}
+		}
+		const controlledPendingCount = controlledPendingDialogs.length;
 		const expectedTotal = Number.isFinite(displayProgress.expectedTotal)
 			? Math.max(0, Number(displayProgress.expectedTotal))
 			: null;
@@ -2294,7 +2301,7 @@
 			detailsUpdated: Math.max(0, Number(_dialogRecentDetailProgress.updated) || 0),
 			detailsFailed: Math.max(0, Number(_dialogRecentDetailProgress.failed) || 0),
 			detailsUnavailable: Math.max(0, Number(_dialogRecentDetailProgress.unavailable) || 0),
-			unavailableCount: _getDialogRecentUniqueMeta().filter(_isDialogRecentUnavailable).length,
+			unavailableCount,
 			managedCount: _getDialogControlItemsForMode(activeMode).filter(item =>
 				!_isDialogControlFolder(item) && !_isDialogControlItemUnavailable(item)
 			).length,
@@ -2399,9 +2406,8 @@
 		return !!meta && !_isDialogRecentUnavailable(meta) && !_isDialogRecentPending(meta);
 	}
 
-	function _isDialogControlItemUnavailable(item) {
+	function _isDialogControlItemUnavailable(item, meta = _getDialogRecentMeta(item?.id)) {
 		if (!item || _isDialogControlFolder(item)) return false;
-		const meta = _getDialogRecentMeta(item.id);
 		return !!meta && !_isDialogRecentPublishable(meta);
 	}
 
@@ -2413,36 +2419,59 @@
 	}
 
 	function _getDialogRecentUniqueMeta(target = _dialogRecentMeta) {
-		return Array.from(new Set(Array.from(target?.values?.() || []))).filter(meta => meta && normId(meta.id));
+		return Array.from(new Set(target?.values?.() || [])).filter(meta => meta && normId(meta.id));
 	}
 
 	function _getDialogRecentRenderSignature(target = _dialogRecentMeta) {
 		return JSON.stringify(_getDialogRecentUniqueMeta(target)
 			.sort((a, b) => normId(a.id).localeCompare(normId(b.id)))
-			.map(meta => [
-				normId(meta.id),
-				meta.displayTitle || meta.title || '',
-				meta.avatarUrl || '',
-				meta.avatarColor || '',
-				meta.displayLastText || meta.lastText || '',
-				meta.lastAuthorId || '',
-				meta.lastAuthorName || '',
-				meta.lastAuthorAvatarUrl || '',
-				meta.lastAuthorOwn ? 1 : 0,
-				meta.lastAuthorSystem ? 1 : 0,
-				meta.lastAuthorResolved ? 1 : 0,
-				meta.lastMessageStatus || '',
-				Number(meta.lastMessageTs) || 0,
-				Number(meta.lastMessageId) || 0,
-				Number(meta.unreadCount) || 0,
-				meta.hasUnread ? 1 : 0,
-				meta.hasLater ? 1 : 0,
-				meta.hasMention ? 1 : 0,
-				meta.isTask === true ? 1 : (meta.isTask === false ? 0 : ''),
-				meta.taskId || '',
-				meta.restDialogId || '',
-				meta.availability || ''
-			]));
+			.map(_dialogRecentRenderFields));
+	}
+
+	function _dialogRecentRenderFields(meta) {
+		return [
+			normId(meta.id),
+			meta.displayTitle || meta.title || '',
+			meta.avatarUrl || '',
+			meta.avatarColor || '',
+			meta.displayLastText || meta.lastText || '',
+			meta.lastAuthorId || '',
+			meta.lastAuthorName || '',
+			meta.lastAuthorAvatarUrl || '',
+			meta.lastAuthorOwn ? 1 : 0,
+			meta.lastAuthorSystem ? 1 : 0,
+			meta.lastAuthorResolved ? 1 : 0,
+			meta.lastMessageStatus || '',
+			Number(meta.lastMessageTs) || 0,
+			Number(meta.lastMessageId) || 0,
+			Number(meta.unreadCount) || 0,
+			meta.hasUnread ? 1 : 0,
+			meta.hasLater ? 1 : 0,
+			meta.hasMention ? 1 : 0,
+			meta.isTask === true ? 1 : (meta.isTask === false ? 0 : ''),
+			meta.taskId || '',
+			meta.restDialogId || '',
+			meta.availability || ''
+		];
+	}
+
+	function _dialogNativeWindowChanged(previous, next, seen) {
+		for (const id of seen) {
+			const before = previous.get(id), after = next.get(id);
+			if (!before || !after || JSON.stringify(_dialogRecentRenderFields(before)) !==
+				JSON.stringify(_dialogRecentRenderFields(after))) return true;
+		}
+		if (previous.size === next.size) {
+			let hasAlias = false;
+			for (const [key, meta] of previous) {
+				if (key !== meta?.id && (seen.has(meta?.id) || next.get(key) !== meta)) {
+					hasAlias = true;
+					break;
+				}
+			}
+			if (!hasAlias) return false;
+		}
+		return _getDialogRecentRenderSignature(previous) !== _getDialogRecentRenderSignature(next);
 	}
 
 	function _markDialogRecentRepositoryDirty(rawId) {
@@ -2520,7 +2549,7 @@
 		);
 	}
 
-	function _getDialogRecentMandatoryItems() {
+	function _getDialogRecentMandatoryItems(snapshot = true) {
 		const mandatory = new Map();
 		['chats', 'tasks'].forEach(mode => {
 			_getDialogControlItemsForMode(mode).forEach(item => {
@@ -2531,7 +2560,7 @@
 				if (!current || (!current.item?.dialogId && item.dialogId)) {
 					// Identity reconciliation mutates live control items. A mandatory-map key
 					// must stay paired with the identity captured for this sync generation.
-					mandatory.set(id, { item: { ...item }, mode });
+					mandatory.set(id, { item: snapshot ? { ...item } : item, mode });
 				}
 			});
 		});
@@ -4401,45 +4430,46 @@
 		// DOM rows belong only to the currently open Bitrix list. Reusing them while
 		// hydrating the other mode mixes ordinary chats into task chats and vice versa.
 		const visibleById = targetMode === _pMode() ? buildChatElementIndex() : new Map();
-		const knownTaskIds = new Set(_getDialogControlItemsForMode('tasks')
-			.filter(item => !_isDialogControlFolder(item))
-			.map(item => normId(item.id))
-			.filter(Boolean));
+		let knownTaskIds;
 		const candidates = new Map();
-		new Set(Array.from(_dialogRecentMeta.values())).forEach(meta => {
+		new Set(_dialogRecentMeta.values()).forEach(meta => {
 			const id = normId(meta?.id);
 			if (!id || !_isDialogRecentPublishable(meta)) return;
-			const belongsToMode = targetMode === 'tasks'
-				? (meta.isTask === true || (meta.isTask == null && knownTaskIds.has(id)))
-				: (meta.isTask === false || (meta.isTask == null && !knownTaskIds.has(id)));
-			if (!belongsToMode) return;
+			if (meta.isTask == null && !knownTaskIds) {
+				knownTaskIds = new Set();
+				for (const item of _getDialogControlItemsForMode('tasks')) {
+					if (!_isDialogControlFolder(item)) knownTaskIds.add(normId(item.id));
+				}
+			}
+			if ((meta.isTask ?? knownTaskIds.has(id)) !== (targetMode === 'tasks')) return;
 			const visibleElement = visibleById.get(id);
 			const visible = visibleElement ? {
 				displayTitle: meta.displayTitle || getChatTitleFromElement(visibleElement),
 				restDialogId: meta.restDialogId || _getRawDialogControlIdFromElement(visibleElement) || id,
 				fromVisibleList: true
 			} : null;
-			candidates.set(id, Object.assign({}, meta, visible || {}));
+			candidates.set(id, visible ? { ...meta, ...visible } : meta);
 		});
 		// Partial/native-window hydration is additive. Identity migration may merge
 		// duplicates with splice(), so run it only for a proven, pruning catalog.
 		const identityUpdates = _reconcileDialogControlRecentIdentities(items, candidates, {
 			allowDestructive: pruneMissing
 		});
-		const existingById = new Map(items
-			.filter(item => !_isDialogControlFolder(item))
-			.map(item => [normId(item.id), item])
-			.filter(([id]) => !!id));
+		const existingById = new Map();
+		for (const item of items) {
+			if (_isDialogControlFolder(item)) continue;
+			const id = normId(item.id);
+			if (id) existingById.set(id,item);
+		}
 
 		let removed = 0;
 		let added = 0;
 		let updated = identityUpdates;
-		for (let index = items.length - 1; index >= 0; index -= 1) {
+		for (let index = pruneMissing ? items.length - 1 : -1; index >= 0; index -= 1) {
 			const item = items[index];
 			if (_isDialogControlFolder(item) || !item?.recentManaged) continue;
 			const id = normId(item.id);
 			if (id && candidates.has(id)) continue;
-			if (!pruneMissing) continue;
 			const userCustomized = !!(
 				item.folderId ||
 				item.segmentId ||
@@ -4459,11 +4489,11 @@
 		}
 
 		candidates.forEach((meta, id) => {
+			const existing = existingById.get(id);
+			if (existing && !existing.recentManaged) return;
 			const title = String(meta?.displayTitle || meta?.title || '').replace(/\s+/g, ' ').trim();
 			const nativeRank = _parseDialogNativeRank(meta?.nativeRecentRank);
-			const existing = existingById.get(id);
 			if (existing) {
-				if (!existing?.recentManaged) return;
 				const nextTitle = title || existing.title;
 				const messageDate = Number(meta?.lastMessageTs) || 0;
 				const nextAddedAt = messageDate || Number(existing.addedAt) || Date.now();
@@ -5199,10 +5229,12 @@
 	}
 
 	function _getDialogTimeEligibleTaskIds() {
-		return Array.from(_dialogTimeTaskEligibility.entries())
-			.filter(([taskId, enabled]) => enabled === true && _isDialogTimeProjectTask(taskId))
-			.map(([taskId]) => String(taskId))
-			.sort((left, right) => Number(left) - Number(right));
+		const scope = _getDialogTimeProjectScopeKey(), identity = _getDialogTimeIdentityScopeKey();
+		const ids = [];
+		for (const [taskId, enabled] of _dialogTimeTaskEligibility) {
+			if (enabled === true && _isDialogTimeProjectTask(taskId, scope, identity)) ids.push(String(taskId));
+		}
+		return ids.sort((left, right) => Number(left) - Number(right));
 	}
 
 	let _dialogTimeProjectPreference = null;
@@ -5254,8 +5286,9 @@
 		if (Number(groupId) === 0) return preference.includeUnassigned;
 		return preference.all || preference.ids.includes(String(groupId));
 	}
-	function _isDialogTimeProjectTask(taskId) {
-		return !_isDialogTimeTaskExcluded(taskId) && !!_dialogTimeCatalogCursor && _dialogTimeCatalogScope === _getDialogTimeProjectScopeKey() && _dialogTimeProjectTaskIds.has(String(taskId));
+	function _isDialogTimeProjectTask(taskId, scope, identity) {
+		return !!_dialogTimeCatalogCursor && _dialogTimeCatalogScope === (scope ?? _getDialogTimeProjectScopeKey()) &&
+			_dialogTimeProjectTaskIds.has(String(taskId)) && !_isDialogTimeTaskExcluded(taskId, identity);
 	}
 	function _getDialogTimeContactExceptionTaskIds(range = _getDialogTimeSelectedRange(), { includeReceipts = false, visits = null } = {}) {
 		const ids = new Set();
@@ -5601,9 +5634,10 @@
 		load();
 	}
 
-	function _isDialogTimeTaskExcluded(taskId) {
-		const id = String(taskId), scope = _getDialogTimeIdentityScopeKey();
-		const proof = _isDialogTimeTaskExcluded.proofs?.get(`${scope}:${id}`);
+	function _isDialogTimeTaskExcluded(taskId, identity) {
+		if (!_isDialogTimeTaskExcluded.proofs?.size) return false;
+		const id = String(taskId), scope = identity ?? _getDialogTimeIdentityScopeKey();
+		const proof = _isDialogTimeTaskExcluded.proofs.get(`${scope}:${id}`);
 		return !!proof && Date.now() - proof.at < 300000 && proof.revision === (_dialogTimeTaskRevisions.get(id) || 0);
 	}
 	async function _confirmDialogTimeTaskUnavailable(taskId, options = {}) {
@@ -5643,18 +5677,18 @@
 		}
 	}
 	function _getDialogTimeWorkingTaskIds(range = _dialogTimeRange) {
-		const scope = _getDialogTimeProjectScopeKey();
-		if (!scope || !_getDialogTimeIdentityScopeKey()) return [];
+		const scope = _getDialogTimeProjectScopeKey(), identity = _getDialogTimeIdentityScopeKey();
+		if (!scope || !identity) return [];
 		const ids = _getDialogTimeContactExceptionTaskIds(range, {includeReceipts:true});
 		if (_dialogTimeCatalogScope === scope && _dialogTimeCatalogCursor) for (const id of _dialogTimeProjectTaskIds) ids.add(String(id));
 		const inRange = day => day && range?.from <= day && day <= range?.to;
 		// Confirmed or uncertain writes and a running timer must remain visible
 		// while their own reconciliation completes, even after a project change.
 		const pending = _readDialogTimeManualDraft().pendingWrite;
-		if (pending?.scope === _getDialogTimeIdentityScopeKey() && inRange(pending.dateKey) && /^\d+$/.test(String(pending.taskId))) ids.add(String(pending.taskId));
+		if (pending?.scope === identity && inRange(pending.dateKey) && /^\d+$/.test(String(pending.taskId))) ids.add(String(pending.taskId));
 		const tracker = _readDialogTimeTracker({fresh:true});
 		if (tracker && (inRange(tracker.dateKey) || tracker.saveSegments?.some(segment => inRange(segment.dateKey)))) ids.add(String(tracker.taskId));
-		return Array.from(ids).filter(id => !_isDialogTimeTaskExcluded(id) && !_receiveDialogTimeElapsedMutation.deleted?.has(`${_getDialogTimeIdentityScopeKey()}:${id}`)).sort((a,b) => Number(a)-Number(b));
+		return Array.from(ids).filter(id => !_isDialogTimeTaskExcluded(id,identity) && !_receiveDialogTimeElapsedMutation.deleted?.has(`${identity}:${id}`)).sort((a,b) => Number(a)-Number(b));
 	}
 	function _getDialogTaskKeysetCursor(rows, afterId = 0) {
 		let cursor = Number(afterId) || 0;
@@ -5768,7 +5802,7 @@
 	function _mergeDialogTaskCatalogRows(rows = [], automationEvidence = null) {
 		const scope = _getDialogTimeIdentityScopeKey();
 		if (automationEvidence && automationEvidence.scope !== scope) return 0;
-		let merged = 0;
+		let merged = 0, aliases;
 		const fetchedAt = Date.now();
 		for (const task of rows) {
 			const rawTaskId = String(task?.ID ?? task?.id ?? '').trim();
@@ -5810,7 +5844,7 @@
 					: previous[key] !== meta[key]))) automationEvidence.changedIds.add(id);
 			_setDialogRecentMeta(_dialogRecentMeta, meta, [id, rawChatId]);
 			if (!changedAfterRead && automationEvidence?.readAt) {
-				if (_dialogAutomationVerifiedTasks.get(taskKey)?.id !== id && _dialogAutomationAliases().has(rawTaskId)) {
+				if (_dialogAutomationVerifiedTasks.get(taskKey)?.id !== id && (aliases ||= _dialogAutomationAliases()).has(rawTaskId)) {
 					automationEvidence.changedIds?.add(id);
 				}
 				_dialogAutomationVerifiedTasks.set(taskKey,{at:automationEvidence.readAt,id});
@@ -6214,19 +6248,18 @@
 		for (const mode of ['chats', 'tasks']) {
 			const saved = manifest.catalogModes?.[mode] || {};
 			const loadedAt = Math.min(Date.now(), Math.max(0, Number(saved.loadedAt) || 0));
-			const recordIds = Array.from(new Set(records
-				.filter(record => (record?.mode === 'tasks' ? 'tasks' : 'chats') === mode)
-				.map(record => normId(record?.id)).filter(Boolean)));
 			const count = Math.max(0, Number(saved.count) || 0);
-			if (!Array.isArray(saved.confirmedIds)) continue;
-			const savedConfirmedIds = Array.from(new Set((Array.isArray(saved.confirmedIds) ? saved.confirmedIds : [])
-				.map(normId).filter(Boolean)));
-			const ids = savedConfirmedIds;
+			if (saved.complete !== true || loadedAt <= 0 || !Array.isArray(saved.confirmedIds)) continue;
+			const ids = Array.from(new Set(saved.confirmedIds.map(normId).filter(Boolean)));
+			if (ids.length !== count) continue;
+			const recordIds = new Set();
+			for (const record of records) {
+				if ((record?.mode === 'tasks' ? 'tasks' : 'chats') === mode) recordIds.add(normId(record?.id));
+			}
 			// Only an explicit physical snapshot can cross documents. Record arrays may
 			// legally contain controlled/folder extras, so schema-v2 manifests without
 			// `confirmedIds` must obtain a fresh API proof instead of guessing.
-			if (saved.complete !== true || loadedAt <= 0 || ids.length !== count ||
-				ids.some(id => !recordIds.includes(id))) continue;
+			if (ids.some(id => !recordIds.has(id))) continue;
 			_dialogNativeRepositoryExpectedCatalogs.set(mode, {
 				complete: true,
 				kind: 'repository',
@@ -7885,7 +7918,13 @@
 				// Re-read after access checks: a newer snapshot received while awaiting the
 				// server remains blocking until that exact lower bound is checked too.
 				const finalRepositoryMissing = (repositoryLowerBound()?.ids || []).filter(id => !state.seen.has(normId(id)));
-				for (const id of finalRepositoryMissing) if (!blockingExpectedIds.includes(id)) blockingExpectedIds.push(id);
+				if (finalRepositoryMissing.length) {
+					const blocking = new Set(blockingExpectedIds);
+					for (const id of finalRepositoryMissing) if (!blocking.has(id)) {
+						blocking.add(id);
+						blockingExpectedIds.push(id);
+					}
+				}
 				if (window.__PENA_NATIVE_BOTTOM_DEBUG__) {
 					window.__PENA_NATIVE_BOTTOM_DEBUG__.blockingExpectedCount = blockingExpectedIds.length;
 					window.__PENA_NATIVE_BOTTOM_DEBUG__.repositoryMissingCount = finalRepositoryMissing.length;
@@ -8462,30 +8501,42 @@
 	function _getDialogNativeFolderDemand() {
 		if (!_isDialogNativeLazyMode() || document.hidden || String(filters.query || '').trim()) return null;
 		const container = findContainer();
-		const filter = _getDialogControlNativeFilter();
+		const filter = _getDialogControlNativeFilter(false);
 		if (!container || !filter || (!filter.folderId && !filter.segmentId && !filter.uniqueOnly && !filter.unreadOnly && !filters.unreadOnly)) return null;
 		// A nested native project owns this column while recent is an avatar rail.
 		// Pause folder pagination too, including delayed progress/retry messages.
 		if (_findNativeCompactRail(container)) return null;
-        const requested = new Set(filter.ids);
-        if (!requested.size && (filter.folderId || filter.segmentId)) return null;
-        const candidates = _getDialogControlItems().filter(item => !_isDialogControlFolder(item));
-        // Unassigned reminders are in the catalog, not necessarily in saved folders.
-        // Their badge count must have a matching native loading demand on reopen.
-        if (filter.unreadOnly && !filter.folderId && !filter.segmentId) {
-            const known = new Set(candidates.flatMap(_getDialogControlItemIdentityKeys));
-            for (const meta of _getDialogRecentUniqueMeta()) {
-                if ((_pMode() === 'tasks') !== (meta.isTask === true) || known.has(normId(meta.id)) ||
-                    (filter.uniqueOnly && filter.excludedIds?.has(normId(meta.id))) || !_isDialogControlUnreadMeta(_getDialogControlEffectiveMeta(meta.id))) continue;
-                candidates.push(meta); requested.add(normId(meta.id)); known.add(normId(meta.id));
-            }
-        }
-        const groups = candidates.filter(item => {
-            if (filter.uniqueOnly) return _getDialogControlItemIdentityKeys(item).some(id => requested.has(id)) && (!filter.unreadOnly || _isDialogControlUnreadMeta(_getDialogControlEffectiveMeta(item.id)));
-            if (filter.folderId || filter.segmentId) return _getDialogControlItemIdentityKeys(item).some(id => requested.has(id));
-            return _isDialogControlUnreadMeta(_getDialogControlEffectiveMeta(item.id));
-        }).map(_getDialogControlItemIdentityKeys).filter(group => group.length);
-        const ids = new Set(groups.flat());
+		const requested = filter.ids;
+		if (!requested.size && (filter.folderId || filter.segmentId)) return null;
+		const items = _getDialogControlItems();
+		const allUnread = filter.unreadOnly && !filter.folderId && !filter.segmentId;
+		const counterContext = filter.unreadOnly ? _getDialogNativeCounterContext() : null;
+		const unread = item => _isDialogControlUnreadMeta(_getDialogControlEffectiveMeta(item.id, null, counterContext));
+		const known = allUnread ? new Set() : null;
+		const groups = [], ids = new Set();
+		const include = keys => {
+			if (!keys.length) return;
+			groups.push(keys);
+			for (const id of keys) ids.add(id);
+		};
+		for (const item of items) {
+			if (_isDialogControlFolder(item)) continue;
+			const keys = _getDialogControlItemIdentityKeys(item);
+			if (known) for (const id of keys) known.add(id);
+			if ((filter.uniqueOnly || !allUnread) && !keys.some(id => requested.has(id))) continue;
+			if ((allUnread || (filter.uniqueOnly && filter.unreadOnly)) && !unread(item)) continue;
+			include(keys);
+		}
+		if (allUnread) {
+			const tasks = _pMode() === 'tasks';
+			for (const meta of _getDialogRecentUniqueMeta()) {
+				const id = normId(meta.id);
+				if (tasks !== (meta.isTask === true) || known.has(id) ||
+					(filter.uniqueOnly && filter.excludedIds?.has(id)) || !unread(meta)) continue;
+				known.add(id);
+				include(_getDialogControlItemIdentityKeys(meta));
+			}
+		}
 		if (!ids.size) return null;
 		const mode = _pMode();
 		const viewport = findInternalScrollContainer(container);
@@ -8771,17 +8822,22 @@
 			return { count: _countDialogRecentMeta(), pending: true };
 		}
 		const target = new Map(_dialogRecentMeta);
-		const beforeSignature = _getDialogRecentRenderSignature(target);
 		// Counter, title and preview changes on known rows have their own
 		// observers. A page extending the catalog only needs the new entries.
 		const captured = _captureDialogNativeWindow(container, target, state, 0,
 			background && _isDialogNativeLazyMode() ? missingRows : visibleRows);
-		const afterSignature = _getDialogRecentRenderSignature(target);
-		if (!captured.added || (!captured.nativeAdded && beforeSignature === afterSignature)) {
+		const changed = captured.added && _dialogNativeWindowChanged(_dialogRecentMeta, target, state.seen);
+		if (!captured.added || (!captured.nativeAdded && !changed)) {
+			for (const id of state.seen) {
+				const previous = _dialogRecentMeta.get(id);
+				if (previous && _parseDialogNativeRank(previous.nativeRecentRank) == null) {
+					previous.nativeRecentRank = target.get(id).nativeRecentRank;
+				}
+			}
 			return { count: _countDialogRecentMeta(), skipped: true };
 		}
 		_dialogRecentMeta = target;
-		_publishDialogNativeWindowPatch(state, beforeSignature !== afterSignature);
+		_publishDialogNativeWindowPatch(state, !!changed);
 		return { count: _countDialogRecentMeta(), received: captured.added, native: true };
 	}
 
@@ -8998,7 +9054,7 @@
 		// The DOM child order and cached ranks can reflect PENA's color/date sort.
 		// At the proven physical bottom, Bitrix's row coordinates identify the tail,
 		// including a recycled pool whose absolute transforms differ from DOM order.
-		return _getDialogNativeSourceRows(container).map((row, index) => {
+		const ordered = _getDialogNativeSourceRows(container).map((row, index) => {
 			const style = getComputedStyle(row);
 			let top = Number(row.getBoundingClientRect().top);
 			if (style.position === 'absolute' || style.position === 'fixed') {
@@ -9013,8 +9069,8 @@
 			return { id: normId(getChatIdFromElement(row)), top, index };
 		}).filter(row => row.id && Number.isFinite(row.top))
 			.sort((left, right) => left.top - right.top || left.index - right.index)
-			.map(row => row.id).filter((id, index, all) => all.indexOf(id) === index)
-			.slice(-_DIALOG_NATIVE_TAIL_ANCHOR_COUNT);
+			.map(row => row.id);
+		return Array.from(new Set(ordered)).slice(-_DIALOG_NATIVE_TAIL_ANCHOR_COUNT);
 	}
 
 	function _recordDialogNativeMaterialization(mode, container, viewport, count, ids = [], expectedGeneration = 0, options = {}) {
@@ -11245,6 +11301,7 @@ let _dialogControlTitleLastSyncAt = 0;
 	})();
 	let _dialogTimeOwnedActivityId = '';
 	let _dialogTimeTrackerMemory = null;
+	let _dialogTimeTrackerMemoryKey = '';
 	let _dialogTimeTrackerMemoryLoadedAt = 0;
 	const _dialogTimePendingActivities = new Map();
 	const _dialogTimeContactEvents = new Map();
@@ -11261,6 +11318,7 @@ let _dialogControlTitleLastSyncAt = 0;
 	let _dialogTimeTitleLoadPromise = null;
 	let _dialogTimeTitleLoadQueued = false;
 	let _dialogTimeTrackerTick = null;
+	let _dialogTimeTrackerPaused = false;
 	let _dialogTimeActivityTick = null;
 	let _dialogTimeActionInFlight = false;
 	let _dialogTimeActiveManualWriteIntent = null;
@@ -13758,8 +13816,7 @@ if (_presetChannel) {
 		config.excludedIds = next.excludedIds;
 		delete config.baselinePending;
 	}
-	function _dialogAutomationFacts(item, fields = null) {
-		const meta = _getDialogRecentMeta(item.id) || {};
+	function _dialogAutomationFacts(item, fields = null, meta = _getDialogRecentMeta(item.id) || {}) {
 		const facts={title:meta.displayTitle || item.title || '',kind:/^user\d+$/i.test(item.id)?'personal':'group'};
 		if(!fields)return {...facts,...meta.automationFacts};
 		// Rule passes need only referenced fields plus the displayed ticket title.
@@ -13884,9 +13941,9 @@ if (_presetChannel) {
 		if (record.ticket) record.ticket.title = title;
 		return record;
 	}
-	function _dialogAutomationNeedsRefresh(item,mode,now=Date.now()) {
+	function _dialogAutomationNeedsRefresh(item,mode,now=Date.now(),meta=undefined) {
 		if (mode!=='tasks' || !item.taskId) return false;
-		const at=Number(_getDialogRecentMeta(item.id)?.taskCatalogFetchedAt);
+		const at=Number((meta === undefined ? _getDialogRecentMeta(item.id) : meta)?.taskCatalogFetchedAt);
 		return at>0 && (at>now || now-at>=_DIALOG_AUTOMATION_REFRESH_MS);
 	}
 	const _dialogAutomationPhysicalIds = new WeakMap();
@@ -13905,11 +13962,10 @@ if (_presetChannel) {
 		_dialogAutomationAliasIndex = {items,revision:_dialogControlDataRevision,aliases};
 		return aliases;
 	}
-	function _dialogAutomationSourceMissing(item,mode) {
-		const meta = _getDialogRecentMeta(item.id);
-		if (!meta || _isDialogControlItemUnavailable(item)) return true;
-		if (mode==='tasks' && item.taskId && _dialogAutomationAliases().has(String(item.taskId)) &&
-			_dialogAutomationVerifiedTasks.get(_getDialogTimeIdentityScopeKey()+':'+item.taskId)?.id !== item.id) return true;
+	function _dialogAutomationSourceMissing(item,mode,meta = _getDialogRecentMeta(item.id),aliases = null,scope = null) {
+		if (!meta || _isDialogControlItemUnavailable(item,meta)) return true;
+		if (mode==='tasks' && item.taskId && (aliases || _dialogAutomationAliases()).has(String(item.taskId)) &&
+			_dialogAutomationVerifiedTasks.get((scope ?? _getDialogTimeIdentityScopeKey())+':'+item.taskId)?.id !== item.id) return true;
 		if (!item.importAwaitingSource) return false;
 		if (meta.isTask != null && meta.isTask !== (mode === 'tasks')) return true;
 		if (mode==='tasks' && item.taskId && String(item.taskId) !== String(meta.taskId || '')) return true;
@@ -13924,6 +13980,28 @@ if (_presetChannel) {
 		if (mode==='chats' && meta.taskId) return true;
 		return !meta.displayTitle && !meta.automationFacts?.title;
 	}
+	function _dialogAutomationEvaluator(model, rules, mode, folderIds, fields) {
+		const decisions = fields.includes('deadline') ? null : new Map();
+		return facts => {
+			let inputKey, relevant;
+			if (decisions && fields.length === 1) {
+				inputKey = facts[fields[0]];
+			} else {
+				relevant = {};
+				for (const field of fields) relevant[field] = facts[field];
+				if (decisions) inputKey = JSON.stringify(relevant);
+			}
+			let evaluated = decisions?.get(inputKey);
+			if (!evaluated) {
+				evaluated = {
+					factsSig: model.automationFactsSignature(relevant || {[fields[0]]:inputKey}),
+					decision: model.automationDecision(rules, facts, mode, folderIds)
+				};
+				decisions?.set(inputKey,evaluated);
+			}
+			return evaluated;
+		};
+	}
 	function _applyDialogAutomation(mode, items, previewRules = null, unresolved = null, persist = false) {
 		if (!_isPenaExtensionEnabled()) return 0;
 		const scope = _getDialogTimeIdentityScopeKey();
@@ -13936,7 +14014,10 @@ if (_presetChannel) {
 		if (!model?.automationDecision) return 0;
 		const reviewKey = _dialogAutomationKey(mode) + '.review';
 		if (!rules.some(rule=>rule.enabled)) {
-			if (!previewRules) _dialogAutomationReviewed.delete(mode);
+			if (!previewRules) {
+				_dialogAutomationReviewed.delete(mode);
+				_dialogAutomationTickets._parsed?.delete(mode);
+			}
 			if (!previewRules && localStorage.getItem(reviewKey)) {
 				localStorage.removeItem(reviewKey);
 				document.dispatchEvent(new Event('pena-automation-review-changed'));
@@ -13969,15 +14050,15 @@ if (_presetChannel) {
 		const folders = new Map(items.filter(_isDialogControlFolder).map(folder => [folder.id, folder]));
 		const folderIds = new Set(folders.keys());
 		const placements=[];
-		// Equal rule inputs share a decision only within this synchronous pass.
-		// Date conditions retain per-item evaluation at the current wall clock.
-		const decisions=fields.includes('deadline')?null:new Map();
+		const evaluate = _dialogAutomationEvaluator(model, rules, mode, folderIds, fields);
+		const aliases = mode === 'tasks' ? _dialogAutomationAliases() : null;
 		let changed = 0;
 		for (const item of items) {
 			if (_isDialogControlFolder(item)) { delete reviews[item.id]; continue; }
-			if (_dialogAutomationSourceMissing(item,mode)) {
+			const meta = _getDialogRecentMeta(item.id);
+			if (_dialogAutomationSourceMissing(item,mode,meta,aliases,scope)) {
 				// Pull can arrive before the catalog. Require Bitrix to supply the chat ID.
-				if (unresolved && !locked.has(item.id) && !_isDialogControlItemUnavailable(item) &&
+				if (unresolved && !locked.has(item.id) && !_isDialogControlItemUnavailable(item,meta) &&
 					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId)) {
 					unresolved.push({id:'',taskId:String(item.taskId)});
 				}
@@ -13994,18 +14075,13 @@ if (_presetChannel) {
 				if (!previewRules) hold(item);
 				continue;
 			}
-			if (!previewRules && _dialogAutomationNeedsRefresh(item,mode,now)) {
+			if (!previewRules && _dialogAutomationNeedsRefresh(item,mode,now,meta)) {
 				awaitingRefresh.add(item.id);
 				hold(item);
 				continue;
 			}
-			const facts = _dialogAutomationFacts(item,factFields);
-			const relevant = {};
-			for (const field of fields) relevant[field] = facts[field];
-			const inputKey=decisions&&JSON.stringify(relevant),cached=decisions?.get(inputKey);
-			const factsSig = cached ? cached.factsSig : model.automationFactsSignature(relevant);
-			const decision = cached ? cached.decision : model.automationDecision(rules, facts, mode, folderIds);
-			if(decisions&&!cached)decisions.set(inputKey,{factsSig,decision});
+			const facts = _dialogAutomationFacts(item,factFields,meta);
+			const { factsSig, decision } = evaluate(facts);
 			if (!previewRules) {
 				const target = decision?.folderId || '', previous = reviews[item.id];
 				if (decision?.pending) {
@@ -14035,8 +14111,10 @@ if (_presetChannel) {
 			if (reviews[item.id]) reviews[item.id].placement = decision.folderId;
 		}
 		if (!previewRules) {
-			const itemIds = new Set(items.map(item=>item.id));
-			for (const id of Object.keys(reviews)) {
+			const itemIds = new Set();
+			for (const item of items) itemIds.add(item.id);
+			const reviewIds = Object.keys(reviews);
+			for (const id of reviewIds) {
 				if (itemIds.has(id)) continue;
 				if (reviews[id].dismissedSig) reviews[id].ticket=null;
 				else delete reviews[id];
@@ -14069,40 +14147,56 @@ if (_presetChannel) {
 				return 0;
 			}
 			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,checking,awaitingRefresh});
+			if (visible.size) _cacheDialogAutomationTickets(mode,reviewKey,after,rulesSig,reviews,reviewIds);
+			else _dialogAutomationTickets._parsed?.delete(mode);
 			if (after!==before || !sameRules || last.visible.size!==visible.size || last.checking.size!==checking.size)
 				document.dispatchEvent(new Event('pena-automation-review-changed'));
 		}
 		return changed;
 	}
-	function _dialogAutomationTickets(mode = _pMode(), includeChecking = false) {
+	function _cacheDialogAutomationTickets(mode,key,raw,rulesSig,records,ids = Object.keys(records)) {
+		const entries = [];
+		for (const id of ids) {
+			const record = records[id], ticket = record?.ticket;
+			if (ticket && typeof ticket.from === 'string' && typeof ticket.to === 'string' &&
+				typeof ticket.signature === 'string') entries.push([id,record]);
+		}
+		const parsed = {key,raw,rulesSig,entries};
+		(_dialogAutomationTickets._parsed ||= new Map()).set(mode,parsed);
+		return parsed;
+	}
+	function _dialogAutomationTickets(mode = _pMode(), includeChecking = false, firstOnly = false) {
 		try {
-			const key=_dialogAutomationKey(mode)+'.review',raw=localStorage.getItem(key)||'{}';
+			const key=_dialogAutomationKey(mode)+'.review';
 			const verified = _dialogAutomationReviewed.get(mode);
 			if (verified?.key !== key || !verified.visible.size) return [];
+			const raw=localStorage.getItem(key)||'{}';
 			// Cache only parsing, keyed by exact durable bytes and account. Placement,
 			// availability and manual locks are checked again on every read.
-			const cache=_dialogAutomationTickets._parsed||(_dialogAutomationTickets._parsed=new Map());
-			let parsed=cache.get(mode);
-			if(!parsed||parsed.key!==key||parsed.raw!==raw){
-				parsed={key,raw,entries:Object.entries(JSON.parse(raw).records||{}).filter(([,record])=>{
-					const ticket = record?.ticket;
-					return ticket && typeof ticket.from === 'string' && typeof ticket.to === 'string' && typeof ticket.signature === 'string';
-				})};
-				cache.set(mode,parsed);
+			let parsed = _dialogAutomationTickets._parsed?.get(mode);
+			if (!parsed || parsed.key !== key || parsed.raw !== raw) {
+				const journal = JSON.parse(raw);
+				parsed = _cacheDialogAutomationTickets(mode,key,raw,journal.rulesSig,journal.records || {});
 			}
-			if(!parsed.entries.length)return [];
-			const locks=_dialogAutomationLocks(mode),items=new Map(_getDialogControlItemsForMode(mode).map(item=>[item.id,item]));
-			return parsed.entries.filter(([id,record])=>{
-				const ticket=record.ticket,item=items.get(id),placement=item?.folderId||'';
-				// Read-time fencing also hides obsolete proposals when quota errors
-				// prevent repairing their journal after a manual move.
-				if (verified.visible.get(id)!==ticket.signature || (!includeChecking && verified.checking.has(id))) return false;
-				return ticket&&item&&!_dialogAutomationSourceMissing(item,mode)&&!locks.has(id)&&placement&&ticket.from===placement&&ticket.to!==placement;
-			});
+			if (!parsed.entries.length) return [];
+			const locks = _dialogAutomationLocks(mode), items = new Map();
+			for (const item of _getDialogControlItemsForMode(mode)) {
+				if (verified.visible.has(item.id)) items.set(item.id,item);
+			}
+			const result = [], aliases = mode === 'tasks' ? _dialogAutomationAliases() : null;
+			for (const entry of parsed.entries) {
+				const [id,record] = entry, ticket = record.ticket, item = items.get(id);
+				if (verified.visible.get(id) !== ticket.signature || (!includeChecking && verified.checking.has(id))) continue;
+				if (!item?.folderId || ticket.from !== item.folderId || ticket.to === item.folderId || locks.has(id) ||
+					_dialogAutomationSourceMissing(item,mode,undefined,aliases)) continue;
+				result.push(entry);
+				if (firstOnly) break;
+			}
+			return result;
 		} catch { return []; }
 	}
 	function _hasDialogAutomationTickets() {
-		return ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,true).length > 0);
+		return ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,true,true).length > 0);
 	}
 	function _setDialogRulesButtonState(button, pending) {
 		button.classList.toggle('--pending', pending);
@@ -14118,10 +14212,12 @@ if (_presetChannel) {
 		clearTimeout(_dialogAutomationDeadlineTimer);_dialogAutomationDeadlineTimer=null;
 		if (!_isPenaExtensionEnabled() || !scope || scope!==_getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine===false) return;
 		if (!_readDialogAutomation('tasks').some(rule=>rule.enabled&&(rule.conditions||[]).some(condition=>condition.field==='deadline'&&condition.op==='overdue'))) return;
-		const now=Date.now();let next=Infinity;
+		const now=Date.now(), aliases=_dialogAutomationAliases();let next=Infinity;
 		for (const item of _getDialogControlItemsForMode('tasks')) {
-			if (_isDialogControlFolder(item)||_dialogAutomationSourceMissing(item,'tasks')) continue;
-			const facts=_dialogAutomationFacts(item),deadline=Date.parse(facts.deadline);
+			if (_isDialogControlFolder(item)) continue;
+			const meta = _getDialogRecentMeta(item.id);
+			if (_dialogAutomationSourceMissing(item,'tasks',meta,aliases,scope)) continue;
+			const facts=_dialogAutomationFacts(item,null,meta),deadline=Date.parse(facts.deadline);
 			if (['4','5','6','7'].includes(String(facts.status))) continue;
 			if (Number.isFinite(deadline)&&deadline>=now) next=Math.min(next,deadline+1);
 		}
@@ -14197,11 +14293,11 @@ if (_presetChannel) {
 					select:['ID','TITLE','CHAT_ID','GROUP_ID','RESPONSIBLE_ID','CREATED_BY','ACCOMPLICES','AUDITORS','STATUS','PRIORITY','DEADLINE']
 				},12000,{isCurrent:current});
 				if (!current()) return;
-				const accepted = [];
+				const accepted = [], taskAliases = _dialogAutomationAliases();
 				for (const task of _extractDialogTaskCatalogRows(page?.data)) {
 					const taskId=String(task?.ID ?? task?.id ?? ''),entry=requested.get(taskId);
 					if (!entry || (_dialogAutomationTaskRevisions.get(entry.key)||0)!==(evidence.revisions.get(entry.key)||0)) continue;
-					const aliases = _dialogAutomationAliases().get(taskId);
+					const aliases = taskAliases.get(taskId);
 					const chatId = _dialogAutomationTaskChatId(task,taskId,aliases || entry.item.importAwaitingSource ? '' : entry.item.id);
 					if (!chatId || !(aliases ? aliases.has(chatId) : chatId === entry.item.id)) continue;
 					accepted.push({...task,CHAT_ID:chatId});
@@ -14535,10 +14631,10 @@ if (_presetChannel) {
 			const byId = new Map(items.map(item => [item.id,item]));
 			const folders = new Set(items.filter(_isDialogControlFolder).map(item => item.id));
 			const rules = _readDialogAutomation(ticketMode);
-			const updates = new Map();
+			const updates = new Map(), aliases = ticketMode === 'tasks' ? _dialogAutomationAliases() : null;
 			for (const entry of entries) {
 				const {id,ticket} = entry, item = byId.get(id), record = state.records?.[id];
-				if (!item || (accept && entry.lock.checked) || locks.has(id) || _dialogAutomationSourceMissing(item,ticketMode) ||
+				if (!item || (accept && entry.lock.checked) || locks.has(id) || _dialogAutomationSourceMissing(item,ticketMode,undefined,aliases,scope) ||
 					!item.folderId || item.folderId !== ticket.from || item.folderId === ticket.to ||
 					state.rulesSig !== entry.rulesSig || JSON.stringify(record?.ticket) !== JSON.stringify(ticket)) continue;
 				if (_dialogAutomationDirtyTasks.has(scope+':'+item.taskId) || _dialogAutomationNeedsRefresh(item,ticketMode)) { _scheduleDialogAutomation(); continue; }
@@ -14585,7 +14681,7 @@ if (_presetChannel) {
 			_syncDialogRulesButtons();
 			return updates.size;
 		}
-		const drawTickets=()=>{
+		const drawTickets=(alreadyApplied=false)=>{
 			if(bulkBusy)return;
 			const focused=tickets.contains(document.activeElement)?document.activeElement:null;
 			const restoreFocus=focused?.matches('.pena-automation-auto-accept input')?'.pena-automation-auto-accept input':focused?.matches('.pena-automation-exclusions-toggle')?'.pena-automation-exclusions-toggle':null;
@@ -14639,7 +14735,7 @@ if (_presetChannel) {
 				let completed=0;
 				try{
 					// Each batch serializes the whole journal and placements. Yield between commits.
-					const batchSize = 32;
+					const batchSize = 64;
 					for (let index = 0; index < chosen.length; index += batchSize) {
 						selectionStatus.textContent = `Обрабатываем: ${index} из ${chosen.length}`;
 						await new Promise(resolve => setTimeout(resolve,0));
@@ -14662,14 +14758,15 @@ if (_presetChannel) {
 			let ticketCount=0;
 			for(const ticketMode of ['chats','tasks']){
 				const items=_getDialogControlItemsForMode(ticketMode);
-				_applyDialogAutomation(ticketMode,items,null,null,true);
+				if(!alreadyApplied)_applyDialogAutomation(ticketMode,items,null,null,true);
 				if(_dialogAutomationStorageErrors.has(_dialogAutomationKey(ticketMode)))autoStatus.textContent=_dialogAutomationStorageErrors.get(_dialogAutomationKey(ticketMode));
 				const pendingTickets = _dialogAutomationTickets(ticketMode,true);
 				if (!pendingTickets.length) continue;
 				const describeMove = _dialogAutomationFolderLabels(items, _getDialogControlSegments(ticketMode));
 				const rulesById = new Map(_readDialogAutomation(ticketMode).map(rule => [rule.id, rule]));
-				const taskIds = new Map(items.filter(item => item.taskId).map(item => [item.id, item.taskId]));
-				const shownRulesSig=JSON.parse(localStorage.getItem(_dialogAutomationKey(ticketMode)+'.review')||'{}').rulesSig;
+				const taskIds = new Map();
+				for (const item of items) if (item.taskId) taskIds.set(item.id,item.taskId);
+				const shownRulesSig = _dialogAutomationTickets._parsed.get(ticketMode).rulesSig;
 				for(const [id,record] of pendingTickets){
 					ticketCount++;
 					const ticket=record.ticket,card=node('article',null,tickets);card.className='pena-automation-ticket';
@@ -14723,55 +14820,69 @@ if (_presetChannel) {
 			exceptionsToggle.insertAdjacentHTML('beforeend','<svg class="pena-automation-exclusions-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>');
 			const exceptionsContent=node('div',null,exceptions);exceptionsContent.className='pena-automation-exclusions-content';exceptionsContent.id='pena-automation-exclusions-content';exceptionsToggle.setAttribute('aria-controls',exceptionsContent.id);
 			const exceptionsList=node('div',null,exceptionsContent);exceptionsList.className='pena-automation-exclusions-list';
-			const paintExceptions=()=>{exceptions.classList.toggle('--open',exceptionsExpanded);exceptionsToggle.setAttribute('aria-expanded',String(exceptionsExpanded));exceptionsContent.inert=!exceptionsExpanded;exceptionsContent.setAttribute('aria-hidden',String(!exceptionsExpanded));};
-			paintExceptions();let exceptionsCount=0;
-			for(const lockedMode of ['chats','tasks']){
-				const locks=_dialogAutomationLocks(lockedMode);
-				if (!locks.size) continue;
-				const lockedItems=new Map(_getDialogControlItemsForMode(lockedMode).map(item=>[item.id,item]));
-				for(const id of locks){
-				exceptionsCount++;
-				const item=lockedItems.get(id);
-				const card=node('article',null,exceptionsList);card.className='pena-automation-ticket pena-automation-locked';
-				node('strong',item?_dialogAutomationFacts(item).title||id:id,card);
-				node('p','Переносы по правилам отключены для этого диалога. Ручное перемещение доступно.',card);
-				const lockedActions=node('div',null,card);lockedActions.className='pena-automation-ticket-actions';
-				const navigate=button('К диалогу',lockedActions,async()=>{
-					if(key!==_dialogAutomationKey(mode))return close();
-					const current=_getDialogControlItemsForMode(lockedMode).find(item=>item.id===id);if(!current)return;
-					close();
-					try {if(await _openDialogControlRemoteRow(current,lockedMode)===false)_showDialogDockToast('Не удалось открыть диалог. Найдите его в списке Bitrix24.','danger');}
-					catch{_showDialogDockToast('Не удалось открыть диалог. Повторите попытку.','danger');}
-				});navigate.disabled=!item;
-				button('Снова предлагать переносы',lockedActions,()=>{
-					if(key!==_dialogAutomationKey(mode))return close();
-					const currentItems=_getDialogControlItemsForMode(lockedMode),current=currentItems.find(item=>item.id===id);
-					if(current){
-						if (!current.folderId) current.awaitingFirstRule=true;
-						current.automationHandled=true;_saveDialogControlItemsForMode(lockedMode,currentItems);
+			const populateExceptions = () => {
+				if (exceptionsList.hasChildNodes()) return;
+				let exceptionsCount=0;
+				for(const lockedMode of ['chats','tasks']){
+					const locks=_dialogAutomationLocks(lockedMode);
+					if (!locks.size) continue;
+					const lockedItems=new Map(_getDialogControlItemsForMode(lockedMode).map(item=>[item.id,item]));
+					for(const id of locks){
+						exceptionsCount++;
+						const item=lockedItems.get(id);
+						const card=node('article',null,exceptionsList);card.className='pena-automation-ticket pena-automation-locked';
+						node('strong',item?_dialogAutomationFacts(item).title||id:id,card);
+						node('p','Переносы по правилам отключены для этого диалога. Ручное перемещение доступно.',card);
+						const lockedActions=node('div',null,card);lockedActions.className='pena-automation-ticket-actions';
+						const navigate=button('К диалогу',lockedActions,async()=>{
+							if(key!==_dialogAutomationKey(mode))return close();
+							const current=_getDialogControlItemsForMode(lockedMode).find(item=>item.id===id);if(!current)return;
+							close();
+							try {if(await _openDialogControlRemoteRow(current,lockedMode)===false)_showDialogDockToast('Не удалось открыть диалог. Найдите его в списке Bitrix24.','danger');}
+							catch{_showDialogDockToast('Не удалось открыть диалог. Повторите попытку.','danger');}
+						});navigate.disabled=!item;
+						button('Снова предлагать переносы',lockedActions,()=>{
+							if(key!==_dialogAutomationKey(mode))return close();
+							const currentItems=_getDialogControlItemsForMode(lockedMode),current=currentItems.find(item=>item.id===id);
+							if(current){
+								if (!current.folderId) current.awaitingFirstRule=true;
+								current.automationHandled=true;_saveDialogControlItemsForMode(lockedMode,currentItems);
+							}
+							const ids=_dialogAutomationLocks(lockedMode);ids.delete(id);localStorage.setItem(_dialogAutomationKey(lockedMode)+'.locks',JSON.stringify([...ids]));
+							const reviewKey=_dialogAutomationKey(lockedMode)+'.review',state=JSON.parse(localStorage.getItem(reviewKey)||'{}');
+							if(state.records?.[id]){delete state.records[id].dismissedSig;localStorage.setItem(reviewKey,JSON.stringify(state));}
+							drawTickets();_scheduleDialogAutomation();
+						});
 					}
-					const ids=_dialogAutomationLocks(lockedMode);ids.delete(id);localStorage.setItem(_dialogAutomationKey(lockedMode)+'.locks',JSON.stringify([...ids]));
-					const reviewKey=_dialogAutomationKey(lockedMode)+'.review',state=JSON.parse(localStorage.getItem(reviewKey)||'{}');
-					if(state.records?.[id]){delete state.records[id].dismissedSig;localStorage.setItem(reviewKey,JSON.stringify(state));}
-					drawTickets();_scheduleDialogAutomation();
-				});
 				}
-			}
-			if(!exceptionsCount)node('p','Нет исключений',exceptionsList).className='pena-automation-hint';
+				if(!exceptionsCount)node('p','Нет исключений',exceptionsList).className='pena-automation-hint';
+			};
+			const paintExceptions = () => {
+				if (exceptionsExpanded) populateExceptions();
+				exceptions.classList.toggle('--open',exceptionsExpanded);
+				exceptionsToggle.setAttribute('aria-expanded',String(exceptionsExpanded));
+				exceptionsContent.inert=!exceptionsExpanded;
+				exceptionsContent.setAttribute('aria-hidden',String(!exceptionsExpanded));
+			};
+			paintExceptions();
 			if(restoreFocus&&!tickets.hidden)tickets.querySelector(restoreFocus)?.focus({preventScroll:true});
 		};
-		function showTab(tab){
+		function showTab(tab,alreadyApplied=false){
 			const review=tab===true,help=tab==='info';
 			finishRuleDrag(false);clearLookups();priorityHint.hidden=review||help;list.hidden=review||help;bottom.hidden=review||help;tickets.hidden=!review;info.hidden=!help;
 			editorTab.setAttribute('aria-selected',String(!review&&!help));reviewTab.setAttribute('aria-selected',String(review));infoTab.setAttribute('aria-selected',String(help));
 			scroll.scrollTop=0;
-			if(review)drawTickets();
+			if(review)drawTickets(alreadyApplied);
 		}
+		const ticketKeys = new Set(['chats','tasks'].flatMap(section => {
+			const prefix = _dialogAutomationKey(section);
+			return [prefix, prefix+'.review', prefix+'.locks', _LS_DIALOG_CONTROL+'.'+section, _dialogControlSegmentsKey(section)];
+		}));
 		let refreshQueued=false;
-		function refreshTickets(){
+		function refreshTickets(event){
 			if(!overlay.isConnected)return;
 			if(key!==_dialogAutomationKey(mode))return close();
-			if(tickets.hidden){return;}
+			if(tickets.hidden || (event.type==='storage' && event.key && !ticketKeys.has(event.key)))return;
 			if(refreshQueued)return;
 			refreshQueued=true;queueMicrotask(()=>{
 				refreshQueued=false;
@@ -14989,9 +15100,17 @@ if (_presetChannel) {
 			const factsFor=item=>freshPreview(item)?.facts||_dialogAutomationFacts(item);
 			const stale=item=>_dialogAutomationNeedsRefresh(item,mode)&&!freshPreview(item);
 			const items=_getDialogControlItemsForMode(mode),folderMap=new Map(folders().map(folder=>[folder.id,folder.title])),folderIds=new Set(folderMap.keys());
+			const fields = [...new Set(rules.filter(rule=>rule.enabled).flatMap(rule=>rule.conditions.map(condition=>condition.field)))];
+			let evaluate = _dialogAutomationEvaluator(model,rules,mode,folderIds,fields);
 			if(mode==='tasks'){
-				const missing=items.filter(item=>!_isDialogControlFolder(item)&&!_dialogAutomationSourceMissing(item,mode)&&/^\d+$/.test(String(item.taskId))&&
-					(stale(item)||model.automationDecision(rules,factsFor(item),mode,folderIds)?.pending||(_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId)&&!freshPreview(item)))).slice(0,10);
+				const missing = [], aliases = _dialogAutomationAliases(), scope = _getDialogTimeIdentityScopeKey();
+				for (const item of items) {
+					if (_isDialogControlFolder(item) || !/^\d+$/.test(String(item.taskId)) ||
+						_dialogAutomationSourceMissing(item,mode,undefined,aliases,scope)) continue;
+					if (stale(item) || evaluate(factsFor(item)).decision?.pending ||
+						(_dialogAutomationDirtyTasks.has(scope+':'+item.taskId) && !freshPreview(item))) missing.push(item);
+					if (missing.length === 10) break;
+				}
 				if(missing.length){
 					previewButton.disabled=true;status.textContent='Проверяем данные задач…';
 					try{await Promise.all(missing.map(async item=>{
@@ -15003,24 +15122,26 @@ if (_presetChannel) {
 								previewFacts.set(item.id,{readAt:Date.now(),identity:before,facts:model.taskAutomationSnapshot(task,item.id)});
 						}catch{} // Incomplete reads stay pending; they are never negative matches.
 					}));}finally{if(!saving)previewButton.disabled=false;}
+					evaluate = _dialogAutomationEvaluator(model,rules,mode,folderIds,fields);
 				}
 			}
 			if(!current())return;
-			const matches=[];let pending=0,distribute=0,confirm=0,unchanged=0,protectedCount=0,skipped=0,firstAssignments=0;
+			const matches=[];let totalMatches=0,pending=0,distribute=0,confirm=0,unchanged=0,protectedCount=0,skipped=0,firstAssignments=0;
 			const locked=_dialogAutomationLocks(mode);
-			const fields = [...new Set(rules.filter(rule=>rule.enabled).flatMap(rule=>rule.conditions.map(condition=>condition.field)))];
 			const signature = JSON.stringify(_dialogAutomationSemanticRules(rules,model));
 			const records = _dialogAutomationReviewRecords(localStorage.getItem(key+'.review') || '',signature,model);
+			const scope = _getDialogTimeIdentityScopeKey(), aliases = mode === 'tasks' ? _dialogAutomationAliases() : null;
 			for(const item of items){
-				if(_isDialogControlFolder(item)||_dialogAutomationSourceMissing(item,mode))continue;
-				if(stale(item)||(_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId)&&!freshPreview(item))){pending++;continue;}
+				if(_isDialogControlFolder(item)||_dialogAutomationSourceMissing(item,mode,undefined,aliases,scope))continue;
+				if(stale(item)||(_dialogAutomationDirtyTasks.has(scope+':'+item.taskId)&&!freshPreview(item))){pending++;continue;}
 				const facts = factsFor(item);
-				const decision = model.automationDecision(rules,facts,mode,folderIds);
+				const {decision,factsSig} = evaluate(facts);
 				if(decision?.pending){pending++;continue;}
-				if (decision?.folderId) matches.push({item,decision});
-				else if (!records[item.id] || !item.folderId) continue;
-				const relevant = Object.fromEntries(fields.map(field=>[field,facts[field]]));
-				const record = _dialogAutomationReview(records[item.id],model.automationFactsSignature(relevant),decision,item.folderId || '',facts.title,rules);
+				if (decision?.folderId) {
+					totalMatches++;
+					if (matches.length < 3) matches.push({title:facts.title,decision});
+				} else if (!records[item.id] || !item.folderId) continue;
+				const record = _dialogAutomationReview(records[item.id],factsSig,decision,item.folderId || '',facts.title,rules);
 				if (!decision?.folderId && !record.ticket && !record.dismissedSig) continue;
 				if(locked.has(item.id))protectedCount++;
 				else if(item.awaitingFirstRule && decision?.folderId && item.folderId!==decision.folderId)firstAssignments++;
@@ -15031,7 +15152,7 @@ if (_presetChannel) {
 					distribute++;
 				}
 			}
-			status.replaceChildren();node('strong',`Совпадений: ${matches.length}`,status);
+			status.replaceChildren();node('strong',`Совпадений: ${totalMatches}`,status);
 			node('span',includeExisting.checked?`Сейчас будут распределены: ${distribute}.`:'Диалоги без папки останутся на месте.',status);
 			if(firstAssignments)node('span',`Впервые подошло правило: ${firstAssignments}. Будут распределены автоматически.`,status);
 			if(unchanged)node('span',`Уже в нужной папке: ${unchanged}.`,status);
@@ -15041,9 +15162,9 @@ if (_presetChannel) {
 			if(protectedCount)node('span',`Переносы отключены для ${protectedCount} диалогов.`,status);
 			if(skipped)node('span',`Ранее пропущены: ${skipped}. Автоматический перенос не выполняется.`,status);
 			if(pending)node('span',`Ещё ${pending} — ожидают данных Bitrix. Пока не проверено верхнее правило, нижние не применяются. Нажмите «Проверить» ещё раз, чтобы продолжить.`,status);
-			for(const {item,decision} of matches.slice(0,3)){
+			for(const {title,decision} of matches){
 				const index=rules.findIndex(rule=>rule.id===decision.ruleId),winner=rules[index];
-				node('div',`${factsFor(item).title} → ${folderMap.get(decision.folderId)} · №${index+1} «${winner?.name||'Без названия'}»`,status).className='pena-automation-preview-row';
+				node('div',`${title} → ${folderMap.get(decision.folderId)} · №${index+1} «${winner?.name||'Без названия'}»`,status).className='pena-automation-preview-row';
 			}
 		});
 		let saving=false;
@@ -15089,7 +15210,7 @@ if (_presetChannel) {
 			finally{saving=false;controls.forEach(el=>el.disabled=false);previewButton.disabled=false;}
 		});
 		for(const ticketMode of ['chats','tasks']){const items=_getDialogControlItemsForMode(ticketMode);_applyDialogAutomation(ticketMode,items,null,null,true);}
-		draw();showTab(_hasDialogAutomationTickets());document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
+		draw();showTab(_hasDialogAutomationTickets(),true);document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
 	}
 	document.addEventListener('pena-automation-review-changed', _syncDialogRulesButtons);
 	window.addEventListener('storage',event=>{
@@ -15112,11 +15233,6 @@ if (_presetChannel) {
 			if (_isDialogControlFolder(item) && item.id) map.set(String(item.id), item);
 		});
 		return map;
-	}
-
-	function _getDialogControlFolderChildCount(folderId, items = _getDialogControlItems()) {
-		const id = String(folderId || '');
-		return (Array.isArray(items) ? items : []).filter(item => !_isDialogControlFolder(item) && String(item.folderId || '') === id).length;
 	}
 
 	function _shouldKeepEmptyDialogControlFolder(folder) {
@@ -15148,10 +15264,21 @@ if (_presetChannel) {
 		return changed;
 	}
 
-	function _normalizeDialogControlFolderGrouping(items = _getDialogControlItems()) {
+	function _normalizeDialogControlFolderGrouping(items = _getDialogControlItems(), folderIds = null) {
 		if (!Array.isArray(items)) return false;
-		const folderIds = new Set(items.filter(_isDialogControlFolder).map(item => String(item.id || '')));
+		folderIds ??= new Set(items.filter(_isDialogControlFolder).map(item => String(item.id || '')));
 		if (!folderIds.size) return false;
+		let current = '', grouped = true;
+		const visited = new Set();
+		for (const item of items) {
+			if (_isDialogControlFolder(item)) {
+				current = String(item.id || '');
+				if (visited.has(current)) { grouped = false; break; }
+				visited.add(current);
+			} else if (!item.folderId || !folderIds.has(String(item.folderId))) current = '';
+			else if (current !== String(item.folderId)) { grouped = false; break; }
+		}
+		if (grouped) return false;
 		const childrenByFolder = new Map();
 		items.forEach(item => {
 			if (_isDialogControlFolder(item) || !item.folderId || !folderIds.has(String(item.folderId))) return;
@@ -15205,7 +15332,7 @@ if (_presetChannel) {
 		// Folder and group records can arrive a moment later from another Bitrix tab.
 		// Keep orphan references intact instead of destroying a valid user assignment.
 		if (changed) _saveDialogControlItems();
-		if (_normalizeDialogControlFolderGrouping(items)) changed = true;
+		if (_normalizeDialogControlFolderGrouping(items, changed ? null : folderIds)) changed = true;
 		if (_pruneEmptyDialogControlFolders(items)) changed = true;
 		if (_ensureDialogControlColumnAssignments(items)) changed = true;
 		if (changed) _saveDialogControlItems();
@@ -15314,10 +15441,10 @@ if (_presetChannel) {
 		return n === 2 ? 2 : 1;
 	}
 
-	function _getDialogControlRootColumn(item, items = _getDialogControlItems()) {
+	function _getDialogControlRootColumn(item, items = _getDialogControlItems(), firstFolders = null) {
 		if (!item) return 1;
 		if (!_isDialogControlFolder(item) && item.folderId) {
-			const folder = (Array.isArray(items) ? items : []).find(candidate =>
+			const folder = firstFolders ? firstFolders.get(String(item.folderId)) : (Array.isArray(items) ? items : []).find(candidate =>
 				_isDialogControlFolder(candidate) && String(candidate.id) === String(item.folderId)
 			);
 			return _normalizeDialogControlColumn(folder?.column || folder?.columnIndex || item.column || item.columnIndex);
@@ -15346,7 +15473,14 @@ if (_presetChannel) {
 		let changed = false;
 		let rootIndex = 0;
 		items.forEach(item => {
-			if (!_isDialogControlFolder(item) && item.folderId) return;
+			if (!_isDialogControlFolder(item) && item.folderId) {
+				if (item.column !== undefined || item.columnIndex !== undefined) {
+					delete item.column;
+					delete item.columnIndex;
+					changed = true;
+				}
+				return;
+			}
 			const existing = Number(item.column || item.columnIndex);
 			const next = existing === 1 || existing === 2 ? existing : (rootIndex % 2) + 1;
 			if (item.column !== next) {
@@ -15358,16 +15492,6 @@ if (_presetChannel) {
 				changed = true;
 			}
 			rootIndex += 1;
-		});
-		items.forEach(item => {
-			if (_isDialogControlFolder(item)) return;
-			if (item.folderId) {
-				if (item.column !== undefined || item.columnIndex !== undefined) {
-					delete item.column;
-					delete item.columnIndex;
-					changed = true;
-				}
-			}
 		});
 		return changed;
 	}
@@ -16281,7 +16405,7 @@ if (_presetChannel) {
 		);
 	}
 
-	function _getDialogControlNativeFilter() {
+	function _getDialogControlNativeFilter(includeTitles = true) {
 		if (_isDialogNativeLazyMode() && String(filters.query || '').trim()) return { segmentId:'', folderId:'', ids:new Set(), titles:new Set(), unreadOnly:!!(_getDialogControlViewPrefs().unreadOnly || filters.unreadOnly) };
 		if (IS_OL_FRAME || !_isDialogControlNativeMode()) return null;
 		const viewPrefs = _getDialogControlViewPrefs();
@@ -16299,25 +16423,32 @@ if (_presetChannel) {
 		const ids = new Set();
 		const titles = new Set();
 		const excludedIds = new Set();
-		const segmentDialogs = _getDialogControlNativeDialogItemsForSegment(items, segmentId, placement);
-		const selected = new Set(segmentDialogs.filter(item => placement
-			? placement.folderOf(item) === folderId
-			: !folderId || String(item.folderId || '') === folderId));
-		if (!selected.size && !placement) return {segmentId,folderId,ids,titles,excludedIds,uniqueOnly:false,unreadOnly:!!(viewPrefs.unreadOnly || filters.unreadOnly)};
-		const titleCounts = new Map();
-		items.forEach(item => {
-			if (_isDialogControlFolder(item)) return;
-			if (placement && !selected.has(item)) _getDialogControlItemIdentityKeys(item).forEach(id => excludedIds.add(id));
-			const titleKey = _normalizeDialogControlTitle(item.title);
-			if (!titleKey || ['dialog','диалог','дилалог'].includes(titleKey)) return;
-			titleCounts.set(titleKey, (titleCounts.get(titleKey) || 0) + 1);
-		});
-		selected.forEach(item => {
-			_getDialogControlItemIdentityKeys(item).forEach(id => ids.add(id));
-			const titleKey = _normalizeDialogControlTitle(item.title);
-			if (titleKey && titleCounts.get(titleKey) === 1) titles.add(titleKey);
-		});
-		return { segmentId, folderId, ids, titles, excludedIds, uniqueOnly: !!viewPrefs.uniqueOnly, unreadOnly: !!(viewPrefs.unreadOnly || filters.unreadOnly) };
+		const unreadOnly = !!(viewPrefs.unreadOnly || filters.unreadOnly);
+		if (!includeTitles && !placement && !segmentId && !folderId) {
+			return {segmentId, folderId, ids, titles, excludedIds, uniqueOnly:false, unreadOnly};
+		}
+		const segment = !placement && segmentId
+			? new Set(_getDialogControlNativeDialogItemsForSegment(items, segmentId, placement)) : null;
+		const seenTitles = includeTitles ? new Set(['dialog','диалог','дилалог']) : null;
+		for (const item of items) {
+			if (_isDialogControlFolder(item)) continue;
+			const included = placement
+				? placement.segmentOf(item) === segmentId && placement.folderOf(item) === folderId
+				: (!segment || segment.has(item)) && (!folderId || String(item.folderId || '') === folderId);
+			if (included || placement) {
+				const target = included ? ids : excludedIds;
+				for (const id of _getDialogControlItemIdentityKeys(item)) target.add(id);
+			}
+			if (!seenTitles) continue;
+			const title = _normalizeDialogControlTitle(item.title);
+			if (!title) continue;
+			if (seenTitles.has(title)) titles.delete(title);
+			else {
+				seenTitles.add(title);
+				if (included) titles.add(title);
+			}
+		}
+		return { segmentId, folderId, ids, titles, excludedIds, uniqueOnly: !!viewPrefs.uniqueOnly, unreadOnly };
 	}
 
 	function _getDialogControlItemIdentityKeys(item) {
@@ -18036,15 +18167,16 @@ if (_presetChannel) {
 	}
 
 	function _readDialogTimeTracker({ fresh = false } = {}) {
-		if (!fresh && Date.now() - _dialogTimeTrackerMemoryLoadedAt < 500) {
-			return _copyDialogTimeTracker(_dialogTimeTrackerMemory);
-		}
 		try {
 			const key = _getDialogTimeScopedStorageKey(_PENA_TIME_TRACKER_KEY);
 			if (!key) return null;
+			if (!fresh && key === _dialogTimeTrackerMemoryKey && Date.now() - _dialogTimeTrackerMemoryLoadedAt < 500) {
+				return _copyDialogTimeTracker(_dialogTimeTrackerMemory);
+			}
 			const tracker = JSON.parse(localStorage.getItem(key) || 'null');
 			if (!tracker || !/^\d+$/.test(String(tracker.taskId || '')) || !Number.isFinite(Number(tracker.startedAt))) {
 				_dialogTimeTrackerMemory = null;
+				_dialogTimeTrackerMemoryKey = key;
 				_dialogTimeTrackerMemoryLoadedAt = Date.now();
 				return null;
 			}
@@ -18067,6 +18199,7 @@ if (_presetChannel) {
 				})),
 				error: String(tracker.error || '')
 			};
+			_dialogTimeTrackerMemoryKey = key;
 			_dialogTimeTrackerMemoryLoadedAt = Date.now();
 			return _copyDialogTimeTracker(_dialogTimeTrackerMemory);
 		} catch { return null; }
@@ -18082,6 +18215,7 @@ if (_presetChannel) {
 		} catch { persisted = false; }
 		if (key === _getDialogTimeScopedStorageKey(_PENA_TIME_TRACKER_KEY)) {
 			_dialogTimeTrackerMemory = _copyDialogTimeTracker(tracker);
+			_dialogTimeTrackerMemoryKey = key;
 			_dialogTimeTrackerMemoryLoadedAt = Date.now();
 			_queueDialogTimeUiSync();
 		}
@@ -18124,6 +18258,20 @@ if (_presetChannel) {
 		if (duration && duration.textContent !== compact) duration.textContent = compact;
 	}
 
+	function _syncDialogTimeTrackerVisibility() {
+		if (document.visibilityState === 'hidden') {
+			if (!_dialogTimeTrackerTick) return;
+			clearInterval(_dialogTimeTrackerTick);
+			_dialogTimeTrackerTick = null;
+			_dialogTimeTrackerPaused = true;
+		} else if (_dialogTimeTrackerPaused) {
+			_dialogTimeTrackerPaused = false;
+			_dialogTimeTrackerMemoryLoadedAt = 0;
+			_ensureDialogTimeTrackerTick();
+			_queueDialogTimeUiSync();
+		}
+	}
+
 	function _ensureDialogTimeTrackerTick() {
 		const tracker = _readDialogTimeTracker();
 		if (!tracker || tracker.stoppedAt || tracker.pendingSeconds > 0) {
@@ -18132,6 +18280,14 @@ if (_presetChannel) {
 			return;
 		}
 		if (_dialogTimeTrackerTick) return;
+		if (!_ensureDialogTimeTrackerTick.listening) {
+			document.addEventListener('visibilitychange', _syncDialogTimeTrackerVisibility);
+			_ensureDialogTimeTrackerTick.listening = true;
+		}
+		if (document.visibilityState === 'hidden') {
+			_dialogTimeTrackerPaused = true;
+			return;
+		}
 		let dayKey = _getDialogTimeTodayKey();
 		let scopeKey = _getDialogTimeIdentityScopeKey();
 		let trackerKey = `${tracker.taskId}:${tracker.startedAt}`;
@@ -22021,12 +22177,16 @@ if (_presetChannel) {
 			.filter(_isDialogControlFolder)
 			.map(folder => [String(folder.id || ''), String(folder.segmentId || '')]));
 		const catalogOnlyIndex = new Map();
+		const counterContext = _getDialogNativeCounterContext();
+		const filtering = !searching && (!!filters.unreadOnly || !!String(filters.query || '').trim() ||
+			['typesSelected','projectIndexes','responsibleIndexes','statusIndexes','hiddenProjectIndexes','hiddenResponsibleIndexes','selectedTags','selectedIntersectionTags']
+			.some(key=>Array.isArray(filters[key])&&filters[key].length));
 		const placement = _getDialogControlUniqueOnly() ? _getDialogControlPlacementIndex(source) : null;
 
 		source.forEach(item => {
 			if (_isDialogControlFolder(item) || _isDialogControlItemUnavailable(item)) return;
-			const meta = _getDialogControlItemLiveMeta(item, catalogOnlyIndex);
-			if (!meta || (!searching && !_matchesDialogControlGlobalFilters(item, catalogOnlyIndex, meta))) return;
+			const meta = _getDialogControlItemLiveMeta(item, catalogOnlyIndex, counterContext);
+			if (!meta || (filtering && !_matchesDialogControlGlobalFilters(item, catalogOnlyIndex, meta))) return;
 			if (placement) {
 				const segmentId = placement.segmentOf(item), folderId = placement.folderOf(item);
 				_addDialogControlNotificationMeta(groupStatuses.get(segmentId), meta);
@@ -22037,12 +22197,10 @@ if (_presetChannel) {
 				return;
 			}
 			_addDialogControlNotificationMeta(groupStatuses.get(''), meta);
-			const memberships = new Set([
-				String(item.segmentId || ''),
-				folderSegmentIds.get(String(item.folderId || '')) || ''
-			].filter(Boolean));
-			memberships.forEach(segmentId => _addDialogControlNotificationMeta(groupStatuses.get(segmentId), meta));
-			if (!activeSegmentId || memberships.has(activeSegmentId)) {
+			const own = String(item.segmentId || ''), parent = folderSegmentIds.get(String(item.folderId || ''));
+			if (own) _addDialogControlNotificationMeta(groupStatuses.get(own), meta);
+			if (parent && parent !== own) _addDialogControlNotificationMeta(groupStatuses.get(parent), meta);
+			if (!activeSegmentId || own === activeSegmentId || parent === activeSegmentId) {
 				_addDialogControlNotificationMeta(segmentStatus, meta);
 				_addDialogControlNotificationMeta(folderStatuses.get(String(item.folderId || '')), meta);
 			}
@@ -22083,8 +22241,9 @@ if (_presetChannel) {
 			.some(key=>Array.isArray(filters[key])&&filters[key].length);
 		const folderGroups = new Map(source.filter(_isDialogControlFolder)
 			.map(folder => [String(folder.id || ''), String(folder.segmentId || '')]));
-		const groups = new Map(), folderChildren = new Map(), active = [], unfiled = [], metaCache = new Map();
+		const groups = new Map(), folderChildren = new Map();
 		const empty=()=>({childCount:0,unreadCount:0,hasUnread:false,hasMention:false,hasLater:false});
+		const segmentStatus = empty();
 		const append=(map,id,meta)=>{
 			let bucket=map.get(id);if(!bucket){bucket=empty();map.set(id,bucket);}
 			_addDialogControlNotificationMeta(bucket, meta);
@@ -22093,21 +22252,19 @@ if (_presetChannel) {
 			if (_isDialogControlFolder(item) || _isDialogControlItemUnavailable(item)) continue;
 			const meta = _getDialogControlItemLiveMeta(item, visibleChatIndex, counterContext);
 			if (!searching && filtering && !_matchesDialogControlGlobalFilters(item, visibleChatIndex, meta)) continue;
-			metaCache.set(item, meta);
-			const memberships = placement ? new Set([placement.segmentOf(item)]) : new Set([
-				'', String(item.segmentId || ''), folderGroups.get(String(item.folderId || '')) || ''
-			]);
-			for (const id of memberships) append(groups, id, meta);
-			if (!memberships.has(activeSegmentId)) continue;
-			active.push(item);
-			if (placement && !placement.folderOf(item)) unfiled.push(item);
+			const own = placement ? placement.segmentOf(item) : String(item.segmentId || '');
+			const parent = placement ? '' : folderGroups.get(String(item.folderId || ''));
+			append(groups, own, meta);
+			if (!placement && own) append(groups, '', meta);
+			if (parent && parent !== own) append(groups, parent, meta);
+			if (own !== activeSegmentId && (placement || (activeSegmentId && parent !== activeSegmentId))) continue;
+			if (!placement || !placement.folderOf(item)) _addDialogControlNotificationMeta(segmentStatus, meta);
 			append(folderChildren, String(item.folderId || ''), meta);
 		}
-		const status = items => _getDialogControlNotificationStatus(items || [], visibleChatIndex, metaCache);
 		return {
 			groupStatuses: new Map(groupTabs.map(group => [String(group.id || ''), groups.get(String(group.id || ''))||empty()])),
 			folderStatuses: new Map(segmentFolders.map(folder => [String(folder.id || ''), folderChildren.get(String(folder.id || ''))||empty()])),
-			segmentStatus: status(placement ? unfiled : active)
+			segmentStatus
 		};
 	}
 
@@ -23882,28 +24039,37 @@ if (_presetChannel) {
 
 	function _buildDialogControlNativeItemIndex(items = _getDialogControlItems()) {
 		const byId = new Map();
-		const byTitle = new Map();
-		(Array.isArray(items) ? items : []).forEach(item => {
-			if (!item || _isDialogControlFolder(item)) return;
-			_getDialogControlItemIdentityKeys(item).forEach(id => {
+		const source = Array.isArray(items) ? items : [];
+		for (const item of source) {
+			if (!item || _isDialogControlFolder(item)) continue;
+			for (const id of _getDialogControlItemIdentityKeys(item)) {
 				if (id && !byId.has(id)) byId.set(id, item);
-			});
-			const titleKey = _normalizeDialogControlTitle(item.title);
-			if (titleKey) byTitle.set(titleKey, byTitle.has(titleKey) ? null : item);
-		});
-		return { byId, byTitle };
+			}
+		}
+		let byTitle;
+		return { byId, get byTitle() {
+			if (byTitle) return byTitle;
+			byTitle = new Map();
+			for (const item of source) {
+				if (!item || _isDialogControlFolder(item)) continue;
+				const key = _normalizeDialogControlTitle(item.title);
+				if (key) byTitle.set(key, byTitle.has(key) ? null : item);
+			}
+			return byTitle;
+		} };
 	}
 
 	function _getDialogControlItemForNativeRow(row, items = _getDialogControlItems(), itemIndex = null) {
 		if (!row) return null;
 		const rowIds = _getDialogControlNativeRowIdentityKeys(row);
-		const titleKey = _normalizeDialogControlTitle(getChatTitleFromElement(row));
 		const index = itemIndex || _buildDialogControlNativeItemIndex(items);
 		for (const id of rowIds) {
 			const item = index.byId.get(id);
 			if (item) return item;
 		}
-		return (!rowIds.length && titleKey && index.byTitle.get(titleKey)) || null;
+		if (rowIds.length) return null;
+		const titleKey = _normalizeDialogControlTitle(getChatTitleFromElement(row));
+		return (titleKey && index.byTitle.get(titleKey)) || null;
 	}
 
 	function _isDialogControlNativeRowMultiSelected(row, item) {
@@ -25340,12 +25506,17 @@ if (_presetChannel) {
 			const key = `${_LS_DIALOG_CONTROL}.${m}`;
 			const storedRaw = localStorage.getItem(key) || '[]';
 			const baseRaw = _dialogControlStorageRaw[m];
-			const previousFolders = new Map(JSON.parse(baseRaw || '[]').filter(item => item.type !== 'folder').map(item => [String(item.id), item.folderId || '']));
+			const baseItems = JSON.parse(baseRaw || '[]');
+			const previousFolders = new Map();
+			for (const item of baseItems) {
+				if (item.type !== 'folder') previousFolders.set(String(item.id), item.folderId || '');
+			}
 			for (const item of localItems) {
-				if (item.type !== 'folder' && previousFolders.get(String(item.id)) && previousFolders.get(String(item.id)) !== (item.folderId || '')) item.automationHandled = true;
+				if (item.type === 'folder') continue;
+				const previous = previousFolders.get(String(item.id));
+				if (previous && previous !== (item.folderId || '')) item.automationHandled = true;
 			}
 			if (baseRaw != null && storedRaw !== baseRaw) {
-				const baseItems = JSON.parse(baseRaw || '[]');
 				const remoteItems = JSON.parse(storedRaw || '[]');
 				const merged = _mergeDialogControlStorageItems(baseItems, localItems, remoteItems);
 				localItems.splice(0, localItems.length, ...merged);
@@ -26051,27 +26222,38 @@ if (_presetChannel) {
 	function _getDialogControlStatusSig() {
 		const index = buildChatElementIndex();
 		const items = _getDialogControlItems();
-		const folderMap = _getDialogControlFolderMap(items);
+		const folderMap = new Map(), firstFolders = new Map(), childCounts = new Map();
+		for (const item of items) {
+			if (_isDialogControlFolder(item)) {
+				const id = String(item.id);
+				if (!firstFolders.has(id)) firstFolders.set(id, item);
+				if (item.id) folderMap.set(id, item);
+			} else {
+				const id = String(item.folderId || '');
+				childCounts.set(id, (childCounts.get(id) || 0) + 1);
+			}
+		}
+		const counterContext = _getDialogNativeCounterContext();
 		const viewPrefs = _getDialogControlViewPrefs();
 		const segmentPart = `segment:${_getDialogControlActiveSegmentId()}:${_getDialogControlSegments().map(segment => `${segment.id}:${segment.title}`).join(',')}:nativeFolder:${_getDialogControlNativeActiveFolderId()}:sort:${viewPrefs.sortMode}:${viewPrefs.sortDirection}:unread:${viewPrefs.unreadOnly ? 1 : 0}`;
 		const activePart = `${segmentPart}|active:${_getDialogControlCurrentId(items, index) || ''}:${_getActiveDialogControlTaskIdFromScreen()}:${_normalizeDialogControlTitle(_getActiveDialogTitleFromScreen())}`;
 		return activePart + '|' + items.map(item => {
 			if (_isDialogControlFolder(item)) {
-				const childCount = _getDialogControlFolderChildCount(item.id, items);
+				const childCount = childCounts.get(String(item.id || '')) || 0;
 				return [
 					'folder',
 					item.id,
 					item.title || '',
 					_normalizeDialogControlFolderIcon(item.icon),
 					_normalizeDialogControlColor(item.color),
-					_getDialogControlRootColumn(item, items),
+					_getDialogControlRootColumn(item, items, firstFolders),
 					item.collapsed ? 1 : 0,
 					childCount,
 					childCount > 0 || _shouldKeepEmptyDialogControlFolder(item) ? 1 : 0
 				].join(':');
 			}
 			const el = index.get(normId(item.id));
-			const meta = _getDialogControlEffectiveMeta(item, _getCachedDialogControlElementMeta(el));
+			const meta = _getDialogControlEffectiveMeta(item, _getCachedDialogControlElementMeta(el), counterContext);
 			const folder = item.folderId ? folderMap.get(String(item.folderId)) : null;
 			return [
 				item.id,
@@ -26079,7 +26261,7 @@ if (_presetChannel) {
 				el ? getChatTitleFromElement(el) : '',
 				item.segmentId || '',
 				item.folderId || '',
-				_getDialogControlRootColumn(item, items),
+				_getDialogControlRootColumn(item, items, firstFolders),
 				_normalizeDialogControlColor(item.color),
 				item.colorMode === 'none' ? 'none' : '',
 				_normalizeDialogControlColor(folder?.color),
@@ -26117,12 +26299,13 @@ if (_presetChannel) {
 
 	function _getDialogControlItemFilterMeta(item, visibleChatIndex, liveMeta = undefined) {
 		const live = (liveMeta === undefined ? _getDialogControlItemLiveMeta(item, visibleChatIndex) : liveMeta) || {};
-		const recent = _getDialogRecentMeta(item?.id);
+		const query = filters.query?.trim();
+		const recent = query && _getDialogRecentMeta(item?.id);
 		return Object.assign({}, live, {
 			id: normId(item?.id || live.id),
 			title: live.title || String(item?.title || '').toLowerCase(),
 			type: live.type || item?.type || '',
-			searchText: filters.query?.trim() ? [
+			searchText: query ? [
 				item?.title,
 				live.title,
 				live.lastText,

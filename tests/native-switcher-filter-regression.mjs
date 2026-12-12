@@ -17,7 +17,7 @@ assert.ok(boundary > 0);
 // construction; browser/native suites separately cover those event handlers.
 const renderProbe = renderSource.slice(0, boundary) + `
 return { groups: Object.fromEntries(groupStatuses), segment: segmentStatus,
-  folders: Object.fromEntries(folderStatuses), ids: _lastProjectedStatusItems.map(item => item.id) };
+  folders: Object.fromEntries(folderStatuses), ids: (_projectedIds.get(segmentStatus) || []) };
 }`;
 const phases = [];
 function phase(name, run) {
@@ -70,13 +70,15 @@ function fixture() {
     state.calls.set(item, (state.calls.get(item) || 0) + 1);
     return actualFilter(item, index, meta);
   };
-  // The optimized render no longer keeps filteredSegmentDialogItems locally.
-  // Capture the actual children passed to the final (active-segment) status
-  // projection; preserve all production membership/filter/count calculations.
-  const actualStatus=sandbox._getDialogControlNotificationStatus;
-  sandbox._getDialogControlNotificationStatus=(items,index,cache)=>{
-    sandbox._lastProjectedStatusItems=items;
-    return actualStatus(items,index,cache);
+  const addMeta = sandbox._addDialogControlNotificationMeta;
+  sandbox._projectedIds = new WeakMap();
+  sandbox._addDialogControlNotificationMeta = (status, meta) => {
+    if (status && meta) {
+      const ids = sandbox._projectedIds.get(status) || [];
+      ids.push(meta.id);
+      sandbox._projectedIds.set(status, ids);
+    }
+    return addMeta(status, meta);
   };
   vm.runInContext(renderProbe, sandbox);
   return { rows, state, sandbox, render() {

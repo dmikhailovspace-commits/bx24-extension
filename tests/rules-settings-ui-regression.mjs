@@ -31,7 +31,8 @@ async function sampleExceptionsMotion(page, clicks=[0]) {
  },clicks);
 }
 try {
- const page=await browser.newPage({viewport:{width:1100,height:850},reducedMotion:'no-preference'});page.on('pageerror',e=>errors.push(e.message));
+ const context=await browser.newContext({viewport:{width:1100,height:850},reducedMotion:'no-preference'});
+ const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/extension/injected.js',r=>r.fulfill({contentType:'application/javascript',body:injected}));
  await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=tasks&nativeCatalog=1&passThrough=1');
  await page.waitForFunction(()=>window.rulesUI?.items('tasks').filter(i=>i.taskId).length>=12);
@@ -104,6 +105,19 @@ try {
  const exceptions=panel.getByRole('button',{name:'Исключения',exact:true});
  assert.equal(await exceptions.getAttribute('aria-expanded'),'false');
  assert.equal(await panel.locator('.pena-automation-exclusions-content').evaluate(el=>el.inert),true);
+ assert.equal(await panel.locator('.pena-automation-locked').count(),0,'Collapsed exceptions do not construct hidden cards');
+ const retained = await panel.locator('.pena-automation-auto-accept input').evaluateHandle(input=>{
+  input.focus();
+  return input;
+ });
+ const other=await page.context().newPage();
+ try {
+  await other.goto(server.baseUrl+'/extension/manifest.json');
+  await page.evaluate(()=>{window.unrelatedWrites=0;window.addEventListener('storage',e=>{if(e.key==='test.unrelated')window.unrelatedWrites++;});});
+  await other.evaluate(()=>{for(let i=0;i<8;i++)localStorage.setItem('test.unrelated',String(i));});
+  await page.waitForFunction(()=>window.unrelatedWrites===8);
+  assert.ok(await retained.evaluate(input=>input.isConnected&&document.activeElement===input),'Other tabs keep the current focus');
+ } finally {await other.close();await retained.dispose();}
  const opening=await sampleExceptionsMotion(page),closing=await sampleExceptionsMotion(page),rapid=await sampleExceptionsMotion(page,[0,50,100]);
  for(const [name,motion] of Object.entries({opening,closing,rapid})){
   assert.equal(motion.completed,true,`${name} transition finishes within a bounded interval`);

@@ -12,7 +12,7 @@ function extract(name) {
   return source.slice(start, next ? start + 1 + next.index : undefined);
 }
 function fixture() {
-  const state = { now: 1000000, day: '2026-09-07', scope: 'portal~1', syncs: 0, queries: 0, writes: 0, intervals: 0, clears: 0,
+  const state = { reads: 0, now: 1000000, day: '2026-09-07', scope: 'portal~1', syncs: 0, queries: 0, writes: 0, intervals: 0, clears: 0,
     tracker: { taskId: '17', startedAt: 1000000 }, tick: null };
   const node = initial => {
     let value = initial;
@@ -26,9 +26,13 @@ function fixture() {
   } };
   const sandbox = {
     Date: class extends Date { static now() { return state.now; } },
-    document: { visibilityState: 'visible' },
-    _dialogTimeTrackerTick: null, _dialogControlNativeSwitcherNode: switcher, _dialogControlNativeWorkspaceTab: 'time',
-    _readDialogTimeTracker: () => state.tracker,
+    document: { visibilityState: 'visible', addEventListener(type, listener) {
+      assert.equal(type,'visibilitychange');
+      assert.equal(state.onVisibility,undefined);
+      state.onVisibility = listener;
+    } },
+    _dialogTimeTrackerTick: null, _dialogTimeTrackerPaused: false, _dialogTimeTrackerMemoryLoadedAt: 0, _dialogControlNativeSwitcherNode: switcher, _dialogControlNativeWorkspaceTab: 'time',
+    _readDialogTimeTracker: () => { state.reads++; return state.tracker; },
     _getDialogTimeTodayKey: () => state.day, _getDialogNativeSharedAuditScopeKey: () => state.scope,_getDialogTimeIdentityScopeKey:()=>state.scope,
     _queueDialogTimeUiSync: () => { state.syncs++; },
     setInterval: callback => { state.intervals++; state.tick = callback; return 1; },
@@ -37,7 +41,7 @@ function fixture() {
   vm.createContext(sandbox);
   vm.runInContext(timeModule, sandbox);
   sandbox._PENA_TIME_CONTROL = sandbox.__PENA_TIME_CONTROL__;
-  for (const name of ['_getDialogTimeTrackerSeconds', '_syncDialogTimeTrackerClock', '_ensureDialogTimeTrackerTick']) vm.runInContext(extract(name), sandbox);
+  for (const name of ['_getDialogTimeTrackerSeconds', '_syncDialogTimeTrackerClock', '_ensureDialogTimeTrackerTick', '_syncDialogTimeTrackerVisibility']) vm.runInContext(extract(name), sandbox);
   sandbox._ensureDialogTimeTrackerTick();
   return { state, sandbox, label, duration, switcher, tick: (seconds = 1) => { state.now += seconds * 1000; state.tick?.(); } };
 }
@@ -78,6 +82,52 @@ phase('hidden and closed panels do no panel work; resume uses wall-clock elapsed
   f.tick();
   assert.equal(f.state.queries, before);
   return { hiddenDomWork: 0, closedPanelQueriesPerTick: 1, resumedDuration: f.duration.textContent };
+});
+phase('sleep removes the interval entirely and resumes from elapsed time or external stop', () => {
+  for (const stopped of [false,true]) {
+    const f = fixture();
+    f.sandbox.document.visibilityState = 'hidden';
+    f.state.onVisibility?.();
+    assert.equal(f.state.tick, null);
+    f.sandbox._ensureDialogTimeTrackerTick();
+    assert.equal(f.state.tick, null);
+    const reads = f.state.reads;
+    for (let i=0; i<180; i++) f.tick();
+    assert.equal(f.state.reads, reads);
+    assert.equal(f.state.queries, 0);
+    if (stopped) f.state.tracker = null;
+    f.sandbox.document.visibilityState = 'visible';
+    f.state.onVisibility?.();
+    assert.equal(f.state.syncs, 1);
+    assert.equal(f.state.intervals, stopped ? 1 : 2);
+    if (!stopped) {
+      f.tick();
+      assert.equal(f.label.textContent, 'Сейчас 0:03');
+    } else assert.equal(f.state.tick, null);
+  }
+  return { hiddenReads:0, hiddenSeconds:180 };
+});
+phase('cached tracker cannot cross accounts within the 500 ms read window', () => {
+  let user = '17', reads = 0;
+  const data = new Map([['timer.17', JSON.stringify({taskId:'70',startedAt:1})]]);
+  const sandbox = { _dialogTimeTrackerMemory: null, _dialogTimeTrackerMemoryKey: '', _dialogTimeTrackerMemoryLoadedAt:0,
+    _PENA_TIME_TRACKER_KEY:'timer',_getCurrentBitrixUserId:()=>user,
+    localStorage:{ getItem:key=>{ reads++; return data.get(key); },setItem:(key,value)=>data.set(key,value) },
+    _queueDialogTimeUiSync:()=>{}, Date:class extends Date { static now(){return 100000;} } };
+  vm.createContext(sandbox);
+  for (const name of ['_getDialogTimeScopedStorageKey','_copyDialogTimeTracker','_readDialogTimeTracker','_writeDialogTimeTracker']) vm.runInContext(extract(name),sandbox);
+  assert.equal(sandbox._readDialogTimeTracker().taskId,'70');
+  assert.equal(sandbox._readDialogTimeTracker().taskId,'70');
+  assert.equal(reads,1);
+  user = '18';
+  assert.equal(sandbox._readDialogTimeTracker(),null);
+  assert.equal(sandbox._writeDialogTimeTracker({taskId:'81',startedAt:1}),true);
+  assert.equal(sandbox._readDialogTimeTracker().taskId,'81');
+  user = '';
+  assert.equal(sandbox._readDialogTimeTracker(),null);
+  user = '17';
+  assert.equal(sandbox._readDialogTimeTracker().taskId,'70');
+  return { reads };
 });
 phase('day, scope and task boundaries each schedule one full synchronization', () => {
   const f = fixture();

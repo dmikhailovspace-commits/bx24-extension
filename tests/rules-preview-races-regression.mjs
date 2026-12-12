@@ -16,9 +16,9 @@ async function fixture(legacy=false){
  const page=await browser.newPage({viewport:{width:1100,height:850}});page.on('pageerror',e=>errors.push(e.message));
  let body=injected;
  if(legacy){
-  const fixed="(_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId)&&!freshPreview(item))";
-  assert.ok(body.includes(fixed),'Legacy probe must target only the dirty-preview cache fix');
-  body=body.replace(fixed,"_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId)");
+  const fixed="(_dialogAutomationDirtyTasks.has(scope+':'+item.taskId) && !freshPreview(item))";
+  assert.equal(body.split(fixed).length,2,'Legacy probe must target only the dirty-preview cache fix');
+  body=body.replace(fixed,"_dialogAutomationDirtyTasks.has(scope+':'+item.taskId)");
  }
  await page.route('**/extension/injected.js',route=>route.fulfill({contentType:'application/javascript',body}));
  await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=tasks&nativeCatalog=1&passThrough=1');

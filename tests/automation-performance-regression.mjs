@@ -121,7 +121,8 @@ try{
  assert.equal(await page.evaluate(()=>perfApi.items('tasks').filter(x=>/^chat99/.test(x.id)&&!x.title.startsWith('Performance task ')).length),0,'Detail reads preserve canonical titles');
  // A user reviews a small selection from a large catalog. Prepare manual placements
  // outside the measurement, then time the actual dialog, checkbox and bulk action.
- const selectionSize=Math.min(count,48);
+ const selectionSize=Math.min(count,Number(process.env.PENA_PERF_SELECTION||48));
+ assert.ok(Number.isInteger(selectionSize)&&selectionSize>0);
  await page.evaluate(n=>{
   const items=perfApi.items('tasks');
   window.reviewedIds=Array.from({length:n},(_,i)=>'chat'+(990000+i));
@@ -139,10 +140,11 @@ try{
   await page.waitForFunction(()=>reviewedIds.every(id=>perfApi.items('tasks').find(item=>item.id===id)?.folderId==='folder:perf-a')&&!document.querySelector('.pena-automation-tickets[aria-busy]'));
   assert.equal(await panel.locator('.pena-automation-ticket-heading input').count(),0);
  });
- if (count === 4000) {
+ if (count === 4000 && selectionSize === 48) {
   const confirm = phases.find(sample => sample.name === 'confirm-transfers');
   // Includes opening the dialog and committing all 48 verified proposals.
-  assert.ok(confirm.storageBytes < 10 * 1024 * 1024, `Bulk confirmation wrote ${confirm.storageBytes} storage bytes`);
+  const limitMiB = process.env.PENA_PERF_SOURCE ? 10 : 5;
+  assert.ok(confirm.storageBytes < limitMiB * 1024 * 1024, `Bulk confirmation wrote ${confirm.storageBytes} storage bytes`);
  }
  assert.deepEqual(errors,[]);
 
