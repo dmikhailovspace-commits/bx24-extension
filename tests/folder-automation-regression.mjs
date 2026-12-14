@@ -257,9 +257,17 @@ try {
  await page.waitForFunction(()=>typeof resumeOwner==='function');
  assert.equal((await buttonState()).shadow,pendingButton.shadow);
  await rulesButton.click();
- const waiting=page.locator('.pena-automation-ticket').filter({hasText:'Уточняем данные'});
+ const waiting=page.locator('.pena-automation-ticket').filter({has:page.getByRole('progressbar',{name:/101/})});
  await waiting.waitFor({timeout:3000});
  assert.equal(await waiting.locator('button,input').count(),0);
+ const progress=waiting.getByRole('progressbar',{name:/101/});
+ assert.equal(await progress.getAttribute('value'),'33');
+ assert.match(await waiting.innerText(),/Этап 2 из 3/);
+ await page.context().setOffline(true);
+ await waiting.getByText(/Нет сети/).waitFor({timeout:3000});
+ assert.equal(await waiting.locator('button,input').count(),0);
+ await page.context().setOffline(false);
+ await waiting.getByText(/Уточняем данные/).waitFor({timeout:3000});
  await page.evaluate(()=>resumeOwner());
  await waiting.waitFor({state:'detached',timeout:5000});
  await page.getByRole('button',{name:'Пропустить',exact:true}).waitFor();

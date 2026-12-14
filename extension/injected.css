@@ -1133,6 +1133,11 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-automation-bulk>span{margin-right:auto;color:#526480;font-variant-numeric:tabular-nums}
 .pena-automation-ticket-heading{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
 .pena-automation-ticket-heading input{flex:0 0 auto}
+.pena-automation-ticket-heading:not(:has(input)){cursor:default}
+.pena-automation-ticket .pena-review-progress{gap:6px;min-width:0;color:#526480}
+.pena-review-progress>div{display:flex;align-items:baseline;justify-content:space-between;gap:12px;color:#182237}
+.pena-review-progress strong{flex:none;color:#2854d7;font-variant-numeric:tabular-nums}
+.pena-review-progress progress{min-width:0}
 .pena-automation-ticket.--selected{border-color:#7293f3;background:#f3f6ff}
 .pena-automation-auto-accept{display:grid;gap:8px;padding:12px 16px;border:1px solid #d7dfeb;border-radius:8px;background:#fff}
 .pena-automation-auto-status:empty{display:none}

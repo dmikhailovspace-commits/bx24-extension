@@ -7,6 +7,7 @@ const source=readFileSync(process.env.PENA_RULES_SOURCE || 'extension/injected.j
 const injected=source.replace('\tasync function boot() {',`\tasync function boot() {
  window.liveRules={items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,
  seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),get:_getDialogRecentMeta,
+ apply:_applyDialogAutomation,open:_openDialogAutomation,
  schedule:_scheduleDialogAutomation,tickets:_dialogAutomationTickets,select:_setDialogControlNativeActiveFolderId};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),results=[];
 async function scenario(name,run){
@@ -109,6 +110,68 @@ try{
   await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat99032')||liveRules.items('tasks').find(x=>x.id==='chat99032').folderId==='folder:live-b');
   assert.deepEqual(await state(),[['folder:live-a',false],[auto?'folder:live-b':'folder:live-a',!auto]]);
+ });
+ await scenario('Review progress prioritizes an expired ticket and retries a missing row',async page=>{
+  await page.clock.install();
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   for(let i=0;i<65;i++)liveSeed('chat'+(99200+i),String(88200+i));
+   liveSeed('chat99031','88031','5');
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveRules.seed({...liveRules.get('chat99031'),taskCatalogFetchedAt:Date.now()-3600000});
+   window.liveListHold=true;
+   liveRules.open();
+  });
+  const card=page.locator('.pena-automation-ticket').filter({hasText:'№88031'});
+  const bar=card.getByRole('progressbar');
+  await card.waitFor({timeout:3000});
+  assert.equal(await card.locator('button,input').count(),0);
+  assert.equal(await bar.getAttribute('value',{timeout:1500}),'0');
+  assert.match(await card.innerText(),/В работе/);
+  await page.waitForFunction(()=>liveListRequests.length>0,null,{timeout:4000});
+  const first=await page.evaluate(()=>liveListRequests[0]);
+  assert.ok(first.includes('88031')&&first.length<=50&&first.length===new Set(first).size);
+  assert.equal(await bar.getAttribute('value'),'33');
+  assert.match(await card.innerText(),/Этап 2 из 3/);
+  await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
+  await card.getByText(/Повторим/).waitFor({timeout:4000});
+  assert.equal(await card.locator('button,input').count(),0);
+  await page.evaluate(()=>{liveTaskRecords['88031']={id:'88031',chatId:'99031',title:'Live task',status:'5'};});
+  await page.clock.fastForward(61000);
+  await card.getByRole('button',{name:'Подтвердить перенос'}).waitFor({timeout:6000});
+  assert.equal(await bar.count(),0);
+  assert.equal(await page.evaluate(()=>liveListRequests.filter(ids=>ids.includes('88031')).length),2);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99031').folderId),'folder:live-a');
+ });
+ await scenario('Review progress follows the task ID across identical titles and reopening',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   window.liveHold=true;
+   for(const id of ['88041','88042']){
+    const chat=String(Number(id)+11000);
+    liveSeed('chat'+chat,id,'5');
+    liveTaskRecords[id]={id,chatId:chat,title:'Live task',status:id==='88041'?'5':'3'};
+   }
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveEmit('88041');liveEmit('88042');
+   liveRules.open();
+  });
+  const ticket=id=>page.locator('.pena-automation-ticket').filter({hasText:'№'+id});
+  const value=id=>ticket(id).getByRole('progressbar').getAttribute('value',{timeout:2000});
+  await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:3500});
+  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'0');
+  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await page.evaluate(()=>liveRules.open());
+  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'0');
+  await page.evaluate(()=>liveHeld.shift()());
+  await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:3500});
+  await ticket('88041').getByRole('button',{name:'Подтвердить перенос'}).waitFor({timeout:3000});
+  assert.equal(await value('88042'),'33');
+  assert.equal(await ticket('88042').locator('button,input').count(),0);
+  await page.evaluate(()=>liveHeld.shift()());
+  await ticket('88042').waitFor({state:'detached',timeout:3000});
+  assert.deepEqual(await page.evaluate(()=>liveRequests),['88041','88042']);
+  assert.ok(await page.evaluate(()=>liveRules.items('tasks').filter(x=>['88041','88042'].includes(x.taskId)).every(x=>x.folderId==='folder:live-a')));
  });
  await scenario('missed Pull refreshes a previously assigned task on resume',async page=>{
   await page.evaluate(()=>{
