@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.30",
+  "version": "9.0.31",
   "release_date": "2026-12-14",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.30",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.30",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.31",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.31",
   "extension_files": [
-    "worker-v9_0_30.js",
+    "worker-v9_0_31.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,11 +33,11 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.30/extension/injected.js",
-  "changelog": "В \"Пересортировке\" теперь видны текущая папка, этап проверки и процент готовности. Если Битрикс24 не вернул данные, карточка покажет время следующей попытки. Открытые предложения проверяются в первую очередь. Если данные устарели, проверка запускается при открытии карточек.",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.31/extension/injected.js",
+  "changelog": "Автосортировка пропускает чужие задачи. Завершённые задачи переносятся только после подтверждения вашей роли в Битрикс24. Если вас удалили из задачи, в \"Пересортировке\" появится уведомление. Нажмите \"Окей\", чтобы закрыть его.",
   "release_notes": [
-    "В \"Пересортировке\" теперь видны текущая папка, этап проверки и процент готовности. Если Битрикс24 не вернул данные, карточка покажет время следующей попытки.",
-    "Открытые предложения проверяются в первую очередь. Если данные устарели, проверка запускается при открытии карточек."
+    "Автосортировка пропускает чужие задачи. Завершённые задачи переносятся только после подтверждения вашей роли в Битрикс24.",
+    "Если вас удалили из задачи, в \"Пересортировке\" появится уведомление. Нажмите \"Окей\", чтобы закрыть его."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",
