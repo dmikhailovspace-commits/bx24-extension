@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.32';
+	window.__ANITREC_RUNNING__ = '9.0.33';
 
-	const VER = '9.0.32';
+	const VER = '9.0.33';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -14084,6 +14084,22 @@ if (_presetChannel) {
 		const user = mode === 'tasks' ? _dialogAutomationUser(scope) : '';
 		const pending = new Map();
 		let nextReview = Infinity;
+		// Until the first task list arrives a saved proposal is only a reason
+		// to request fresh data. It grants no visibility or permission to move.
+		let outstanding = 0, unavailable = 0;
+		const collect = (item, detail = false) => {
+			if (mode !== 'tasks' || !item.folderId || visible.has(item.id) || !/^[1-9]\d*$/.test(item.taskId)) return;
+			const key = _dialogAutomationRequestKey(scope,item);
+			const retry = detail ? _dialogAutomationRetryAt(key) : _dialogAutomationRefreshAttempts.get(key);
+			const active = (detail ? _dialogAutomationDetailSteps : _dialogAutomationListSteps).has(key);
+			if (retry > now && !active) { unavailable++; return; }
+			if (!detail) {
+				if (!active && _dialogAutomationDue(key,true) > now) { unavailable++; return; }
+				if (reviews[item.id]?.ticket) pending.set(String(item.taskId),item);
+				awaitingRefresh.add(item.id);
+			}
+			outstanding++;
+		};
 		const remember = (item,ticket) => {
 			visible.set(item.id,ticket.signature);
 			if (!user || !item.taskId) return;
@@ -14123,7 +14139,9 @@ if (_presetChannel) {
 					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId)) {
 					unresolved.push({id:'',taskId:String(item.taskId)});
 				}
-				if (reviews[item.id]) reviews[item.id].ticket = null;
+				if (!previewRules && !meta && mode === 'tasks' && !locked.has(item.id) && item.folderId && item.taskId) {
+					collect(item,_dialogAutomationDirtyTasks.has(scope+':'+item.taskId));
+				} else if (reviews[item.id]) reviews[item.id].ticket = null;
 				continue;
 			}
 			const dirty = _dialogAutomationDirtyTasks.size && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId);
@@ -14133,12 +14151,13 @@ if (_presetChannel) {
 			}
 			if (dirty) {
 				unresolved?.push(item);
-				if (!previewRules) hold(item);
+				if (!previewRules) { hold(item); collect(item,true); }
 				continue;
 			}
 			if (!previewRules && _dialogAutomationNeedsRefresh(item,mode,now,meta)) {
 				awaitingRefresh.add(item.id);
 				hold(item);
+				collect(item);
 				continue;
 			}
 			if (user) {
@@ -14153,7 +14172,7 @@ if (_presetChannel) {
 				if (member === null) {
 					if (record) record.ticket = null;
 					if (!taskId) unresolved?.push(item);
-					else awaitingRefresh.add(item.id);
+					else { awaitingRefresh.add(item.id); if (!previewRules) collect(item); }
 					continue;
 				}
 				if (!previewRules && taskId && member !== undefined) {
@@ -14180,8 +14199,18 @@ if (_presetChannel) {
 			if (!previewRules) {
 				const target = decision?.folderId || '', previous = reviews[item.id];
 				if (decision?.pending) {
-					unresolved?.push(item);
 					hold(item);
+					// tasks.task.list already requests all rule fields. On cold start
+					// don't race it with one tasks.task.get per saved dialog.
+					const taskKey = scope+':'+item.taskId;
+					if (mode==='tasks' && item.folderId && /^[1-9]\d*$/.test(item.taskId) && !visible.has(item.id) &&
+						!_dialogAutomationVerifiedTasks.has(taskKey) && !locked.has(item.id) &&
+						(!_dialogAutomationRefreshAttempts.has(taskKey) || _dialogAutomationListSteps.has(taskKey))) {
+						collect(item);
+					} else {
+						unresolved?.push(item);
+						collect(item,true);
+					}
 					continue;
 				}
 				const record = _dialogAutomationReview(previous,factsSig,decision,item.folderId || '',facts.title || item.title || item.id,rules);
@@ -14241,11 +14270,13 @@ if (_presetChannel) {
 				_dialogAutomationStorageErrors.set(_dialogAutomationKey(mode),'Не удалось сохранить размещение. Проверьте свободное место в хранилище браузера.');
 				return 0;
 			}
-			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending});
+			const collecting = outstanding && (!sameRules || last.collecting || !last.visible.size) ? outstanding : 0;
+			const total = collecting ? Math.max(sameRules ? last.total || 0 : 0,collecting) : 0;
+			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,collecting,total,unavailable});
 			if (Math.max(nextReview,now+1000) < _dialogAutomationRefreshAt) _scheduleDialogAutomationRefresh(scope,nextReview);
 			if (visible.size) _cacheDialogAutomationTickets(mode,reviewKey,after,rulesSig,reviews,reviewIds);
 			else _dialogAutomationTickets._parsed?.delete(mode);
-			if (after!==before || !sameRules || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
+			if (after!==before || !sameRules || last.collecting!==collecting || last.unavailable!==unavailable || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
 				(checking.size && [...checking].some(id=>!last.checking.has(id))))
 				document.dispatchEvent(new Event('pena-automation-review-changed'));
 		}
@@ -14307,7 +14338,16 @@ if (_presetChannel) {
 	function _hasDialogAutomationTickets() {
 		return !!_dialogAutomationNotices() || ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,true,true).length > 0);
 	}
+	function _dialogAutomationCollection() {
+		const review = _dialogAutomationReviewed.get('tasks');
+		return review && review.scope === _getDialogTimeIdentityScopeKey() && (review.collecting || review.unavailable) ? review : null;
+	}
 	function _setDialogRulesButtonState(button, pending) {
+		if (_dialogAutomationCollection()?.collecting) {
+			button.title = 'Проверяем задачи для пересортировки';
+			button.classList.remove('--pending');
+			return;
+		}
 		button.classList.toggle('--pending', pending);
 		button.title = pending ? (_dialogAutomationNotices() ? 'Есть уведомления в пересортировке' : 'Есть переносы для подтверждения') : 'Автосортировка диалогов по папкам';
 	}
@@ -14408,7 +14448,7 @@ if (_presetChannel) {
 		if (_dialogAutomationRefreshTimer || _dialogAutomationRefreshing || !current()) return;
 		const nextDue=_dialogAutomationRefreshCandidates(scope,true);
 		if (!Number.isFinite(nextDue)) return;
-		const wait = Math.max(advanceTo === 0 ? 100 : 1000,Math.min(2147483647,nextDue-Date.now()));
+		const wait = Math.max(advanceTo === 0 || _dialogAutomationCollection()?.collecting ? 100 : 1000,Math.min(2147483647,nextDue-Date.now()));
 		_dialogAutomationRefreshAt=Date.now()+wait;
 		_dialogAutomationRefreshTimer=setTimeout(async()=>{
 			_dialogAutomationRefreshTimer=null;_dialogAutomationRefreshAt=0;
@@ -14473,6 +14513,7 @@ if (_presetChannel) {
 			} finally {
 				for (const {key} of batch) _setDialogAutomationStep(_dialogAutomationListSteps,key,null);
 				_dialogAutomationRefreshing='';
+				if (current() && _dialogAutomationCollection()?.collecting) _scheduleDialogAutomation();
 				_scheduleDialogAutomationRefresh(scope);
 			}
 		},wait);
@@ -14805,7 +14846,11 @@ if (_presetChannel) {
 			const entry = displayed.find(row=>row.card.contains(active));
 			heldFocus = entry ? {key:entry.key,identity:entry.identity,index:[...entry.card.querySelectorAll('input,button')].indexOf(active)} : null;
 		}
-		function paintProgress() {
+		function paintProgress(event) {
+			if (collectionBar && event?.type==='offline') {
+				drawTickets(true);
+				return;
+			}
 			for (const row of view.rows.values()) row.paint();
 		}
 		function stopProgress() {
@@ -14955,9 +15000,66 @@ if (_presetChannel) {
 				if (!tickets.hidden) (tickets.querySelector('.pena-automation-notice button') || reviewTab).focus({preventScroll:true});
 			});
 		}
-		const drawTickets=(alreadyApplied=false)=>{
+		let lastRender = '', collectionBar = null;
+		function showCollection(review) {
+			if (!collectionBar) {
+				tickets.replaceChildren();
+				tickets.setAttribute('aria-busy','true');
+				const box=node('div',null,tickets);box.className='pena-transfer-progress pena-review-progress pena-review-collection';
+				const heading=node('div',null,box);
+				node('span','Проверяем задачи в Битрикс24',heading);
+				const percent=node('strong',null,heading),bar=node('progress',null,box);
+				bar.setAttribute('aria-label','Проверка задач для пересортировки');
+				collectionBar={percent,bar,detail:node('span',null,box)};
+				lastRender='';displayed=[];
+			}
+			const {bar,percent,detail}=collectionBar;
+			const done=review.total-review.collecting;
+			if (bar.max===review.total && bar.hasAttribute('value') && bar.value===done) return;
+			percent.textContent=Math.floor(100*done/review.total)+'%';
+			detail.textContent=`Сверили с правилами ${done} из ${review.total}`;
+			bar.max=review.total;bar.value=done;
+			bar.setAttribute('aria-valuetext',detail.textContent+', '+percent.textContent);
+		}
+		const drawTickets=(alreadyApplied=false,live=false)=>{
 			if(bulkBusy)return;
 			clearTimeout(progressTimer);progressTimer=null;
+			const sections=['chats','tasks'].map(ticketMode=>{
+				const items=_getDialogControlItemsForMode(ticketMode);
+				if(!alreadyApplied)_applyDialogAutomation(ticketMode,items,null,null,true);
+				return {ticketMode,items};
+			});
+			const collection=_dialogAutomationCollection();
+			if (collection?.collecting && navigator.onLine!==false) {
+				view.needsList=!!collection.awaitingRefresh.size;
+				view.needsDetail=collection.collecting>collection.awaitingRefresh.size;
+				view.rows.clear();
+				showCollection(collection);
+				return;
+			}
+			collectionBar=null;
+			tickets.removeAttribute('aria-busy');
+			// Compare only content drawn by the panel. A newer fetchedAt, unrelated
+			// task edit or a duplicate Pull event should not remount the controls.
+			const stamp=[collection?.unavailable || 0,!!collection?.collecting,Array.from(_dialogAutomationNotices() || [])];
+			for(const section of sections){
+				const {ticketMode,items}=section;
+				const prefix=_dialogAutomationKey(ticketMode);
+				const reviewed=_dialogAutomationReviewed.get(ticketMode);
+				const rows=section.rows=_dialogAutomationTickets(ticketMode,true);
+				stamp.push(localStorage.getItem(prefix),localStorage.getItem(prefix+'.locks'),_dialogAutomationStorageErrors.get(prefix));
+				if (!rows.length) continue;
+				const byId=section.byId=new Map(items.map(item=>[item.id,item]));
+				const describe=section.describe=_dialogAutomationFolderLabels(items,_getDialogControlSegments(ticketMode));
+				for(const [id,{ticket}] of rows)stamp.push(id,byId.get(id)?.taskId,ticket,describe(ticket.from,ticket.to),
+					reviewed?.checking.has(id),reviewed?.awaitingRefresh.has(id));
+			}
+			const signature=JSON.stringify(stamp);
+			if(live && lastRender===signature && !exceptionsExpanded && !tickets.querySelector('article[aria-busy="true"]')){
+				paintProgress();
+				return;
+			}
+			lastRender=signature;
 			rememberFocus();
 			view.rows.clear();
 			view.items = null;
@@ -15036,9 +15138,7 @@ if (_presetChannel) {
 			const excludeSelected=button('Добавить в исключения',toolbar,()=>resolveSelected(false));
 			selectAll.addEventListener('change',()=>{for(const entry of entries){if(selectAll.checked)selectedTickets.set(entry.key,entry.identity);else selectedTickets.delete(entry.key);}updateSelection();});
 			let ticketCount=0;
-			for(const ticketMode of ['chats','tasks']){
-				const items=_getDialogControlItemsForMode(ticketMode);
-				if(!alreadyApplied)_applyDialogAutomation(ticketMode,items,null,null,true);
+			for(const {ticketMode,items,rows:pendingTickets,byId,describe:describeMove} of sections){
 				if(_dialogAutomationStorageErrors.has(_dialogAutomationKey(ticketMode)))autoStatus.textContent=_dialogAutomationStorageErrors.get(_dialogAutomationKey(ticketMode));
 				if (ticketMode==='tasks') {
 					for (const [id,notice] of _dialogAutomationNotices() || []) {
@@ -15046,12 +15146,8 @@ if (_presetChannel) {
 						ticketCount++;
 					}
 				}
-				const pendingTickets = _dialogAutomationTickets(ticketMode,true);
 				if (!pendingTickets.length) continue;
-				const describeMove = _dialogAutomationFolderLabels(items, _getDialogControlSegments(ticketMode));
 				const rulesById = new Map(_readDialogAutomation(ticketMode).map(rule => [rule.id, rule]));
-				const byId = new Map();
-				for (const item of items) byId.set(item.id,item);
 				if (ticketMode==='tasks') view.items=items;
 				const shownRulesSig = _dialogAutomationTickets._parsed.get(ticketMode).rulesSig;
 				for(const [id,record] of pendingTickets){
@@ -15097,7 +15193,9 @@ if (_presetChannel) {
 					lock.addEventListener('change',()=>{updateSelection();lockDrafts.set(ticketMode+':'+id,lock.checked?proposalIdentity:'');acceptButton.disabled=lock.checked;skipButton.querySelector('span').textContent=lock.checked?'Оставить и больше не предлагать':'Пропустить';});
 				}
 			}
-			if(!ticketCount)node('p','Нет переносов для подтверждения',tickets);
+			if(collection?.collecting)node('p','Нет связи с Битрикс24. Продолжим проверку после подключения.',tickets);
+			else if(collection?.unavailable)node('p','Часть задач пока недоступна. Проверим их ещё раз автоматически.',tickets);
+			else if(!ticketCount)node('p','Нет переносов для подтверждения',tickets);
 			for(const [id,identity] of selectedTickets)if(validSelection.get(id)!==identity)selectedTickets.delete(id);
 			if(heldFocus && validSelection.get(heldFocus.key)!==heldFocus.identity)heldFocus=null;
 			toolbar.hidden=!entries.length;updateSelection();
@@ -15211,7 +15309,7 @@ if (_presetChannel) {
 				refreshQueued=false;
 				if(!overlay.isConnected || tickets.hidden || key!==_dialogAutomationKey(mode))return;
 				if(event.type!=='storage'&&deferShortRefresh())return;
-				drawTickets();
+				drawTickets(false,true);
 			});
 		}
 		document.addEventListener('pena-automation-review-changed',refreshTickets);
@@ -15544,7 +15642,7 @@ if (_presetChannel) {
 			finally{saving=false;controls.forEach(el=>el.disabled=false);previewButton.disabled=false;}
 		});
 		for(const ticketMode of ['chats','tasks']){const items=_getDialogControlItemsForMode(ticketMode);_applyDialogAutomation(ticketMode,items,null,null,true);}
-		draw();showTab(_hasDialogAutomationTickets(),true);document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
+		draw();showTab(!!_dialogAutomationCollection()?.collecting || _hasDialogAutomationTickets(),true);document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
 	}
 	document.addEventListener('pena-automation-review-changed', _syncDialogRulesButtons);
 	window.addEventListener('storage',event=>{
@@ -20036,7 +20134,9 @@ if (_presetChannel) {
 			_pruneDialogTimeProjectSnapshots();
 		} else if (!known) _dialogTimeProjectCatalogDirty = true;
 		_queueDialogTimeUiSync();
-		if (_dialogControlNativeWorkspaceTab === 'time' || known) _scheduleDialogTimeElapsedRefresh();
+		// The closed toolbar can have a verified report without a task picker.
+		const daily = typeof _getDialogTimeRange === 'function' && _getDialogTimeRecord(_getDialogTimeRange('today'))?.dayReportVersion != null;
+		if (_dialogControlNativeWorkspaceTab === 'time' || known || daily) _scheduleDialogTimeElapsedRefresh();
 	}
 
 	function _armDialogTimeNativeActionEvents(BXNS, fallbackTaskId = '', isCurrent = () => true) {
@@ -20472,7 +20572,8 @@ if (_presetChannel) {
 		_syncDialogTimeTodayPreview(today);
 		const todayRecord = _getDialogTimeRecord(today);
 		const rawTodayData = _hasDialogTimeVerifiedData(todayRecord) && todayRecord.hasCompleteSnapshot === true && todayRecord.data?.coverage?.complete !== false ? todayRecord.data : null;
-		const visibleTodayData = _filterDialogTimeDataByEligibility(rawTodayData) || _getDialogDaySummary(today);
+		const visibleTodayData = _filterDialogTimeDataByEligibility(rawTodayData);
+		const todayRead = !visibleTodayData && _getDialogDayRead(today);
 		const tracker = _readDialogTimeTracker();
 		const timeButton = switcher.querySelector('.pena-native-time-button');
 		const timeButtonLabel = timeButton?.querySelector('.pena-native-time-button-label');
@@ -20482,9 +20583,9 @@ if (_presetChannel) {
 				? _PENA_TIME_CONTROL.formatDurationCompact(_getDialogTimeTrackerSeconds(tracker))
 				: (visibleTodayData
 					? _PENA_TIME_CONTROL.formatDurationCompact(visibleTodayData.totalSeconds)
-						: (todayRecord?.status === 'loading' || initializingToday || (todayRecord && !todayRecord.error) ? '…' : '--:--'));
+						: (todayRead || todayRecord?.status === 'loading' || initializingToday || (todayRecord && !todayRecord.error) ? '…' : '--:--'));
 			const label = tracker ? `Сейчас ${compact}` : (!_getDialogTimeProjectScopeKey() ? 'Учёт времени' : `Сегодня ${compact}`);
-			const title = todayRecord?.error || (_dialogTimeBootstrapToken?.scope === _getDialogTimeProjectScopeKey() ? _dialogTimeBootstrapToken.error : '') || (todayRecord?.restored && !todayRecord.hasCompleteSnapshot ? 'Сохранённое время за сегодня. Проверяем актуальность.' : 'Затраченное время за сегодня');
+			const title = todayRecord?.error || (_dialogTimeBootstrapToken?.scope === _getDialogTimeProjectScopeKey() ? _dialogTimeBootstrapToken.error : '') || (todayRecord?.restored && !todayRecord.hasCompleteSnapshot ? 'Сохранённое время за сегодня. Проверяем актуальность.' : todayRead ? 'Получаем отчёт Битрикс24' : todayRecord?.dayReportVersion != null ? 'Затраченное время за сегодня по отчёту Битрикс24' : 'Затраченное время за сегодня');
 			if (timeButtonLabel.textContent !== label) timeButtonLabel.textContent = label;
 			if (timeButton.title !== title) timeButton.title = title;
 			timeButton.classList.toggle('--loading', todayRecord?.status === 'loading');
@@ -20505,9 +20606,9 @@ if (_presetChannel) {
 		const selectedDay = _getDialogTimeSelectedRange();
 		const visibleRange = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30') ? _getDialogTimeStatsRange() : selectedDay;
 		const record = _getDialogTimeRecord(visibleRange);
-		const summary = !record?.hasCompleteSnapshot && _getDialogDaySummary(visibleRange);
-		const rawData = summary || (_hasDialogTimeVerifiedData(record) ? record.data : null);
-		const completeData = !!summary || (record?.hasCompleteSnapshot === true && record.data?.coverage?.complete !== false);
+		const dayRead = _getDialogDayRead(visibleRange);
+		const rawData = _hasDialogTimeVerifiedData(record) ? record.data : null;
+		const completeData = (record?.hasCompleteSnapshot === true && record.data?.coverage?.complete !== false);
 		// A revoked task can retain an older cached journal. It must not inflate
 		// the confirmed subtotal while its current contents cannot be verified.
 		const visibleData = rawData && !completeData ? {...rawData,..._PENA_TIME_CONTROL.aggregateElapsedItems(
@@ -20530,9 +20631,13 @@ if (_presetChannel) {
 		const todayDate = panel.querySelector('.pena-native-time-date-today');
 		if (todayDate) todayDate.hidden = selectedDay.from === today.from;
 		const caption = panel.querySelector('.pena-native-time-caption');
-		if (caption) caption.textContent = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30')
-			? `${_formatDialogTimeDate(visibleRange.from)} — ${_formatDialogTimeDate(visibleRange.to)}`
-			: (selectedDay.from === today.from ? 'Сегодня' : _formatDialogTimeDate(selectedDay.from));
+		if (caption) {
+			const day = selectedDay.from === today.from ? 'Сегодня' : _formatDialogTimeDate(selectedDay.from);
+			const source = !completeData ? '' : record.dayReportVersion != null ? ', отчёт Битрикс24' : ', журнал задач';
+			const text = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30')
+				? `${_formatDialogTimeDate(visibleRange.from)} — ${_formatDialogTimeDate(visibleRange.to)}` : day + source;
+			if (caption.textContent !== text) caption.textContent = text;
+		}
 		const total = panel.querySelector('.pena-native-time-total-value');
 		if (total) {
 			total.textContent = data ? `${completeData ? '' : '≥ '}${_PENA_TIME_CONTROL.formatDuration(data.totalSeconds)}` : '—';
@@ -20543,7 +20648,7 @@ if (_presetChannel) {
 			const last = value % 10;
 			return value > 10 && value < 20 ? many : (last === 1 ? one : (last >= 2 && last <= 4 ? few : many));
 		};
-		const catalogIncomplete = !summary && record?.dayReportVersion == null && (!_dialogTimeCatalogCursor || _dialogTimeCatalogScope !== _getDialogTimeProjectScopeKey());
+		const catalogIncomplete = record?.dayReportVersion == null && (!_dialogTimeCatalogCursor || _dialogTimeCatalogScope !== _getDialogTimeProjectScopeKey());
 		const catalogBusy = _dialogTimeProjectCatalogOwner?.scope === _getDialogTimeProjectScopeKey();
 		const refreshScope = _getDialogTimeIdentityScopeKey();
 		const rangeKey = `${visibleRange.from}:${visibleRange.to}`;
@@ -20560,7 +20665,7 @@ if (_presetChannel) {
 		}
 		const meta = panel.querySelector('.pena-native-time-meta');
 		if (meta) {
-			meta.textContent = summary ? `${summary.taskCount} ${plural(summary.taskCount, 'задача', 'задачи', 'задач')}` : data
+			meta.textContent = data
 				? `${incomplete ? 'Часть данных · ' : ''}${data.taskCount} ${plural(data.taskCount, 'задача', 'задачи', 'задач')} · ${data.entryCount} ${plural(data.entryCount, 'запись', 'записи', 'записей')}`
 				: (initializing || catalogBusy || record?.status === 'loading' ? 'Загружаем время…' : (readError ? 'Не удалось загрузить время' : 'Итог ещё не загружен'));
 			const coverage = data?.coverage;
@@ -20571,7 +20676,7 @@ if (_presetChannel) {
 		}
 		const refresh = panel.querySelector('.pena-native-time-refresh');
 		const manualRefreshing = _dialogTimeManualRefreshToken?.scope === refreshScope;
-		_syncDialogTimeLoadingOverlay(panel, { record, range:visibleRange, initializing, catalogBusy, readError, manualRefreshing, summary });
+		_syncDialogTimeLoadingOverlay(panel, { record, range:visibleRange, initializing, catalogBusy, readError, manualRefreshing, dayRead });
 		if (refresh) {
 			refresh.disabled = manualRefreshing;
 			refresh.classList.remove('--loading');
@@ -20761,18 +20866,11 @@ if (_presetChannel) {
 			.map(task => ({ ...task, trackedKnown: !!data && (task.trackedSeconds > 0 || !!record?.taskFreshness?.[task.taskId] || record?.hasCompleteSnapshot === true) }));
 		const contactCount = suggestions.reduce((sum, task) => sum + Math.max(0, Number(task.pendingContacts) || 0), 0);
 		const suggestionsHeading = panel.querySelector('.pena-native-time-suggestions .pena-native-time-section-copy strong');
-		if (suggestionsHeading) suggestionsHeading.textContent = summary ? 'Контакты' : `Контакты · ${contactCount}`;
+		if (suggestionsHeading) suggestionsHeading.textContent = `Контакты · ${contactCount}`;
 		const suggestionsList = panel.querySelector('.pena-native-time-suggestions-list');
 		const suggestionsSection = panel.querySelector('.pena-native-time-suggestions');
 		if (suggestionsSection) suggestionsSection.hidden = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30');
-		if (suggestionsList && summary) {
-			if (suggestionsList.dataset.penaRenderKey !== 'report') {
-				suggestionsList.dataset.penaRenderKey = 'report';
-				suggestionsList.replaceChildren(Object.assign(document.createElement('div'), {
-					className:'pena-native-time-empty', textContent:'Сверяем контакты с записями за день…'
-				}));
-			}
-		} else if (suggestionsList) {
+		if (suggestionsList) {
 			const suggestionsKey = `${_dialogTimeActionInFlight ? 'busy' : 'ready'}:${suggestions.map(task => `${task.activityId || task.taskId}:${task.taskId ? _getDialogTimeTaskTitle(task.taskId, task.title) : task.title}:${task.pendingContacts}:${task.trackedSeconds}:${task.trackedEntries}:${task.trackedKnown}:${task.contactCutoffAt}`).join('|')}`;
 			if (suggestionsList.dataset.penaRenderKey !== suggestionsKey) {
 				suggestionsList.replaceChildren(...(suggestions.length
@@ -20907,7 +21005,7 @@ if (_presetChannel) {
 		const trackedList = panel.querySelector('.pena-native-time-tracked-list');
 		if (trackedToggle) {
 			trackedToggle.setAttribute('aria-expanded', _dialogTimeTrackedExpanded ? 'true' : 'false');
-			trackedToggle.querySelector('.pena-native-time-tracked-label').textContent = summary ? 'Загружаем записи…' : data ? `Записи · ${tracked.length}` : 'Записи · …';
+			trackedToggle.querySelector('.pena-native-time-tracked-label').textContent = data ? `Записи · ${tracked.length}` : 'Записи · …';
 			trackedToggle.querySelector('.pena-native-time-tracked-total').textContent = data ? _PENA_TIME_CONTROL.formatDuration(data.totalSeconds || 0) : '—';
 		}
 		if (trackedList) {
@@ -20933,15 +21031,6 @@ if (_presetChannel) {
 					row.dataset.penaEntry = id; row._penaEntryRenderKey = key;
 					return row;
 				});
-				if (summary) {
-					if (trackedList._penaSummary !== summary) {
-						trackedList._penaSummary = summary;
-						trackedList.replaceChildren(...summary.tasks.map(task => createTaskRow(task, { detail:_PENA_TIME_CONTROL.formatDuration(task.seconds) })));
-					}
-					_ensureDialogTimeTrackerTick();
-					return;
-				}
-				trackedList._penaSummary = null;
 				if (!rows.length) {
 					const empty = trackedList.querySelector('.pena-native-time-empty') || document.createElement('div');
 					empty.className = 'pena-native-time-empty';
@@ -21090,9 +21179,10 @@ if (_presetChannel) {
 		}
 	}
 
-	function _getDialogDaySummary(range) {
-		const owner = _readDialogDayReport.pending?.get(_getDialogTimeCacheKey(range));
-		return owner?.summary && owner.current() ? owner.summary : null;
+	function _getDialogDayRead(range) {
+		if (!_readDialogDayReport.pending?.size) return null;
+		const owner = _readDialogDayReport.pending.get(_getDialogTimeCacheKey(range));
+		return owner?.current() ? owner : null;
 	}
 
 	function _readDialogDayReport({ key, range, userId, current, force, revision, cached }) {
@@ -21113,10 +21203,11 @@ if (_presetChannel) {
 		const owner = { readers, version, revision, current:() => pending.get(key) === owner &&
 			version === _dialogTimeTaskRevisions.version && [...readers].some(check => check()) };
 		pending.set(key, owner);
+		_queueDialogTimeUiSync();
 		const start = Date.now();
 		owner.promise = (async () => {
 			const rows = await _fetchDialogDayReport(range.from, userId);
-			if (!rows?.length || !owner.current()) return null;
+			if (!rows || !owner.current()) return null;
 			const exceptions = new Set(_getDialogTimeWorkingTaskIds(range, false));
 			const identity = _getDialogTimeIdentityScopeKey();
 			const tasks = rows.filter(task => (_matchesDialogTimeProjectTask(task) || exceptions.has(task.taskId)) &&
@@ -21128,13 +21219,18 @@ if (_presetChannel) {
 			if (cached?.hasVerifiedData) for (const task of cached.data?.tasks || []) ids.add(task.taskId);
 			if (ids.size > 150) return null;
 			const totalSeconds = tasks.reduce((sum, task) => sum + task.seconds, 0);
-			if (ids.size === tasks.length) owner.summary = { tasks, taskCount:tasks.length, totalSeconds };
+			owner.checking = true;
 			_queueDialogTimeUiSync();
-			const data = await _PENA_TIME_CONTROL.loadElapsedItems({
+			// A complete blank filter and an empty journal must both agree. This
+			// corroborates a single day only, never global capability or write access.
+			const data = !rows.length && !ids.size ? await _PENA_TIME_CONTROL.loadGlobalElapsedItems({
+				...range, ..._getDialogTimeCalendarZone(), userId, supported:true, maxPages:1, isCurrent:owner.current,
+				callPage:params => _callDialogTimeGlobalElapsedPage(params,{isCurrent:owner.current})
+			}) : await _PENA_TIME_CONTROL.loadElapsedItems({
 				...range, ..._getDialogTimeCalendarZone(), userId, taskIds:[...ids],
 				callPages:params => _callDialogTimeElapsedPages(params, { isCurrent:owner.current, verifyAccess:true })
 			});
-			if (!owner.current() || data.taskCount !== tasks.length || data.items.some(item => !/^[1-9]\d*$/.test(item.id)) ||
+			if (!owner.current() || data.supported === false || data.taskCount !== tasks.length || data.items.some(item => !/^[1-9]\d*$/.test(item.id)) ||
 				data.tasks.some(task => !expected.has(task.taskId) || Math.abs(task.seconds - expected.get(task.taskId)) >= 60) ||
 				Math.abs(data.totalSeconds - totalSeconds) >= 60) return null;
 			const updatedAt = Date.now(), taskFreshness = {};
@@ -21220,9 +21316,9 @@ if (_presetChannel) {
 				// Time has an independent project scope. Native dialog metadata cannot
 				// grant completeness or invalidate a committed time snapshot.
 				const hasProjectCatalog = _dialogTimeCatalogScope === scope && _dialogTimeCatalogCursor > 0;
-				const catalog = _ensureDialogTimeProjectCatalog({ delta:hasProjectCatalog && (_dialogTimeProjectCatalogDirty || (!!taskCatalogOutcomePromise && Date.now()-_dialogTimeCatalogCursor>60000)) });
-				if (typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport()) catalog.catch(() => {});
-				else if (!await catalog || !current()) { token.phase='paused'; return null; }
+				const report = typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport();
+				const catalog = report ? null : _ensureDialogTimeProjectCatalog({ delta:hasProjectCatalog && (_dialogTimeProjectCatalogDirty || (!!taskCatalogOutcomePromise && Date.now()-_dialogTimeCatalogCursor>60000)) });
+				if (!report && (!await catalog || !current())) { token.phase='paused'; return null; }
 				await portalClock;
 				if (!current()) return null;
 				_syncDialogTimePortalDay();
@@ -21283,11 +21379,11 @@ if (_presetChannel) {
 			_dialogTimeElapsedEventTimer = null;
 			if (!scope || scope !== _getDialogTimeProjectScopeKey() || document.visibilityState === 'hidden') return;
 			if (_dialogControlNativeWorkspaceTab !== 'time') { _scheduleDialogTimeBootstrap(); return; }
-			if (_dialogTimeProjectCatalogDirty) {
+			const range = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30') ? _getDialogTimeStatsRange() : _getDialogTimeSelectedRange();
+			if (_dialogTimeProjectCatalogDirty && !(range.from === range.to && typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport())) {
 				try { await _ensureDialogTimeProjectCatalog({delta:true}); } catch { return; }
 				if (scope !== _getDialogTimeProjectScopeKey()) return;
 			}
-			const range = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30') ? _getDialogTimeStatsRange() : _getDialogTimeSelectedRange();
 			_loadDialogTimeRange(range).catch(() => {});
 		}, 100);
 	}
@@ -21340,10 +21436,9 @@ if (_presetChannel) {
 		const allowed = () => projectScope === _getDialogTimeProjectScopeKey() && (_dialogControlNativeWorkspaceTab === 'time' || (bootstrap === _dialogTimeBootstrapToken && bootstrap?.active)) && document.visibilityState !== 'hidden' && navigator.onLine !== false;
 		if (!allowed()) return null;
 		const tryReport = normalized.from === normalized.to && typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport();
-		if (_dialogTimeCatalogScope !== projectScope || !_dialogTimeCatalogCursor) {
+		if (!tryReport && (_dialogTimeCatalogScope !== projectScope || !_dialogTimeCatalogCursor)) {
 			catalog ||= _ensureDialogTimeProjectCatalog();
-			if (tryReport) catalog.catch(() => {});
-			else if (!await catalog || !allowed()) return null;
+			if (!await catalog || !allowed()) return null;
 		}
 		if (!_dialogTimePortalDateKey) {
 			const clockScope = _getDialogTimeProjectScopeKey();
@@ -21402,13 +21497,17 @@ if (_presetChannel) {
 			if (current() && version !== _dialogTimeTaskRevisions.version) daily = await read();
 			if (!current()) return _dialogTimeCache.get(key)?.data || null;
 			if (daily) {
+				// Search and write eligibility require the picker. A closed toolbar
+				// showing a verified day does not need to crawl all projects.
+				if (visibleCurrent()) _ensureDialogTimeProjectCatalog({force,delta:!force && _dialogTimeProjectCatalogDirty}).catch(() => {});
 				if (bootstrapCurrent()) {
 					bootstrap.completedTasks = bootstrap.totalTasks = daily.taskCount;
 					bootstrap.elapsedPages = daily.pages;
 				}
 				return daily;
 			}
-			if (catalog && (!await catalog || !current())) return null;
+			catalog ||= _ensureDialogTimeProjectCatalog({force,delta:!force && _dialogTimeProjectCatalogDirty});
+			if (!await catalog || !current()) return null;
 			const latest = _dialogTimeCache.get(key);
 			if (latest !== cached && latest?.dayReportVersion === _dialogTimeTaskRevisions.version && latest?.hasCompleteSnapshot) return latest.data;
 			cached = latest;
@@ -21802,7 +21901,10 @@ if (_presetChannel) {
 	function _refreshDialogTimePanel(range) {
 		const key = _getDialogTimeCacheKey(range);
 		if (_dialogTimePanelRefreshes.has(key)) return _dialogTimePanelRefreshes.get(key);
-		const refresh = _refreshDialogTimeTaskCatalog({ force:true }).then(ready => ready ? _loadDialogTimeRange(range, { force:true }) : null).finally(() => _dialogTimePanelRefreshes.delete(key));
+		const direct = range.from === range.to && typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport();
+		const refresh = (direct ? _loadDialogTimeRange(range, { force:true }) :
+			_refreshDialogTimeTaskCatalog({ force:true }).then(ready => ready ? _loadDialogTimeRange(range, { force:true }) : null))
+			.finally(() => _dialogTimePanelRefreshes.delete(key));
 		_dialogTimePanelRefreshes.set(key, refresh);
 		return refresh;
 	}
@@ -21832,14 +21934,14 @@ if (_presetChannel) {
 		return request;
 	}
 
-	function _syncDialogTimeLoadingOverlay(panel, { record, range, initializing, catalogBusy, readError, manualRefreshing, summary } = {}) {
+	function _syncDialogTimeLoadingOverlay(panel, { record, range, initializing, catalogBusy, readError, manualRefreshing, dayRead } = {}) {
 		const overlay = panel.querySelector('.pena-native-time-loading-overlay');
 		if (!overlay) return;
 		const token = panel._penaTimeRangeLoad;
 		const rangeOwner = token?.scope === _getDialogTimeProjectScopeKey() && token.key === `${range.from}:${range.to}` ? token : null;
 		// The completed read supersedes a migrated preview's selection marker.
-		const complete = !!summary || (_hasDialogTimeVerifiedData(record) && record.hasCompleteSnapshot === true && record.data?.coverage?.complete !== false);
-		const loading = !panel._penaTimeProjectSettings && (manualRefreshing || (!complete && (initializing || catalogBusy || rangeOwner?.pending || record?.recoveryPending || record?.status === 'loading')));
+		const complete = (_hasDialogTimeVerifiedData(record) && record.hasCompleteSnapshot === true && record.data?.coverage?.complete !== false);
+		const loading = !panel._penaTimeProjectSettings && (manualRefreshing || (!complete && (dayRead || initializing || catalogBusy || rangeOwner?.pending || record?.recoveryPending || record?.status === 'loading')));
 		const allowIncomplete = panel._penaTimeIncompleteViewKey === `${_getDialogTimeProjectScopeKey()}:${range.from}:${range.to}`;
 		const usablePartial = _hasDialogTimeVerifiedData(record) && record.data?.coverage?.checkedTasks > 0 && !initializing && !catalogBusy;
 		const blocked = !panel._penaTimeProjectSettings && (loading || (!complete && !allowIncomplete && !usablePartial));
@@ -21861,15 +21963,28 @@ if (_presetChannel) {
 			overlay.focus({ preventScroll:true });
 		}
 		const label = overlay.querySelector('.pena-native-time-loading-label');
-		label.textContent = loading ? (catalogBusy ? 'Загружаем задачи…' : 'Загружаем трудозатраты…') : 'Не удалось загрузить все данные';
-		const detail = overlay.querySelector('.pena-native-time-loading-detail');
 		const progress = record?.readProgress;
-		detail.textContent = loading
-			? (progress?.totalTasks > 0 ? `Проверено ${Math.min(progress.completedTasks || 0, progress.totalTasks)} из ${progress.totalTasks} задач` : 'Покажем итог после загрузки')
+		const phase = dayRead ? (dayRead.checking ? 'Сверяем записи за день' : 'Получаем отчёт Битрикс24')
+			: catalogBusy ? 'Загружаем задачи' : initializing ? 'Проверяем дату и пользователя' : 'Загружаем журнал задач';
+		const title = loading ? phase : 'Не удалось загрузить все данные';
+		if (label.textContent !== title) label.textContent = title;
+		const detail = overlay.querySelector('.pena-native-time-loading-detail');
+		const total = !dayRead && !catalogBusy && record?.status === 'loading' ? progress?.totalTasks || 0 : 0;
+		const checked = total ? Math.min(progress.completedTasks || 0, total) : 0;
+		const percent = dayRead ? (dayRead.checking ? 50 : 0) : total ? Math.floor(checked * 100 / total) : null;
+		const message = loading
+			? (dayRead ? `Этап ${dayRead.checking ? 2 : 1} из 2, ${percent}%` : total ? `Проверено ${checked} из ${total} задач, ${percent}%` : 'Покажем итог после загрузки')
 			: (rangeOwner?.error || readError || (navigator.onLine === false ? 'Нет подключения к интернету' : 'Повторите загрузку выбранной даты'));
+		if (detail.textContent !== message) detail.textContent = message;
 		const bar = overlay.querySelector('.pena-native-time-loading-bar');
 		bar.hidden = !loading;
-		bar.removeAttribute('aria-valuenow');
+		if (loading && percent != null) {
+			bar.setAttribute('aria-valuenow',String(percent));
+			bar.firstElementChild.style.width = percent+'%';
+		} else {
+			bar.removeAttribute('aria-valuenow');
+			bar.firstElementChild.style.removeProperty('width');
+		}
 		overlay.querySelector('.pena-native-time-loading-retry').hidden = loading;
 		overlay.querySelector('.pena-native-time-loading-continue').hidden = loading;
 		const diagnostics = overlay.querySelector('.pena-native-time-loading-diagnostics');
@@ -22835,8 +22950,8 @@ if (_presetChannel) {
 		_syncDialogControlNativePreferenceControls(switcher, viewPrefs);
 		_syncDialogControlNativeTabStatuses(switcher, groupStatuses, folderStatuses, segmentStatus);
 		_syncDialogRecentStatusControl(switcher);
-		_syncDialogTimeUi(switcher);
 		if (_dialogControlNativeSwitcherSig === switcherSig && switcher.dataset.penaNativeSig === switcherSig) {
+			_syncDialogTimeUi(switcher);
 			// Relocation can temporarily mark an already complete panel as mounting.
 			// An unchanged render signature must still reveal that existing content.
 			if (switcher.childElementCount) _removeDialogControlNativeClasses(switcher, '--mounting');
@@ -23035,13 +23150,6 @@ if (_presetChannel) {
 		});
 		uniqueLabel.append(uniqueInput, uniqueToggle, uniqueText);
 		switcherContent.appendChild(uniqueLabel);
-		if (_dialogControlNativeWorkspaceTab === 'time' && _PENA_TIME_CONTROL) {
-			const timeModal = preservedTimeModal || _createDialogTimeModal();
-			workspaceTabs.appendChild(timeModal);
-			requestAnimationFrame(() => {
-				if (timeModal.isConnected && timeModal.showPopover && !timeModal.matches(':popover-open')) timeModal.showPopover();
-			});
-		}
 		const groupRow = document.createElement('div');
 		groupRow.className = 'pena-native-group-tabs';
 		groupRow.addEventListener('contextmenu', (e) => {
@@ -23488,7 +23596,20 @@ if (_presetChannel) {
 		);
 		switcherContent.appendChild(folderRow);
 		_setDialogControlDockEmbedded(null);
-		switcher.replaceChildren(switcherContent);
+		// Moving an open popover into a fragment closes it, drops focus and
+		// restarts its entrance animation on every folder update.
+		if (preservedTimeModal) {
+			for (const child of [...switcher.children]) if (child !== preservedTimeModal) child.remove();
+			switcher.insertBefore(switcherContent, preservedTimeModal);
+		} else {
+			if (_dialogControlNativeWorkspaceTab === 'time' && _PENA_TIME_CONTROL) switcherContent.append(_createDialogTimeModal());
+			switcher.replaceChildren(switcherContent);
+		}
+		const timeModal = preservedTimeModal || switcher.querySelector('.pena-native-time-modal');
+		if (timeModal?.showPopover && !timeModal.matches(':popover-open')) {
+			if (timeModal.isConnected) timeModal.showPopover();
+			else requestAnimationFrame(() => { if (timeModal.isConnected && !timeModal.matches(':popover-open')) timeModal.showPopover(); });
+		}
 		document.dispatchEvent(new CustomEvent('pena-update-slot-ready'));
 		_syncDialogRecentStatusControl(switcher);
 		_syncDialogTimeUi(switcher);

@@ -58,6 +58,54 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
+ await scenario('Cold review publishes the verified list once and ignores redundant notifications',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);window.liveListHold=true;
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId).map(i=>i.id)));
+   for(let i=0;i<108;i++){
+    const id=String(940000+i);
+    items.push({id:'chat'+id,taskId:id,title:'Задача '+i,folderId:'folder:live-a',automationHandled:true});
+    liveTaskRecords[id]={id,chatId:id,title:'Задача '+i,createdBy:'7',status:'5'};
+   }
+   liveRules.save('tasks',items);
+   liveRules.open();
+   window.reviewFrames=[];
+   const list=document.querySelector('.pena-automation-tickets');
+   new MutationObserver(()=>{
+    const n=list.querySelectorAll('article').length;
+    if(reviewFrames.at(-1)!==n)reviewFrames.push(n);
+   }).observe(list,{childList:true});
+  });
+  const bar=page.locator('.pena-review-collection progress');
+  const list=page.locator('.pena-automation-tickets');
+  await bar.waitFor({timeout:3000});
+  for(const done of [0,50,100]){
+   await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:5000});
+   await page.waitForFunction(n=>document.querySelector('.pena-review-collection progress')?.value===n,done,{timeout:3000});
+   assert.equal(await bar.getAttribute('max'),'108');
+   assert.equal(await list.locator('article').count(),0);
+   assert.doesNotMatch(await list.innerText(),/Нет переносов/);
+   if(done===50){
+    for(const width of [360,1280]){
+     await page.setViewportSize({width,height:800});
+     assert.ok(await list.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+     await page.locator('.pena-automation-panel').screenshot({path:'tests/artifacts/review-collect-'+width+'.png'});
+    }
+   }
+   await page.evaluate(()=>liveHeld.shift()());
+  }
+  await page.waitForFunction(()=>document.querySelectorAll('.pena-automation-tickets article').length===108,null,{timeout:4000});
+  const outcome=await page.evaluate(async()=>{
+   const first=document.querySelector('.pena-automation-tickets article');
+   for(let i=0;i<12;i++){
+    document.dispatchEvent(new Event('pena-automation-facts-changed'));
+    await Promise.resolve();
+   }
+   return {same:first.isConnected,frames:reviewFrames,batches:liveListRequests.map(r=>r.length),details:liveRequests.length};
+  });
+  assert.deepEqual(outcome,{same:true,frames:[108],batches:[50,50,8],details:0});
+ });
  for(const imported of [false,true]) await scenario('Pull before dialog metadata, imported='+imported,async page=>{
   await page.evaluate(imported=>{
    liveRules.save('tasks',[...liveRules.items('tasks'),{id:'chat99006',taskId:'88006',title:'Live task',folderId:'folder:live-a',automationHandled:true,importAwaitingSource:imported}]);

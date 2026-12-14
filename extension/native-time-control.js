@@ -179,20 +179,32 @@
 	// The fixed columns and the date column are two synchronized grids. Accept
 	// only the current user's single-day report, never a filtered or partial page.
 	function parseDailyReport(html, dateKey, userId) {
-		if (!parseDateKey(dateKey) || !/^[1-9]\d*$/.test(userId) || !html.includes('timecontrol_rs_table__wrapper')) return null;
+		if (!parseDateKey(dateKey) || !/^[1-9]\d*$/.test(userId)) return null;
 		const date = dateKey.split('-').reverse().join('.');
 		const template = document.createElement('template');
 		template.innerHTML = html;
 		const root = template.content;
 		const forms = root.querySelectorAll('form[action="/services/timecontrol-new/"]');
 		const grids = root.querySelectorAll('.timecontrol_rs_table__wrapper');
-		if (forms.length !== 1 || grids.length !== 1) return null;
+		if (forms.length !== 1 || grids.length > 1) return null;
 		const form = forms[0], grid = grids[0];
 		const field = name => form.querySelector('input[name="' + name + '"]')?.getAttribute('value');
 		const users = Array.from(form.querySelectorAll('input[name="user_id[]"][checked]'));
 		if (field('date_from') !== date || field('date_to') !== date || field('task_id')?.trim() ||
 			!users.length || users.some(input => input.getAttribute('value') !== userId) ||
 			form.querySelector('input[checked]:not([name="user_id[]"]):not([name="period"])')) return null;
+		// For an empty day the portal renders only the full filter in the
+		// completed work area. Never infer zero from an arbitrary missing grid.
+		if (!grid) {
+			const area = form.parentElement;
+			if (!area?.matches('.page__workarea-content') || area.children.length !== 1 ||
+				!area.nextElementSibling?.matches('.page__sidebar') || form.getAttribute('method')?.toLowerCase() !== 'get' ||
+				!form.querySelector('select[name="period"]') || field('task_id') !== '' ||
+				!form.querySelector('.task_departments input[name="user_id[]"][checked]') ||
+				!form.querySelector('.task_groups input[name="group[]"]') ||
+				!form.querySelector('input[type="submit"] + a.submit')) return null;
+			return [];
+		}
 		const totals = grid.querySelector('.timecontrol_rs_table_1')?.children;
 		const daily = grid.querySelector('.timecontrol_rs_table_2')?.children;
 		if (!totals || totals.length < 2 || totals.length !== daily?.length || !totals[0].matches('.main-grid-row-head') ||
@@ -225,7 +237,7 @@
 			tasks.push({ taskId, groupId, seconds, title:link.textContent.replace(/\s+/g,' ').trim().slice(0,1000) });
 			sum += seconds;
 		}
-		return sum === total ? tasks : null;
+		return tasks.length && sum === total ? tasks : null;
 	}
 
 	function aggregateElapsedItems(items = []) {
