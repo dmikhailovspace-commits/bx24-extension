@@ -176,6 +176,58 @@
 		return a.localeCompare(b);
 	}
 
+	// The fixed columns and the date column are two synchronized grids. Accept
+	// only the current user's single-day report, never a filtered or partial page.
+	function parseDailyReport(html, dateKey, userId) {
+		if (!parseDateKey(dateKey) || !/^[1-9]\d*$/.test(userId) || !html.includes('timecontrol_rs_table__wrapper')) return null;
+		const date = dateKey.split('-').reverse().join('.');
+		const template = document.createElement('template');
+		template.innerHTML = html;
+		const root = template.content;
+		const forms = root.querySelectorAll('form[action="/services/timecontrol-new/"]');
+		const grids = root.querySelectorAll('.timecontrol_rs_table__wrapper');
+		if (forms.length !== 1 || grids.length !== 1) return null;
+		const form = forms[0], grid = grids[0];
+		const field = name => form.querySelector('input[name="' + name + '"]')?.getAttribute('value');
+		const users = Array.from(form.querySelectorAll('input[name="user_id[]"][checked]'));
+		if (field('date_from') !== date || field('date_to') !== date || field('task_id')?.trim() ||
+			!users.length || users.some(input => input.getAttribute('value') !== userId) ||
+			form.querySelector('input[checked]:not([name="user_id[]"]):not([name="period"])')) return null;
+		const totals = grid.querySelector('.timecontrol_rs_table_1')?.children;
+		const daily = grid.querySelector('.timecontrol_rs_table_2')?.children;
+		if (!totals || totals.length < 2 || totals.length !== daily?.length || !totals[0].matches('.main-grid-row-head') ||
+			!daily[0].matches('.main-grid-row-head') || daily[0].children.length !== 1 || daily[0].textContent.trim() !== date) return null;
+		const duration = cell => {
+			const text = cell.textContent.trim();
+			if (text === '—') return 0;
+			const match = /^(\d{1,4})\s*:\s*([0-5]\d)$/.exec(text);
+			return match ? (Number(match[1]) * 60 + Number(match[2])) * 60 : NaN;
+		};
+		let total = 0, sum = 0;
+		const tasks = [], ids = new Set();
+		for (let i = 1; i < totals.length; i++) {
+			const row = totals[i], day = daily[i], cells = row.children;
+			const kind = i === 1 ? '.user_row' : '.userTaskList';
+			if (!row.matches(kind) || !day.matches(kind) || cells.length !== 4 || day.children.length !== 1) return null;
+			const seconds = duration(cells[3]);
+			if (seconds !== duration(day.children[0])) return null;
+			if (i === 1) {
+				if (cells[1].querySelector('a')?.getAttribute('href') !== '/company/personal/user/' + userId + '/') return null;
+				total = seconds;
+				continue;
+			}
+			const link = cells[2].querySelector('a');
+			const match = /^\/workgroups\/group\/(\d*)\/tasks\/task\/view\/([1-9]\d*)\/?$/.exec(link?.getAttribute('href'));
+			if (!match || ids.has(match[2]) || !Number.isSafeInteger(Number(match[2]))) return null;
+			const groupId = match[1] || '0', taskId = match[2];
+			if (cells[0].querySelector('a')?.getAttribute('href') !== '/workgroups/group/' + match[1] + '/tasks/') return null;
+			ids.add(taskId);
+			tasks.push({ taskId, groupId, seconds, title:link.textContent.replace(/\s+/g,' ').trim().slice(0,1000) });
+			sum += seconds;
+		}
+		return sum === total ? tasks : null;
+	}
+
 	function aggregateElapsedItems(items = []) {
 		const normalized = items.map(normalizeElapsedItem);
 		const days = new Map();
@@ -989,6 +1041,7 @@
 		calendarTimestamp,
 		buildElapsedRequestParams,
 		extractElapsedItems,
+		parseDailyReport,
 		normalizeElapsedItem,
 		aggregateElapsedItems,
 		replaceElapsedTasks,

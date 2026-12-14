@@ -8,6 +8,7 @@ const injected=source.replace('\tasync function boot() {',`\tasync function boot
  window.liveRules={items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,
  seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),get:_getDialogRecentMeta,
  apply:_applyDialogAutomation,open:_openDialogAutomation,
+ prime:(rows,age)=>_mergeDialogTaskCatalogRows(rows,{scope:_getDialogTimeIdentityScopeKey(),readAt:Date.now()-age,revisions:new Map()}),
  schedule:_scheduleDialogAutomation,tickets:_dialogAutomationTickets,select:_setDialogControlNativeActiveFolderId};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),results=[];
 async function scenario(name,run){
@@ -175,6 +176,122 @@ try{
   assert.deepEqual(check,[true,false,false,'folder:live-a']);
   await page.evaluate(()=>{liveTaskRecords['88054'].auditorsData={7:{ID:7}};liveEmit('88054');});
   await placed(page,'chat99054','folder:live-b');
+ });
+ for(const slow of [false,true]) await scenario('Warm review preserves selection and focus on a Pull burst, slow='+slow,async page=>{
+  await page.clock.install();
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   const task={id:'88064',chatId:'99064',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99064',task.id,'5');
+   liveTaskRecords[task.id]=task;
+   liveRules.prime([task],0);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveRules.open();
+  });
+  const card=page.locator('.pena-automation-ticket').filter({hasText:'№88064'});
+  const check=card.locator('.pena-automation-ticket-heading input');
+  const accept=card.getByRole('button',{name:'Подтвердить перенос'});
+  await check.check({timeout:2000});
+  await check.focus();
+  await page.clock.pauseAt(new Date(Date.now()+5000));
+  await page.clock.runFor(1500);
+  await check.focus();
+  await page.evaluate(()=>{
+   window.liveHold=true;window.progressSeen=false;
+   new MutationObserver(list=>{
+    if(document.querySelector('.pena-automation-ticket progress') || list.some(ch=>ch.target.matches?.('progress')))progressSeen=true;
+   }).observe(document.body,{subtree:true,childList:true,attributeFilter:['role']});
+   for(let i=0;i<5;i++)liveEmit('88064');
+  });
+  await page.clock.runFor(slow?550:280);
+  assert.equal(await page.evaluate(()=>liveHeld.length),1);
+  if(slow)await card.getByRole('progressbar').waitFor({timeout:1200});
+  else {
+   assert.equal(await accept.isEnabled({timeout:450}),false);
+   assert.equal(await check.isEnabled(),false);
+  }
+  await page.evaluate(()=>{liveHold=false;liveHeld.shift()();});
+  await page.clock.resume();
+  await page.waitForFunction(()=>document.querySelector('.pena-automation-ticket-heading input:enabled:checked'),null,{timeout:1800});
+  assert.equal(await check.evaluate(input=>input===document.activeElement),true);
+  assert.equal(await page.evaluate(()=>progressSeen),slow);
+  assert.deepEqual(await page.evaluate(()=>liveRequests),['88064']);
+  assert.equal(await accept.isEnabled(),true);
+  await accept.click();
+  await placed(page,'chat99064','folder:live-b');
+ });
+
+ for(const opened of [false,true]) await scenario('Warm review stays actionable across the two-minute boundary, open='+opened,async page=>{
+  await page.clock.install();
+  await page.evaluate(opened=>{
+   liveConfigure(false);
+   const task={id:'88061',chatId:'99061',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99061','88061','5');
+   liveTaskRecords[task.id]=task;
+   liveRules.prime([task],0);
+   liveRules.schedule();
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   if(opened)liveRules.open();
+  },opened);
+  await page.waitForTimeout(550);
+  const card=page.locator('.pena-automation-ticket').filter({hasText:'№88061'});
+  const accept=card.getByRole('button',{name:'Подтвердить перенос'});
+  if(opened)await accept.waitFor({timeout:2000});
+  await page.clock.fastForward(109000);
+  await page.waitForTimeout(1350);
+  await page.evaluate(()=>{window.liveListHold=true;});
+  await page.clock.fastForward(11000);
+  const data=await page.evaluate(opened=>{
+   if(!opened)liveRules.open();else document.dispatchEvent(new Event('pena-automation-facts-changed'));
+   return [liveListRequests.filter(ids=>ids.includes('88061')).length,Date.now()-liveRules.get('chat99061').taskCatalogFetchedAt];
+  },opened);
+  await card.waitFor({timeout:1600});
+  assert.equal(await card.getByRole('progressbar').count(),0,'An unchanged proposal should already be verified. Reads, age: '+data);
+  assert.equal(await accept.isEnabled(),true);
+  assert.equal(data[0],1);assert.ok(data[1]<20000);
+  assert.deepEqual(await page.evaluate(()=>liveRequests),[]);
+  await accept.click();
+  await placed(page,'chat99061','folder:live-b');
+ });
+ await scenario('Warm review uses a normal batch before opening and protects an actual removal',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   for(let i=0;i<70;i++)liveSeed('chat'+(99200+i),String(88200+i));
+   const task={id:'88062',chatId:'99062',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99062',task.id,'5');
+   liveRules.prime([task],110000);
+   liveTaskRecords[task.id]={...task,createdBy:'45',responsibleId:'19',accomplices:[],auditors:[]};
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveRules.schedule();
+  });
+  await page.waitForFunction(()=>liveListRequests.length>0,null,{timeout:3500});
+  const batch=await page.evaluate(()=>liveListRequests[0]);
+  assert.ok(batch.includes('88062')&&batch.length===50&&new Set(batch).size===50);
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem(liveRules.key('tasks')+'.review')).records.chat99062?.participation?.notice,null,{timeout:3000});
+  await page.evaluate(()=>liveRules.open());
+  await page.locator('.pena-automation-notice').filter({hasText:'№88062'}).waitFor({timeout:1800});
+  assert.equal(await page.locator('.pena-automation-ticket').filter({hasText:'№88062'}).count(),0);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99062').folderId),'folder:live-a');
+ });
+ await scenario('Warm review never extends expired evidence after a failed early request',async page=>{
+  await page.clock.install();
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   const task={id:'88063',chatId:'99063',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99063',task.id,'5');
+   liveRules.prime([task],110000);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveRules.schedule();
+  });
+  await page.waitForFunction(()=>liveListRequests.some(ids=>ids.includes('88063')),null,{timeout:3500});
+  await page.waitForTimeout(350);
+  await page.clock.fastForward(11000);
+  await page.evaluate(()=>liveRules.open());
+  const card=page.locator('.pena-automation-ticket').filter({hasText:'№88063'});
+  await card.getByText(/Повторим/).waitFor({timeout:2000});
+  assert.equal(await card.locator('button,input').count(),0);
+  assert.equal(await page.evaluate(()=>liveListRequests.filter(ids=>ids.includes('88063')).length),1);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99063').folderId),'folder:live-a');
  });
  await scenario('Review progress prioritizes an expired ticket and retries a missing row',async page=>{
   await page.clock.install();
