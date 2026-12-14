@@ -5832,7 +5832,7 @@
 				restDialogId: _normalizeDialogControlRestDialogId(id),
 				timeTrackingEnabled,
 				automationFacts: changedAfterRead ? previous.automationFacts : window.__PENA_NATIVE_CATALOG__.taskAutomationSnapshot(task),
-				taskCatalogFetchedAt: changedAfterRead ? previous.taskCatalogFetchedAt : fetchedAt,
+				taskCatalogFetchedAt: changedAfterRead ? previous.taskCatalogFetchedAt : (automationEvidence?.readAt || fetchedAt),
 				availability: previous.availability === 'unavailable' ? 'unavailable' : 'available',
 				fetchedAt
 			});
@@ -14006,9 +14006,10 @@ if (_presetChannel) {
 	function _dialogAutomationParticipation(user, item, facts, record, fetchedAt) {
 		const prior = record?.participation;
 		if (prior && prior.taskId !== String(item.taskId || '')) return null;
-		const member = window.__PENA_NATIVE_CATALOG__.taskParticipation(facts,user);
-		if (prior?.at && !(fetchedAt >= prior.at) && prior.member !== member) return null;
-		if (member === null && !prior && String(facts?.status) !== '5') return undefined;
+		if (prior?.at && !(fetchedAt >= prior.at)) return null;
+		const model = window.__PENA_NATIVE_CATALOG__;
+		const member = model.taskParticipation(facts,user);
+		if (member === null && !prior && !model.isCompletedTask(facts)) return undefined;
 		return member;
 	}
 	function _dialogAutomationEvaluator(model, rules, mode, folderIds, fields) {
@@ -14127,11 +14128,15 @@ if (_presetChannel) {
 					else awaitingRefresh.add(item.id);
 					continue;
 				}
-				if (!previewRules && taskId && member !== undefined && record?.participation?.member !== member) {
+				if (!previewRules && taskId && member !== undefined) {
 					const previous = record?.participation;
-					record ||= reviews[item.id] = {};
-					record.participation = {taskId,member,at};
-					if (previous?.member === true && !member) record.participation.notice = now;
+					if (previous?.member === member) {
+						if (at > previous.at) previous.at = at;
+					} else {
+						record ||= reviews[item.id] = {};
+						record.participation = {taskId,member,at};
+						if (previous?.member === true && !member) record.participation.notice = now;
+					}
 				}
 				if (member === false) {
 					if (record) record.ticket = null;

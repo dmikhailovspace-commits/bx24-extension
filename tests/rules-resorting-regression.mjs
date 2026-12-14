@@ -39,7 +39,7 @@ check('Four roles, expanded user cards and malformed participant lists',()=>{
 });
 check('A completed task needs confirmed participation even with auto, a root item or a first assignment',()=>{
  for(const auto of [false,true])for(const folderId of ['', 'folder:a'])for(const awaitingFirstRule of [false,true]){
-  for(const facts of [outside,{status:'5'},{...outside,auditors:null},{...outside,accomplices:[null]}]){
+  for(const facts of [outside,{status:'5'},{status:' 5 '},{status:'５'}, {status:5},{...outside,auditors:null},{...outside,accomplices:[null]}]){
    const f=fixture();f.config(auto,[doneRule]);Object.assign(f.item,{folderId,awaitingFirstRule});
    f.metas.get('chat1').automationFacts=facts;assert.equal(f.apply(),0);
    assert.equal(f.item.folderId,folderId);assert.equal(f.tickets().length,0);
@@ -74,6 +74,20 @@ check('A stale view cannot restore participation, move a removed user or clear t
   assert.equal(f.tickets().length,0);assert.equal(f.item.folderId,'folder:a');
  }
  meta.taskCatalogFetchedAt=now;assert.equal(f.apply(),1);assert.equal(participation().member,true);assert.ok(!participation().notice);
+});
+check('Repeated confirmations still fence an older result from another tab in both directions',()=>{
+ for(const initial of [true,false]){
+  const f=fixture(),meta=f.metas.get('chat1'),now=Date.now();
+  const member={...outside,createdBy:7},state=()=>JSON.parse(f.storage.get(f.key+'.review')).records.chat1.participation;
+  f.config(false,[doneRule]);meta.automationFacts=member;meta.taskCatalogFetchedAt=now-40000;f.apply();
+  if(!initial){meta.automationFacts=outside;meta.taskCatalogFetchedAt=now-30000;f.apply();}
+  const notice=state().notice;
+  meta.taskCatalogFetchedAt=now-10000;f.apply();
+  assert.equal(state().at,now-10000);
+  f.config(true,[doneRule]);meta.automationFacts=initial?outside:member;meta.taskCatalogFetchedAt=now-20000;
+  assert.equal(f.apply(),0);assert.equal(state().member,initial);assert.equal(state().notice,notice);
+  assert.equal(f.item.folderId,'folder:a');assert.equal(f.tickets().length,0);
+ }
 });
 check('Reusing the same chat for a different task cannot manufacture a loss of role',()=>{
  const f=fixture(),meta=f.metas.get('chat1');

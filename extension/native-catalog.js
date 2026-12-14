@@ -549,6 +549,9 @@
 		if (dialogId) facts.kind = /^user\d+$/i.test(dialogId) ? 'personal' : 'group';
 		return facts;
 	}
+	function isCompletedTask(facts) {
+		return normalizeText(facts?.status) === '5';
+	}
 	function taskParticipation(facts, userId) {
 		if (typeof userId !== 'string' || userId[0] === '0') userId = normalizeAutomationId(userId);
 		if (!facts || !userId) return null;
@@ -792,7 +795,7 @@
 
 	return Object.freeze({
 		sortingTransfer, sortingTransferAsync, mergeSortingTransfer,
-		automationFields, taskAutomationFacts, taskAutomationSnapshot, taskParticipation, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
+		automationFields, taskAutomationFacts, taskAutomationSnapshot, taskParticipation, isCompletedTask, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
 		createPlacementIndex, parseNativeRank,
 		buildIndex,
 		mergeRecentItems,
