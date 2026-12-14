@@ -31,6 +31,14 @@ if ($Versions.Count -ne 1) {
     throw "Release versions diverge: $($Versions -join ', ')"
 }
 
+$ContentSource = Get-Content -LiteralPath (Join-Path $ProjectRoot 'extension\content.js') -Raw -Encoding UTF8
+$NotesMatch = [regex]::Match($ContentSource, '(?s)const\s+_releaseNotes\s*=\s*(\[.*?\])\s*;')
+if (-not $NotesMatch.Success) { throw 'Installed release notes missing in extension/content.js' }
+$Notes = ConvertFrom-Json -InputObject $NotesMatch.Groups[1].Value
+if ($Notes.Count -ne $Update.release_notes.Count -or ($Notes -join [char]0) -cne ($Update.release_notes -join [char]0)) {
+    throw 'Installed release notes in extension/content.js differ from update.json'
+}
+
 $Version = [string]$Manifest.version
 $SuiteCount = [regex]::Matches($TestRunner, "'[^']+\.mjs'").Count
 $RuntimeCount = @($Update.extension_files).Count

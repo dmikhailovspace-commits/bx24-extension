@@ -450,6 +450,7 @@ try {
     'update.json',
     'extension/manifest.json',
     'extension/injected.js',
+    'extension/content.js',
     'installers/windows/setup.iss',
     'tests/run-all-regressions.mjs',
     'tools/update-project-context.ps1'
@@ -471,7 +472,7 @@ try {
     read('PROJECT_CONTEXT.md').replace(/\r\n/g, '\n'),
     'utf8'
   );
-  const contextCheck = spawnSync(
+  const checkContext = () => spawnSync(
     'powershell.exe',
     [
       '-NoProfile',
@@ -488,11 +489,16 @@ try {
       timeout: 30_000
     }
   );
+  const contextCheck = checkContext();
   assert.equal(
     contextCheck.status,
     0,
     `LF checkout makes PROJECT_CONTEXT.md stale: ${contextCheck.stderr || contextCheck.stdout}`
   );
+  writeFileSync(join(contextProject,'update.json'),JSON.stringify({...update,release_notes:['stale']}),'utf8');
+  const staleNotes = checkContext();
+  assert.notEqual(staleNotes.status,0);
+  assert.match(staleNotes.stderr,/Installed release notes in extension\/content\.js differ/);
 
   const localAppData = join(tempRoot, 'LocalAppData');
   const installDir = join(localAppData, 'PENA Agency', 'Extension');
