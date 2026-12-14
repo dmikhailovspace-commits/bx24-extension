@@ -82,6 +82,10 @@ try {
   assert.deepEqual((await worker.evaluate(()=>chrome.scripting.getRegisteredContentScripts()))[0].matches,[`${origin}/*`]);
   await context.route('https://**/*',route=>{
     const url = new URL(route.request().url());
+    if(url.origin===origin && url.pathname==='/services/timecontrol-new/' && route.request().method()==='GET' &&
+       url.searchParams.get('user_id[]')==='7' && url.searchParams.get('date_from')===url.searchParams.get('date_to')) {
+      return route.fulfill({contentType:'text/html',body:'<!doctype html><main>Модуль недоступен</main>'});
+    }
     if(url.hostname==='cdn.example.test') return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" rx="20" fill="#dcece3"/><path d="M13 15h14M13 21h10M13 27h6" stroke="#568772" stroke-width="2" stroke-linecap="round"/></svg>'});
     if(url.origin!==origin || url.pathname!=='/online/') return route.abort();
     return route.fulfill({contentType:'text/html',headers:{'content-security-policy':"script-src 'nonce-demo'; object-src 'none'; style-src 'unsafe-inline'; img-src data: https://cdn.example.test chrome-extension:; font-src chrome-extension:"},body:fixture});

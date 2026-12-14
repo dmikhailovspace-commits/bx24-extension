@@ -94,6 +94,10 @@ try {
     await p.locator('.pena-native-time-button').click({timeout:2000});
     await p.locator('.pena-native-time-panel:not(.--read-blocked) .pena-native-time-total-value').getByText('1 ч 30 мин').waitFor({timeout:2200});
     const shown=Date.now()-start;
+    await p.waitForFunction(()=>{
+      const rect=document.querySelector('.pena-native-time-panel').getBoundingClientRect();
+      return rect.left>=0 && rect.top>=0 && rect.right<=innerWidth && rect.bottom<=innerHeight;
+    },null,{timeout:2000});
     await p.locator('.pena-native-time-panel').screenshot({animations:'disabled',path:'tests/artifacts/time-day-report-summary.png'});
     const toggle=p.locator('.pena-native-time-tracked-toggle');
     if(await toggle.getAttribute('aria-expanded')==='false')await toggle.click();
