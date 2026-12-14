@@ -36,9 +36,10 @@ const source=readFileSync(new URL('../extension/injected.js',import.meta.url),'u
   if (notify) notify(window.timeProbe.readWork());
   return result;
  };`).replace(
- '\tasync function _loadDialogTimeRange(range = _dialogTimeRange, { force = false, bootstrap = null } = {}) {',
- '\tasync function _loadDialogTimeRange(range = _dialogTimeRange, { force = false, bootstrap = null } = {}) {\n window.timeRangeLoadStarts = (window.timeRangeLoadStarts || 0) + 1; (window.timeRangeLoadTrace ||= []).push({at:Date.now(),stack:new Error().stack});'
+ /\tasync function _loadDialogTimeRange\([^\n]*\) \{/,
+ '$&\n window.timeRangeLoadStarts = (window.timeRangeLoadStarts || 0) + 1; (window.timeRangeLoadTrace ||= []).push({at:Date.now(),stack:new Error().stack});'
  );
+assert.ok(source.includes('window.timeRangeLoadTrace ||='), 'Instrument the production time loader before measuring catalog reads');
 await page.route('**/extension/injected.js*',route=>route.fulfill({status:200,contentType:'application/javascript',body:source}));
 try {
  await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=tasks');
