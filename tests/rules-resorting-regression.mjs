@@ -22,6 +22,73 @@ function fixture(mode='tasks'){
  return {items,item:items[2],metas,storage,key,scope,config,quota:value=>quota=value,placementSaved:value=>placementSaved=value,enabled:value=>enabled=value,api:context.api,apply:()=>context.api.apply(mode,items),tickets:()=>context.api.tickets(mode)};
 }
 function check(name,run){try{run();results.push({name,passed:true});console.log('PASS '+name);}catch(error){results.push({name,passed:false,error:error.stack});console.error('FAIL '+name+'\n'+error.stack);}}
+const outside={createdBy:'18',responsibleId:'42',accomplices:[],auditors:[],status:'5',title:'Alpha'};
+const doneRule={...titleRule,conditions:[{field:'status',op:'eq',value:'5'}]};
+check('Four roles, expanded user cards and malformed participant lists',()=>{
+ const role=task=>model.taskParticipation(model.taskAutomationSnapshot(task),'7');
+ assert.equal(role(outside),false);
+ for(const patch of [{createdBy:'0007'},{responsibleId:7},{auditors:[{ID:'007'}]},{accomplices:[7]}])assert.equal(role({...outside,...patch}),true);
+ assert.equal(role({creator:{id:7}}),true);
+ assert.equal(role({responsible:{ID:7}}),true);
+ assert.equal(role({auditorsData:{7:{id:7}}}),true);
+ assert.equal(role({CREATED_BY:18,RESPONSIBLE_ID:42,accomplicesData:{},auditorsData:[]}),false);
+ for(const key of ['responsibleId','createdBy','auditors','accomplices']){
+  const task={...outside};delete task[key];assert.equal(role(task),null);
+  for(const value of [null,'',{},[{name:'Unknown'}],0])assert.equal(role({...task,[key]:value}),null);
+ }
+});
+check('A completed task needs confirmed participation even with auto, a root item or a first assignment',()=>{
+ for(const auto of [false,true])for(const folderId of ['', 'folder:a'])for(const awaitingFirstRule of [false,true]){
+  for(const facts of [outside,{status:'5'},{...outside,auditors:null},{...outside,accomplices:[null]}]){
+   const f=fixture();f.config(auto,[doneRule]);Object.assign(f.item,{folderId,awaitingFirstRule});
+   f.metas.get('chat1').automationFacts=facts;assert.equal(f.apply(),0);
+   assert.equal(f.item.folderId,folderId);assert.equal(f.tickets().length,0);
+   assert.ok(!JSON.parse(f.storage.get(f.key+'.review')).records.chat1?.participation?.notice);
+  }
+ }
+});
+check('Losing one role is not removal; only loss of the last role withdraws a live ticket',()=>{
+ const f=fixture(),meta=f.metas.get('chat1');f.config(false,[doneRule]);
+ for(const role of [{createdBy:7},{responsibleId:7},{accomplices:['7']},{auditors:[7]}]){
+  meta.automationFacts={...outside,...role};f.apply();assert.equal(f.tickets().length,1);
+ }
+ f.config(true,[doneRule]);meta.automationFacts={...outside,auditors:[{}]};assert.equal(f.apply(),0);
+ const state=()=>JSON.parse(f.storage.get(f.key+'.review')).records.chat1.participation;
+ assert.ok(!state().notice);assert.equal(f.tickets().length,0);
+ meta.automationFacts=outside;assert.equal(f.apply(),0);assert.ok(state().notice);
+ const notice=state().notice;f.apply();assert.equal(state().notice,notice);
+ meta.automationFacts={title:'Alpha',status:'3'};f.config(true,[titleRule]);assert.equal(f.apply(),0);
+ meta.automationFacts={...outside,createdBy:7};assert.equal(f.apply(),1);assert.ok(!state().notice);
+});
+check('A stale view cannot restore participation, move a removed user or clear the notice',()=>{
+ const f=fixture(),meta=f.metas.get('chat1'),now=Date.now();
+ const participation=()=>JSON.parse(f.storage.get(f.key+'.review')).records.chat1.participation;
+ f.config(false,[doneRule]);meta.automationFacts={...outside,createdBy:7};meta.taskCatalogFetchedAt=now-300;
+ f.apply();assert.equal(f.tickets().length,1);
+ meta.automationFacts=outside;meta.taskCatalogFetchedAt=now-200;
+ assert.equal(f.tickets().length,0);
+ f.apply();const notice=participation().notice;assert.ok(notice);
+ f.config(true,[doneRule]);meta.automationFacts={...outside,auditors:['7']};
+ for(const at of [now-300,undefined]){
+  meta.taskCatalogFetchedAt=at;assert.equal(f.apply(),0);assert.equal(participation().notice,notice);
+  assert.equal(f.tickets().length,0);assert.equal(f.item.folderId,'folder:a');
+ }
+ meta.taskCatalogFetchedAt=now;assert.equal(f.apply(),1);assert.equal(participation().member,true);assert.ok(!participation().notice);
+});
+check('Reusing the same chat for a different task cannot manufacture a loss of role',()=>{
+ const f=fixture(),meta=f.metas.get('chat1');
+ f.apply();assert.equal(f.tickets().length,1);
+ meta.taskId='2';meta.automationFacts=outside;f.config(true);assert.equal(f.apply(),0);
+ assert.equal(f.tickets().length,0);f.item.taskId='2';assert.equal(f.apply(),0);
+ const member=JSON.parse(f.storage.get(f.key+'.review')).records.chat1.participation;
+ assert.equal(member.taskId,'2');assert.equal(member.member,false);assert.ok(!member.notice);
+});
+check('Outsiders cannot match a title rule but normal chat sorting is unchanged',()=>{
+ for(const mode of ['tasks','chats']){
+  const f=fixture(mode);f.metas.get('chat1').automationFacts={...outside,status:'3'};
+  f.config(true);assert.equal(f.apply(),mode==='chats'?1:0);
+ }
+});
 check('Manual mode creates a proposal; enabling auto accepts it once and updates group',()=>{
  const f=fixture();assert.equal(f.apply(),0);assert.equal(f.tickets().length,1);assert.equal(f.item.folderId,'folder:a');
  f.config(true);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');assert.equal(f.item.segmentId,'group:b');assert.equal(f.tickets().length,0);assert.equal(f.apply(),0);
@@ -156,6 +223,7 @@ check('Concurrent status and unrelated rule changes preserve a previously applie
 check('An unrelated rule edit preserves pending and skipped removals, until a real destination wins',()=>{
  for(const skip of [false,true]){
   const f=fixture(),other={...titleRule,id:'other',folderId:'folder:a',conditions:[{field:'responsibleId',op:'eq',value:'8'}]};
+  f.metas.get('chat1').automationFacts.createdBy='7';
   f.config(true);f.apply();f.config(false);f.metas.get('chat1').automationFacts.title='Beta';f.apply();
   const state=JSON.parse(f.storage.get(f.key+'.review')),record=state.records.chat1;
   assert.equal(record.ticket.to,'');

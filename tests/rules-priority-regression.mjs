@@ -78,7 +78,7 @@ check('A skipped proposal reopens when reordered rules choose a different destin
  assert.equal(f.item.folderId,'manual');assert.equal(f.tickets().length,1);assert.equal(f.tickets()[0][1].ticket.to,'folder:b');
 });
 check('Reordering lower rules with different input fields preserves a skipped proposal',()=>{
- const f=fixture();f.item.folderId='manual';Object.assign(f.metas.get('chat1').automationFacts,{responsibleId:'8',status:'5'});
+ const f=fixture();f.item.folderId='manual';Object.assign(f.metas.get('chat1').automationFacts,{createdBy:'7',responsibleId:'8',status:'5'});
  const responsible=rule('responsible','folder:b',[eq('responsibleId','7')]),status=rule('status','folder:b',[eq('status','3')]);
  f.rules([alphaA,responsible,status]);f.apply();f.skip();
  f.rules([alphaA,status,responsible]);f.apply();assert.equal(f.tickets().length,0,'Facts object key order cannot invalidate a skipped proposal');

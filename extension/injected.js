@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.30';
+	window.__ANITREC_RUNNING__ = '9.0.31';
 
-	const VER = '9.0.30';
+	const VER = '9.0.31';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -13313,17 +13313,18 @@ if (_presetChannel) {
 		if (!scope) return;
 		const taskKey = scope+':'+id;
 		_dialogAutomationTaskRevisions.set(taskKey,(_dialogAutomationTaskRevisions.get(taskKey)||0)+1);
-		const patch = window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(fields);
-		const metas = _getDialogRecentUniqueMeta().filter(meta=>String(meta.taskId)===id);
-		for (const meta of metas) {
-			_setDialogRecentMeta(_dialogRecentMeta,{...meta,automationFacts:{...meta.automationFacts,...patch}});
+		// Never merge partial Pull changes with the previous participant list.
+		const patch = !invalidate && window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(fields);
+		let updated = false;
+		if (patch && Object.keys(patch).length) {
+			for (const meta of _getDialogRecentUniqueMeta()) {
+				if (String(meta.taskId)!==id) continue;
+				_setDialogRecentMeta(_dialogRecentMeta,{...meta,automationFacts:{...meta.automationFacts,...patch}});
+				updated = true;
+			}
 		}
-		if (metas.length && Object.keys(patch).length) _scheduleDialogRecentCacheWrite();
-		// Pull payloads are partial notifications, not complete task snapshots.
-		// Even a title in the event does not prove the old owner/status is current.
-		if (invalidate || !Object.keys(patch).length || !metas.length) {
-			_dialogAutomationDirtyTasks.set(taskKey,true);
-		}
+		if (updated) _scheduleDialogRecentCacheWrite();
+		else _dialogAutomationDirtyTasks.set(taskKey,true);
 		_dialogAutomationAttempts.delete(taskKey);
 		_dialogAutomationRetryDelays.delete(taskKey);
 		_scheduleDialogAutomation();
@@ -13903,7 +13904,11 @@ if (_presetChannel) {
 				}
 				if (!keepRecord && journal.factsOrderVersion===2) continue;
 				try {
-					if (keepRecord && !keepRecord(record)) {delete reviews[id];continue;}
+					if (keepRecord && !keepRecord(record)) {
+						if (record.participation) reviews[id]={participation:record.participation};
+						else delete reviews[id];
+						continue;
+					}
 					if (journal.factsOrderVersion===2) continue;
 					if(record.factsSig)record.factsSig=canonicalFacts(record.factsSig);
 					for(const [owner,key] of [[record,'dismissedSig'],[record.ticket,'signature']])if(owner?.[key]){
@@ -13978,6 +13983,7 @@ if (_presetChannel) {
 	}
 	function _dialogAutomationSourceMissing(item,mode,meta = _getDialogRecentMeta(item.id),aliases = null,scope = null) {
 		if (!meta || _isDialogControlItemUnavailable(item,meta)) return true;
+		if (mode==='tasks' && item.taskId && meta.taskId && String(item.taskId)!==String(meta.taskId)) return true;
 		if (mode==='tasks' && item.taskId && (aliases || _dialogAutomationAliases()).has(String(item.taskId)) &&
 			_dialogAutomationVerifiedTasks.get((scope ?? _getDialogTimeIdentityScopeKey())+':'+item.taskId)?.id !== item.id) return true;
 		if (!item.importAwaitingSource) return false;
@@ -13993,6 +13999,17 @@ if (_presetChannel) {
 		}
 		if (mode==='chats' && meta.taskId) return true;
 		return !meta.displayTitle && !meta.automationFacts?.title;
+	}
+	function _dialogAutomationUser(scope) {
+		return /~([1-9]\d*)$/.exec(scope)?.[1] || '';
+	}
+	function _dialogAutomationParticipation(user, item, facts, record, fetchedAt) {
+		const prior = record?.participation;
+		if (prior && prior.taskId !== String(item.taskId || '')) return null;
+		const member = window.__PENA_NATIVE_CATALOG__.taskParticipation(facts,user);
+		if (prior?.at && !(fetchedAt >= prior.at) && prior.member !== member) return null;
+		if (member === null && !prior && String(facts?.status) !== '5') return undefined;
+		return member;
 	}
 	function _dialogAutomationEvaluator(model, rules, mode, folderIds, fields) {
 		const decisions = fields.includes('deadline') ? null : new Map();
@@ -14043,7 +14060,8 @@ if (_presetChannel) {
 		const reviews = _dialogAutomationReviewRecords(before,rulesSig,model);
 		const last = _dialogAutomationReviewed.get(mode);
 		const sameRules = last?.key === reviewKey && last.rulesSig === rulesSig;
-		const visible = new Map(), checking = new Set(), awaitingRefresh = new Set(), now = Date.now();
+		const visible = new Map(), checking = new Set(), awaitingRefresh = new Set(), notices = new Map(), now = Date.now();
+		const user = mode === 'tasks' ? _dialogAutomationUser(scope) : '';
 		// During a refresh only a proposal already verified in this window may stay visible.
 		const hold = item => {
 			const record = reviews[item.id], ticket = record?.ticket;
@@ -14093,6 +14111,36 @@ if (_presetChannel) {
 				awaitingRefresh.add(item.id);
 				hold(item);
 				continue;
+			}
+			if (user) {
+				const taskId = String(item.taskId || '');
+				let record = reviews[item.id];
+				if (record?.participation && record.participation.taskId !== taskId) {
+					delete reviews[item.id];
+					record = null;
+				}
+				const at = Number(meta.taskCatalogFetchedAt) || 0;
+				const member = _dialogAutomationParticipation(user,item,meta.automationFacts,record,at);
+				if (member === null) {
+					if (record) record.ticket = null;
+					if (!taskId) unresolved?.push(item);
+					else awaitingRefresh.add(item.id);
+					continue;
+				}
+				if (!previewRules && taskId && member !== undefined && record?.participation?.member !== member) {
+					const previous = record?.participation;
+					record ||= reviews[item.id] = {};
+					record.participation = {taskId,member,at};
+					if (previous?.member === true && !member) record.participation.notice = now;
+				}
+				if (member === false) {
+					if (record) record.ticket = null;
+					if (record?.participation?.notice) {
+						const title = meta.automationFacts.title || meta.displayTitle || item.title || item.id;
+						notices.set(item.id,{taskId,title,notice:record.participation.notice});
+					}
+					continue;
+				}
 			}
 			const facts = _dialogAutomationFacts(item,factFields,meta);
 			const { factsSig, decision } = evaluate(facts);
@@ -14160,10 +14208,10 @@ if (_presetChannel) {
 				_dialogAutomationStorageErrors.set(_dialogAutomationKey(mode),'Не удалось сохранить размещение. Проверьте свободное место в хранилище браузера.');
 				return 0;
 			}
-			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,checking,awaitingRefresh});
+			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : ''});
 			if (visible.size) _cacheDialogAutomationTickets(mode,reviewKey,after,rulesSig,reviews,reviewIds);
 			else _dialogAutomationTickets._parsed?.delete(mode);
-			if (after!==before || !sameRules || last.visible.size!==visible.size || last.checking.size!==checking.size ||
+			if (after!==before || !sameRules || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
 				(checking.size && [...checking].some(id=>!last.checking.has(id))))
 				document.dispatchEvent(new Event('pena-automation-review-changed'));
 		}
@@ -14199,23 +14247,35 @@ if (_presetChannel) {
 				if (verified.visible.has(item.id)) items.set(item.id,item);
 			}
 			const result = [], aliases = mode === 'tasks' ? _dialogAutomationAliases() : null;
+			const user = mode === 'tasks' ? _dialogAutomationUser(_getDialogTimeIdentityScopeKey()) : '';
 			for (const entry of parsed.entries) {
 				const [id,record] = entry, ticket = record.ticket, item = items.get(id);
 				if (verified.visible.get(id) !== ticket.signature || (!includeChecking && verified.checking.has(id))) continue;
 				if (!item?.folderId || ticket.from !== item.folderId || ticket.to === item.folderId || locks.has(id) ||
 					_dialogAutomationSourceMissing(item,mode,undefined,aliases)) continue;
+				if (user && !verified.checking.has(id)) {
+					const meta = _getDialogRecentMeta(id);
+					const member = _dialogAutomationParticipation(user,item,meta?.automationFacts,record,meta?.taskCatalogFetchedAt);
+					if (member === null || member === false) continue;
+				}
 				result.push(entry);
 				if (firstOnly) break;
 			}
 			return result;
 		} catch { return []; }
 	}
+	function _dialogAutomationNotices() {
+		const reviewed = _dialogAutomationReviewed.get('tasks');
+		if (!reviewed?.notices.size || reviewed.key !== _dialogAutomationKey('tasks')+'.review' ||
+			localStorage.getItem(reviewed.key) !== reviewed.noticeRaw) return null;
+		return reviewed.notices;
+	}
 	function _hasDialogAutomationTickets() {
-		return ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,true,true).length > 0);
+		return !!_dialogAutomationNotices() || ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,true,true).length > 0);
 	}
 	function _setDialogRulesButtonState(button, pending) {
 		button.classList.toggle('--pending', pending);
-		button.title = pending ? 'Есть переносы для подтверждения' : 'Автосортировка диалогов по папкам';
+		button.title = pending ? (_dialogAutomationNotices() ? 'Есть уведомления в пересортировке' : 'Есть переносы для подтверждения') : 'Автосортировка диалогов по папкам';
 	}
 	function _syncDialogRulesButtons() {
 		const buttons = document.querySelectorAll('.pena-native-rules-button');
@@ -14741,13 +14801,19 @@ if (_presetChannel) {
 			const folders = new Set(items.filter(_isDialogControlFolder).map(item => item.id));
 			const rules = _readDialogAutomation(ticketMode);
 			const updates = new Map(), aliases = ticketMode === 'tasks' ? _dialogAutomationAliases() : null;
+			const user = ticketMode === 'tasks' ? _dialogAutomationUser(scope) : '';
 			for (const entry of entries) {
 				const {id,ticket} = entry, item = byId.get(id), record = state.records?.[id];
 				if (!item || (accept && entry.lock.checked) || locks.has(id) || _dialogAutomationSourceMissing(item,ticketMode,undefined,aliases,scope) ||
 					!item.folderId || item.folderId !== ticket.from || item.folderId === ticket.to ||
 					state.rulesSig !== entry.rulesSig || JSON.stringify(record?.ticket) !== JSON.stringify(ticket)) continue;
 				if (_dialogAutomationDirtyTasks.has(scope+':'+item.taskId) || _dialogAutomationNeedsRefresh(item,ticketMode)) { _scheduleDialogAutomation(); continue; }
-				const decision = model.automationDecision(rules,_dialogAutomationFacts(item),ticketMode,folders);
+				const facts = _dialogAutomationFacts(item);
+				if (user) {
+					const member = _dialogAutomationParticipation(user,item,facts,record,_getDialogRecentMeta(id)?.taskCatalogFetchedAt);
+					if (member === null || member === false) continue;
+				}
+				const decision = model.automationDecision(rules,facts,ticketMode,folders);
 				if (decision?.pending || (decision?.folderId || '') !== ticket.to) { _scheduleDialogAutomation(); continue; }
 				if (accept) {
 					const moved = {...item,folderId:ticket.to,automationHandled:true,automationRuleId:ticket.ruleId};
@@ -14789,6 +14855,30 @@ if (_presetChannel) {
 			}
 			_syncDialogRulesButtons();
 			return updates.size;
+		}
+		function drawRemovalNotice(id, notice, status) {
+			const card = node('article',null,tickets);
+			card.className = 'pena-automation-notice';
+			node('strong','№'+notice.taskId+' · '+notice.title,card);
+			node('p','Вы были удалены из задачи.',card);
+			button('Окей',card,()=>{
+				if (bulkBusy || !overlay.isConnected || key!==_dialogAutomationKey(mode)) return;
+				const reviewKey = _dialogAutomationKey('tasks')+'.review';
+				try {
+					const state = JSON.parse(localStorage.getItem(reviewKey)||'{}');
+					const current = state.records?.[id]?.participation;
+					if (current?.taskId === notice.taskId && current.notice === notice.notice && current.member === false) {
+						delete current.notice;
+						localStorage.setItem(reviewKey,JSON.stringify(state));
+					}
+				} catch {
+					status.textContent = 'Не удалось закрыть уведомление. Повторите попытку.';
+					return;
+				}
+				drawTickets();
+				_syncDialogRulesButtons();
+				if (!tickets.hidden) (tickets.querySelector('.pena-automation-notice button') || reviewTab).focus({preventScroll:true});
+			});
 		}
 		const drawTickets=(alreadyApplied=false)=>{
 			if(bulkBusy)return;
@@ -14872,6 +14962,12 @@ if (_presetChannel) {
 				const items=_getDialogControlItemsForMode(ticketMode);
 				if(!alreadyApplied)_applyDialogAutomation(ticketMode,items,null,null,true);
 				if(_dialogAutomationStorageErrors.has(_dialogAutomationKey(ticketMode)))autoStatus.textContent=_dialogAutomationStorageErrors.get(_dialogAutomationKey(ticketMode));
+				if (ticketMode==='tasks') {
+					for (const [id,notice] of _dialogAutomationNotices() || []) {
+						drawRemovalNotice(id,notice,autoStatus);
+						ticketCount++;
+					}
+				}
 				const pendingTickets = _dialogAutomationTickets(ticketMode,true);
 				if (!pendingTickets.length) continue;
 				const describeMove = _dialogAutomationFolderLabels(items, _getDialogControlSegments(ticketMode));
@@ -15225,12 +15321,19 @@ if (_presetChannel) {
 			const items=_getDialogControlItemsForMode(mode),folderMap=new Map(folders().map(folder=>[folder.id,folder.title])),folderIds=new Set(folderMap.keys());
 			const fields = [...new Set(rules.filter(rule=>rule.enabled).flatMap(rule=>rule.conditions.map(condition=>condition.field)))];
 			let evaluate = _dialogAutomationEvaluator(model,rules,mode,folderIds,fields);
+			const signature = JSON.stringify(_dialogAutomationSemanticRules(rules,model));
+			const records = _dialogAutomationReviewRecords(localStorage.getItem(key+'.review') || '',signature,model);
+			const scope = _getDialogTimeIdentityScopeKey(), aliases = mode === 'tasks' ? _dialogAutomationAliases() : null;
+			const user = mode === 'tasks' ? _dialogAutomationUser(scope) : '';
+			const participation = item => _dialogAutomationParticipation(user,item,factsFor(item),records[item.id],
+				freshPreview(item)?.readAt || _getDialogRecentMeta(item.id)?.taskCatalogFetchedAt);
 			if(mode==='tasks'){
-				const missing = [], aliases = _dialogAutomationAliases(), scope = _getDialogTimeIdentityScopeKey();
+				const missing = [];
 				for (const item of items) {
 					if (_isDialogControlFolder(item) || !/^\d+$/.test(String(item.taskId)) ||
 						_dialogAutomationSourceMissing(item,mode,undefined,aliases,scope)) continue;
-					if (stale(item) || evaluate(factsFor(item)).decision?.pending ||
+					const member = participation(item);
+					if (stale(item) || member===null || (member!==false && evaluate(factsFor(item)).decision?.pending) ||
 						(_dialogAutomationDirtyTasks.has(scope+':'+item.taskId) && !freshPreview(item))) missing.push(item);
 					if (missing.length === 10) break;
 				}
@@ -15251,12 +15354,14 @@ if (_presetChannel) {
 			if(!current())return;
 			const matches=[];let totalMatches=0,pending=0,distribute=0,confirm=0,unchanged=0,protectedCount=0,skipped=0,firstAssignments=0;
 			const locked=_dialogAutomationLocks(mode);
-			const signature = JSON.stringify(_dialogAutomationSemanticRules(rules,model));
-			const records = _dialogAutomationReviewRecords(localStorage.getItem(key+'.review') || '',signature,model);
-			const scope = _getDialogTimeIdentityScopeKey(), aliases = mode === 'tasks' ? _dialogAutomationAliases() : null;
 			for(const item of items){
 				if(_isDialogControlFolder(item)||_dialogAutomationSourceMissing(item,mode,undefined,aliases,scope))continue;
 				if(stale(item)||(_dialogAutomationDirtyTasks.has(scope+':'+item.taskId)&&!freshPreview(item))){pending++;continue;}
+				if (user) {
+					const member = participation(item);
+					if (member === false) continue;
+					if (member === null) { pending++; continue; }
+				}
 				const facts = factsFor(item);
 				const {decision,factsSig} = evaluate(facts);
 				if(decision?.pending){pending++;continue;}
@@ -15666,6 +15771,7 @@ if (_presetChannel) {
 				if (locks.has(item.id)) continue;
 				const snapshot=fetched.get(item.id), fresh=snapshot && snapshot.stamp===factStamp(item);
 				const facts=fresh?snapshot.facts:_dialogAutomationFacts(item);
+				if (mode==='tasks' && model.taskParticipation(facts,_dialogAutomationUser(_getDialogTimeIdentityScopeKey())) === false) continue;
 				const decision=model.automationDecision(rules,facts,mode,folderIds);
 				const dirty=mode==='tasks' && (_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId) || _dialogAutomationNeedsRefresh(item,mode) || _dialogAutomationSourceMissing(item,mode));
 				if (decision?.pending || (dirty && !fresh)) { pending.push(item); continue; }

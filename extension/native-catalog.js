@@ -549,6 +549,30 @@
 		if (dialogId) facts.kind = /^user\d+$/i.test(dialogId) ? 'personal' : 'group';
 		return facts;
 	}
+	function taskParticipation(facts, userId) {
+		if (typeof userId !== 'string' || userId[0] === '0') userId = normalizeAutomationId(userId);
+		if (!facts || !userId) return null;
+		let complete = true;
+		for (const field of ['createdBy','responsibleId']) {
+			const id = normalizeAutomationId(facts[field]);
+			if (id === userId) return true;
+			if (!id) complete = false;
+		}
+		for (const field of ['accomplices','auditors']) {
+			const people = facts[field];
+			if (!Array.isArray(people)) {
+				if (normalizeAutomationId(people) === userId) return true;
+				complete = false;
+				continue;
+			}
+			for (const person of people) {
+				const id = normalizeAutomationId(person);
+				if (id === userId) return true;
+				if (!id) complete = false;
+			}
+		}
+		return complete ? false : null;
+	}
 	function automationFactsSignature(facts) {
 		const entries=Object.entries(facts).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([field,value])=>{
 			if(value==null)return [field,value];
@@ -768,7 +792,7 @@
 
 	return Object.freeze({
 		sortingTransfer, sortingTransferAsync, mergeSortingTransfer,
-		automationFields, taskAutomationFacts, taskAutomationSnapshot, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
+		automationFields, taskAutomationFacts, taskAutomationSnapshot, taskParticipation, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
 		createPlacementIndex, parseNativeRank,
 		buildIndex,
 		mergeRecentItems,

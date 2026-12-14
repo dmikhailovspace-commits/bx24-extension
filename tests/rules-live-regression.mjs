@@ -47,7 +47,7 @@ async function scenario(name,run){
     {id:'live-b',enabled:true,folderId:'folder:live-b',match:'all',conditions:[{field:'status',op:'eq',value:'5'}]}
    ]}));
    window.liveSeed=(id,taskId,status='3')=>{
-    liveRules.seed({id,taskId,isTask:true,displayTitle:'Live task',automationFacts:{title:'Live task',status},availability:'available'});
+    liveRules.seed({id,taskId,isTask:true,displayTitle:'Live task',automationFacts:{title:'Live task',status,...(status==='5'?{createdBy:'7'}:{})},availability:'available'});
     liveRules.save('tasks',[...liveRules.items('tasks').filter(x=>x.id!==id),{id,taskId,title:'Live task',folderId:'folder:live-a',automationHandled:true}]);
    };
    liveConfigure();
@@ -60,7 +60,7 @@ try{
  for(const imported of [false,true]) await scenario('Pull before dialog metadata, imported='+imported,async page=>{
   await page.evaluate(imported=>{
    liveRules.save('tasks',[...liveRules.items('tasks'),{id:'chat99006',taskId:'88006',title:'Live task',folderId:'folder:live-a',automationHandled:true,importAwaitingSource:imported}]);
-   liveTaskRecords['88006']={id:'88006',chatId:'99006',title:'Live task',status:'5'};
+   liveTaskRecords['88006']={id:'88006',chatId:'99006',title:'Live task',createdBy:'7',status:'5'};
    liveEmit('88006');
   },imported);
   await placed(page,'chat99006','folder:live-b');
@@ -69,9 +69,9 @@ try{
  for(const pull of [false,true]) await scenario('One task with two imported chat IDs uses only the server chat, Pull='+pull,async page=>{
   await page.evaluate(pull=>{
    const rows=['chat99006','chat99007'].map(id=>({id,taskId:'88006',title:'Live task',folderId:'folder:live-a',automationHandled:true,importAwaitingSource:true}));
-   for (const row of rows) liveRules.seed({...row,isTask:true,displayTitle:row.title,automationFacts:{title:row.title,status:'5'},availability:'available'});
+   for (const row of rows) liveRules.seed({...row,isTask:true,displayTitle:row.title,automationFacts:{title:row.title,createdBy:'7',status:'5'},availability:'available'});
    liveRules.save('tasks',[...liveRules.items('tasks'),...rows]);
-   liveTaskRecords['88006']={id:'88006',chatId:'99006',title:'Live task',status:'5'};
+   liveTaskRecords['88006']={id:'88006',chatId:'99006',title:'Live task',createdBy:'7',status:'5'};
    if(pull)liveEmit('88006');else liveRules.schedule();
   },pull);
   await placed(page,'chat99006','folder:live-b');
@@ -100,7 +100,7 @@ try{
     const chat='chat'+(Number(id)+11000);
     liveSeed(chat,id,'5');
     liveRules.seed({...liveRules.get(chat),taskCatalogFetchedAt:Date.now()-7200000});
-    liveTaskRecords[id]={id,chatId:chat.slice(4),title:'Live task',status:id==='88031'?'3':'5'};
+    liveTaskRecords[id]={id,chatId:chat.slice(4),title:'Live task',createdBy:'7',status:id==='88031'?'3':'5'};
    }
    liveRules.schedule();
   },auto);
@@ -110,6 +110,71 @@ try{
   await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat99032')||liveRules.items('tasks').find(x=>x.id==='chat99032').folderId==='folder:live-b');
   assert.deepEqual(await state(),[['folder:live-a',false],[auto?'folder:live-b':'folder:live-a',!auto]]);
+ });
+ await scenario('Participation: only a former member sees a notice and it cannot be bulk accepted',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   window.removedTask={title:'Презентация для общего собрания',status:'5',createdBy:'18',responsibleId:'42',accomplices:[],auditors:[]};
+   for(const id of ['88051','88052','88053']){
+    const chatId=String(Number(id)+11000),chat='chat'+chatId;
+    liveSeed(chat,id);
+    const facts={...removedTask,status:'3',auditors:id==='88053'?[]:['7']};
+    liveRules.seed({...liveRules.get(chat),automationFacts:facts});
+    liveTaskRecords[id]={...removedTask,id,chatId,auditors:id==='88052'?['7']:[]};
+   }
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   for(const id of ['88051','88052','88053'])liveEmit(id,{STATUS:'5'});
+  });
+  await page.waitForFunction(()=>['99051','99052','99053'].every(chat=>liveRules.get('chat'+chat)?.automationFacts.status==='5')&&
+   JSON.parse(localStorage.getItem(liveRules.key('tasks')+'.review')).records.chat99051?.participation?.notice,null,{timeout:8500});
+  await page.evaluate(()=>liveRules.open());
+  const notice=page.locator('.pena-automation-notice'),ok=notice.getByRole('button',{name:'Окей',exact:true});
+  await ok.waitFor({timeout:3000});
+  assert.match(await notice.innerText(),/№88051.*Презентация/);
+  assert.match(await notice.innerText(),/Вы были удалены из задачи\./);
+  assert.equal(await notice.locator('input').count(),0);
+  const offers=page.locator('.pena-automation-ticket');
+  assert.equal(await offers.count(),1);
+  assert.match(await offers.innerText(),/№88052/);
+  await page.locator('.pena-automation-bulk input').check();
+  await page.getByRole('button',{name:'Подтвердить всё',exact:true}).click();
+  await placed(page,'chat99052','folder:live-b');
+  await offers.waitFor({state:'detached',timeout:3000});
+  assert.equal(await ok.count(),1);
+  assert.equal(await page.locator('.pena-automation-bulk').isVisible(),false);
+  await ok.click();
+  await notice.waitFor({state:'detached',timeout:3000});
+  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await page.evaluate(()=>{liveRules.apply('tasks',liveRules.items('tasks'));liveRules.open();});
+  assert.equal(await notice.count(),0);
+  await page.evaluate(()=>{liveTaskRecords['88051'].accomplices=['7'];liveEmit('88051');});
+  await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat99051'),null,{timeout:4500});
+  await page.evaluate(()=>{liveTaskRecords['88051'].accomplices=[];liveEmit('88051');});
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem(liveRules.key('tasks')+'.review')).records.chat99051?.participation?.notice,null,{timeout:4500});
+  await page.getByRole('tab',{name:/Пересортировка/}).click();
+  await ok.waitFor({timeout:3000});
+  assert.equal(await offers.count(),0);
+  await ok.click();
+  assert.deepEqual(await page.evaluate(()=>liveRules.items('tasks').filter(x=>['88051','88053'].includes(x.taskId)).map(x=>x.folderId)),['folder:live-a','folder:live-a']);
+ });
+ await scenario('Participation: an incomplete response cannot confirm completion or removal',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(true);
+   liveSeed('chat99054','88054');
+   liveRules.seed({...liveRules.get('chat99054'),automationFacts:{title:'Live task',status:'3',responsibleId:'7'}});
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveTaskRecords['88054']={id:'88054',chatId:'99054',title:'Live task',createdBy:'18',responsibleId:'42',status:'5',accomplices:[]};
+   liveEmit('88054',{AUDITORS:[],STATUS:'5'});
+  });
+  await page.waitForFunction(()=>liveRules.get('chat99054').automationFacts.status==='5',null,{timeout:8500});
+  const check=await page.evaluate(()=>{
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   const record=JSON.parse(localStorage.getItem(liveRules.key('tasks')+'.review')).records.chat99054;
+   return [record.participation.member,!!record.participation.notice,!!record.ticket,liveRules.items('tasks').find(x=>x.id==='chat99054').folderId];
+  });
+  assert.deepEqual(check,[true,false,false,'folder:live-a']);
+  await page.evaluate(()=>{liveTaskRecords['88054'].auditorsData={7:{ID:7}};liveEmit('88054');});
+  await placed(page,'chat99054','folder:live-b');
  });
  await scenario('Review progress prioritizes an expired ticket and retries a missing row',async page=>{
   await page.clock.install();
@@ -136,7 +201,7 @@ try{
   await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   await card.getByText(/Повторим/).waitFor({timeout:4000});
   assert.equal(await card.locator('button,input').count(),0);
-  await page.evaluate(()=>{liveTaskRecords['88031']={id:'88031',chatId:'99031',title:'Live task',status:'5'};});
+  await page.evaluate(()=>{liveTaskRecords['88031']={id:'88031',chatId:'99031',title:'Live task',createdBy:'7',status:'5'};});
   await page.clock.fastForward(61000);
   await card.getByRole('button',{name:'Подтвердить перенос'}).waitFor({timeout:6000});
   assert.equal(await bar.count(),0);
@@ -150,7 +215,7 @@ try{
    for(const id of ['88041','88042']){
     const chat=String(Number(id)+11000);
     liveSeed('chat'+chat,id,'5');
-    liveTaskRecords[id]={id,chatId:chat,title:'Live task',status:id==='88041'?'5':'3'};
+    liveTaskRecords[id]={id,chatId:chat,title:'Live task',createdBy:'7',status:id==='88041'?'5':'3'};
    }
    liveRules.apply('tasks',liveRules.items('tasks'));
    liveEmit('88041');liveEmit('88042');
@@ -190,7 +255,7 @@ try{
  });
  await scenario('quiet portal refreshes completed facts periodically without Pull',async page=>{
   await page.clock.install();
-  await page.evaluate(()=>{liveSeed('chat99007','88007');liveTaskRecords['88007']={id:'88007',chatId:'99007',status:'3'};liveRules.schedule();});
+  await page.evaluate(()=>{liveSeed('chat99007','88007');liveTaskRecords['88007']={id:'88007',chatId:'99007',createdBy:'7',status:'3'};liveRules.schedule();});
   await page.waitForFunction(()=>liveListRequests.some(ids=>ids.includes('88007')));
   await page.waitForTimeout(600);
   await page.evaluate(()=>{
@@ -206,7 +271,7 @@ try{
    liveConfigure(false);
    for(let i=0;i<65;i++){
     const taskId=String(88200+i),id='chat'+(99200+i);
-    liveSeed(id,taskId);liveTaskRecords[taskId]={id:taskId,chatId:id.slice(4),status:'5'};
+    liveSeed(id,taskId);liveTaskRecords[taskId]={id:taskId,chatId:id.slice(4),createdBy:'7',status:'5'};
    }
    localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(['chat99200']));
    liveRules.schedule();
@@ -217,7 +282,7 @@ try{
  });
  await scenario('failed background read preserves placement and retries with backoff',async page=>{
   await page.clock.install();
-  await page.evaluate(()=>{liveSeed('chat99008','88008');liveTaskRecords['88008']={id:'88008',chatId:'99008',status:'5'};liveListError={error:'TEMPORARY_ERROR'};liveRules.schedule();});
+  await page.evaluate(()=>{liveSeed('chat99008','88008');liveTaskRecords['88008']={id:'88008',chatId:'99008',createdBy:'7',status:'5'};liveListError={error:'TEMPORARY_ERROR'};liveRules.schedule();});
   await page.waitForFunction(()=>liveListRequests.some(ids=>ids.includes('88008')));
   await page.waitForTimeout(600);
   await page.clock.fastForward(30000);
@@ -228,7 +293,7 @@ try{
   await placed(page,'chat99008','folder:live-b');
  });
  await scenario('Pull during background audit fences the older list response',async page=>{
-  await page.evaluate(()=>{liveSeed('chat99009','88009');liveTaskRecords['88009']={id:'88009',chatId:'99009',status:'5'};liveListHold=true;liveRules.schedule();});
+  await page.evaluate(()=>{liveSeed('chat99009','88009');liveTaskRecords['88009']={id:'88009',chatId:'99009',createdBy:'7',status:'5'};liveListHold=true;liveRules.schedule();});
   await page.waitForFunction(()=>liveHeld.length===1);
   await page.evaluate(()=>{liveTaskRecords['88009'].status='3';liveEmit('88009');liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   await page.waitForFunction(()=>liveRequests.includes('88009'));
@@ -239,7 +304,7 @@ try{
   await page.clock.install();
   await page.evaluate(()=>{
    Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});
-   liveConfigure(false);liveSeed('chat99010','88010');liveTaskRecords['88010']={id:'88010',chatId:'99010',status:'5'};liveRules.schedule();
+   liveConfigure(false);liveSeed('chat99010','88010');liveTaskRecords['88010']={id:'88010',chatId:'99010',createdBy:'7',status:'5'};liveRules.schedule();
   });
   await page.clock.fastForward(125000);
   assert.equal(await page.evaluate(()=>liveListRequests.length),0);
@@ -253,12 +318,12 @@ try{
   await page.waitForFunction(()=>liveListRequests.some(ids=>ids.includes('88011')));
   await page.waitForTimeout(600);
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99011').folderId),'folder:live-a');
-  await page.evaluate(()=>{liveTaskRecords['88011']={id:'88011',chatId:'99011',status:'5'};});
+  await page.evaluate(()=>{liveTaskRecords['88011']={id:'88011',chatId:'99011',createdBy:'7',status:'5'};});
   await page.clock.fastForward(61000);
   await placed(page,'chat99011','folder:live-b');
  });
  await scenario('partial Pull rereads all conditions and moves an existing task',async page=>{
-  await page.evaluate(()=>{liveSeed('chat99001','88001');liveTaskRecords['88001']={id:'88001',chatId:'99001',title:'Changed title',status:'5'};liveEmit('88001',{TITLE:'Changed title'});});
+  await page.evaluate(()=>{liveSeed('chat99001','88001');liveTaskRecords['88001']={id:'88001',chatId:'99001',title:'Changed title',createdBy:'7',status:'5'};liveEmit('88001',{TITLE:'Changed title'});});
   await placed(page,'chat99001','folder:live-b');
   assert.equal(await page.evaluate(()=>liveRequests.filter(id=>id==='88001').length),1);
  });
@@ -270,7 +335,7 @@ try{
   await page.evaluate(()=>{
    // The ordinary recent feed can discover this chat before the task list mounts.
    liveRules.seed({id:'chat99003',isTask:false,nativeRecentRank:1,recentListFetchedAt:Date.now(),availability:'available'});
-   liveTaskRecords['88003']={id:'88003',chatId:'99003',title:'Native new task',status:'3'};
+   liveTaskRecords['88003']={id:'88003',chatId:'99003',title:'Native new task',createdBy:'7',status:'3'};
    const list=document.querySelector('.task-host .bx-im-list-container-task__elements');
    const row=list.querySelector('[data-id]').cloneNode(true);row.dataset.id='chat99003';row.removeAttribute('data-task-id');
    row.querySelector('.bx-im-chat-title__text').textContent='Native new task';list.append(row);
@@ -298,7 +363,7 @@ try{
   for(const id of ids)await placed(page,id,'folder:live-b');
  });
  await scenario('a newer event fences an old detail response and triggers one successor',async page=>{
-  await page.evaluate(()=>{liveSeed('chat99004','88004');liveTaskRecords['88004']={id:'88004',chatId:'99004',status:'5'};liveHold=true;liveEmit('88004');});
+  await page.evaluate(()=>{liveSeed('chat99004','88004');liveTaskRecords['88004']={id:'88004',chatId:'99004',createdBy:'7',status:'5'};liveHold=true;liveEmit('88004');});
   await page.waitForFunction(()=>liveHeld.length===1);
   await page.evaluate(()=>{liveTaskRecords['88004'].status='3';liveEmit('88004');liveHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   await page.waitForFunction(()=>liveRequests.filter(id=>id==='88004').length===2);
@@ -306,7 +371,7 @@ try{
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99004').folderId),'folder:live-a');
  });
  await scenario('manual confirmation stays required when auto acceptance is disabled',async page=>{
-  await page.evaluate(()=>{liveConfigure(false);liveSeed('chat99005','88005');liveTaskRecords['88005']={id:'88005',chatId:'99005',status:'5'};liveEmit('88005',{TITLE:'Changed'});});
+  await page.evaluate(()=>{liveConfigure(false);liveSeed('chat99005','88005');liveTaskRecords['88005']={id:'88005',chatId:'99005',createdBy:'7',status:'5'};liveEmit('88005',{TITLE:'Changed'});});
   await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id,r])=>id==='chat99005'&&r.ticket.to==='folder:live-b'));
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99005').folderId),'folder:live-a');
  });

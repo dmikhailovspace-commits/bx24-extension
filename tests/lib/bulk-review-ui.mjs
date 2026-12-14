@@ -5,8 +5,9 @@ export async function verifyBulkReview({browser,server,source}){
  const results=[];
  const injected=source.replace('\tasync function boot() {',`\tasync function boot() {
   const realFacts=_dialogAutomationFacts;
-  _dialogAutomationFacts=item=>window.bulkFacts?.[item.id]||realFacts(item);
-  window.bulkUI={describeFolders:_dialogAutomationFolderLabels,items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,open:_openDialogAutomation,user:_acceptCurrentBitrixUserId};`);
+  _dialogAutomationFacts=item=>window.bulkFacts?.[item.id]?{...realFacts(item),...window.bulkFacts[item.id]}:realFacts(item);
+  window.bulkUI={seed:item=>_setDialogRecentMeta(_dialogRecentMeta,{..._getDialogRecentMeta(item.id),id:item.id,taskId:item.taskId,isTask:true,automationFacts:{createdBy:'7',status:'3'},taskCatalogFetchedAt:Date.now()}),
+   describeFolders:_dialogAutomationFolderLabels,items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,open:_openDialogAutomation,user:_acceptCurrentBitrixUserId};`);
  for(const mode of ['chats','tasks']){
   const page=await browser.newPage({viewport:{width:1100,height:850}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -23,7 +24,11 @@ export async function verifyBulkReview({browser,server,source}){
     window.bulkMode=mode;const items=bulkUI.items(mode),chosen=items.filter(i=>i.type!=='folder').slice(0,4);
     window.bulkIds=chosen.map(i=>i.id);window.bulkFacts={};
     items.push({id:'folder:bulk-a',type:'folder',title:'Команда'},{id:'folder:bulk-b',type:'folder',title:'Команда'},{id:'folder:bulk-c',type:'folder',title:'Команда'});
-    chosen.forEach((item,index)=>{item.folderId='folder:bulk-a';if (mode==='tasks') item.taskId=String(70001+index);bulkFacts[item.id]={title:`BULK_${index<2?'B':'C'}`};});
+    chosen.forEach((item,index)=>{
+     item.folderId='folder:bulk-a';
+     if(mode==='tasks'){item.taskId=String(70001+index);bulkUI.seed(item);}
+     bulkFacts[item.id]={title:`BULK_${index<2?'B':'C'}`};
+    });
     bulkUI.save(mode,items);
     localStorage.setItem(bulkUI.key(mode),JSON.stringify({version:1,excludedIds:[],rules:['B','C'].map(letter=>({id:'bulk:'+letter,name:letter,enabled:true,folderId:'folder:bulk-'+letter.toLowerCase(),match:'all',conditions:[{field:'title',op:'contains',value:'BULK_'+letter}]}))}));
     bulkUI.open();
