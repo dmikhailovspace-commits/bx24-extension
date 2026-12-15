@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.42';
+	window.__ANITREC_RUNNING__ = '9.0.43';
 
-	const VER = '9.0.42';
+	const VER = '9.0.43';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -4609,8 +4609,8 @@
 		_applyDialogControlRowFilters(_getCurrentFilterRows(container), nativeFolderFilter);
 	}
 
-	function _notifyDialogRecentDataChanged() {
-		_scheduleDialogAutomation();
+	function _notifyDialogRecentDataChanged(automationDelay = 300) {
+		_scheduleDialogAutomation(automationDelay);
 		_dialogControlLastSig = '';
 		_invalidateDialogControlDomReadCache();
 		if (!IS_OL_FRAME && _isDialogControlNativeMode()) {
@@ -13332,24 +13332,28 @@ if (_presetChannel) {
 		_dialogAutomationReviewView?.rows.get(key)?.paint();
 	}
 	const _dialogAutomationTaskRevisions = new Map();
-	function _receiveDialogAutomationTask(id, fields, { invalidate = false, deleted = false } = {}) {
+	function _receiveDialogAutomationTask(id, fields, { invalidate = false, deleted = false, added = false, transition = false } = {}) {
 		if (!_isPenaExtensionEnabled()) return;
 		const scope = _getDialogTimeIdentityScopeKey();
 		if (!scope) return;
 		const taskKey = scope+':'+id;
+		if (_dialogAutomationDeleted.has(taskKey) && !added && !deleted) return;
+		const previous = invalidate && !added ? _dialogAutomationExpected.get(taskKey) : null;
 		_dialogAutomationTaskRevisions.set(taskKey,(_dialogAutomationTaskRevisions.get(taskKey)||0)+1);
 		_dialogAutomationExpected.delete(taskKey);
 		if (deleted) {
 			_dialogAutomationDeleted.add(taskKey);
 			_dialogAutomationDirtyTasks.delete(taskKey);
 			_dialogAutomationVerifiedTasks.delete(taskKey);
-			if (!document.hidden) { _syncDialogRulesButtons(); _scheduleDialogAutomation(60); }
+			if (!document.hidden) { _syncDialogRulesButtons(); _scheduleDialogAutomation(0); }
 			return;
 		}
 		_dialogAutomationDeleted.delete(taskKey);
 		if (invalidate) {
 			const expected = window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(fields || {});
-			const values = {};
+			// A second signal often contains just the ID. Keep the facts from
+			// the unverified edit until a newer value for that field arrives.
+			const values = {...previous?.values};
 			for (const field of ['status','responsibleId','createdBy','priority','groupId']) {
 				const value = window.__PENA_NATIVE_CATALOG__.normalizeAutomationId(expected[field],true);
 				if (value) values[field] = value;
@@ -13362,7 +13366,13 @@ if (_presetChannel) {
 			if (used.has('deadline') && (expected.deadline==='' || Number.isFinite(Date.parse(expected.deadline)))) {
 				values.deadline=expected.deadline==='' ? '' : Date.parse(expected.deadline);
 			}
-			if (Object.keys(values).length) _dialogAutomationExpected.set(taskKey,{values,retries:0});
+			// A later complete/renew can supersede an explicit status on a pending
+			// edit. A partial event with no status must not cancel that transition.
+			if (transition && !expected.status) delete values.status;
+			const pendingTransition = expected.status ? '' : transition || previous?.transition;
+			if (Object.keys(values).length || pendingTransition) {
+				_dialogAutomationExpected.set(taskKey,{values,transition:pendingTransition,retries:0});
+			}
 		}
 		// Never merge partial Pull changes with the previous participant list.
 		const patch = !invalidate && window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(fields);
@@ -13382,7 +13392,7 @@ if (_presetChannel) {
 		if (document.hidden || document.visibilityState==='hidden') return;
 		if (!updated && _readDialogAutomation('tasks').some(rule=>rule.enabled)) _dialogAutomationPriorityRead = scope;
 		if (!updated && review?.scope === scope && review.pending.has(String(id))) _syncDialogRulesButtons();
-		_scheduleDialogAutomation(80);
+		_scheduleDialogAutomation(0);
 	}
 	function _sortingTransferSnapshot() {
 		const scope = _getDialogTimeIdentityScopeKey();
@@ -14516,6 +14526,12 @@ if (_presetChannel) {
 		const expected = _dialogAutomationExpected.get(key);
 		if (!expected) return true;
 		const model=window.__PENA_NATIVE_CATALOG__;
+		// Native transitions may acknowledge success without the new status.
+		// Never infer a destination (completion can also require acceptance).
+		if (expected.transition) {
+			const status=model.normalizeAutomationId(facts.status);
+			if (!status || (status==='4'||status==='5') !== (expected.transition==='complete')) return false;
+		}
 		return Object.entries(expected.values).every(([field,value])=>{
 			const actual=facts[field];
 			if (field==='deadline') return (actual==='' ? '' : Date.parse(actual))===value;
@@ -14819,7 +14835,7 @@ if (_presetChannel) {
 			}
 			_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
 			_scheduleDialogRecentCacheWrite();
-			_notifyDialogRecentDataChanged();
+			_notifyDialogRecentDataChanged(0);
 		} catch (error) {
 			if (_isBxRestBatchPressureError(error) || /OVERLOAD|SERVICE_UNAVAILABLE/i.test(error?.code || '')) {
 				for (const {key,revision} of candidates.values()) {
@@ -14848,8 +14864,8 @@ if (_presetChannel) {
 			_dialogAutomationPriorityRead='';
 			clearTimeout(_dialogAutomationDeadlineTimer);_dialogAutomationDeadlineTimer=null;return;
 		}
-		// Still coalesce a burst of Pull edits to the same proposal.
-		const delay = Math.min(_dialogAutomationPriorityRead === account ? 80 : 300,typeof expedite==='number' ? expedite : 300);
+		// Coalesce edits in the current turn without waiting for the catalog timer.
+		const delay = Math.min(_dialogAutomationPriorityRead === account ? 0 : 300,typeof expedite==='number' ? expedite : 300);
 		if (_dialogAutomationTimer) {
 			if (delay === 300 || _dialogAutomationTimerAt <= Date.now()+delay) return;
 			clearTimeout(_dialogAutomationTimer);_dialogAutomationTimer=null;
@@ -14897,17 +14913,30 @@ if (_presetChannel) {
 					if (!_dialogAutomationDirtyTasks.has(key) || _dialogAutomationDetailSteps.has(key)) unresolved.splice(i,1);
 				}
 			}
+			let nextEdit=Infinity;
 			if (_dialogAutomationDirtyTasks.size) {
 				for (const item of unresolved) {
 					const key=requestKey(item);
-					if (!_dialogAutomationDirtyTasks.has(key) || queued.has(key) || Date.now()<retryAt(item)) continue;
+					if (!_dialogAutomationDirtyTasks.has(key) || queued.has(key) || _dialogAutomationDetailSteps.has(key)) continue;
+					const due=retryAt(item);
+					if (Date.now()<due) {
+						if (_dialogAutomationRetryDelays.get(key)<=2000) nextEdit=Math.min(nextEdit,due);
+						continue;
+					}
 					queued.add(key);pending.push(item);
 					if (pending.length===10) break;
 				}
 			}
+			// A delayed REST projection must not wait behind ten unrelated dialog
+			// lookups. Keep the retry wakeup even if background jobs are running.
+			if (Number.isFinite(nextEdit)) _dialogAutomationRetryTimer=setTimeout(()=>{
+				_dialogAutomationRetryTimer=null;
+				if (scope===_getDialogTimeIdentityScopeKey()) _scheduleDialogAutomation(0);
+			},Math.max(1,nextEdit-Date.now()));
+			const editsOnly=pending.length>0;
 			const view = _dialogAutomationReviewView;
 			const priority = _dialogAutomationPending(scope,_getDialogControlItemsForMode('tasks'));
-			if (pending.length < 5 && (priority?.size || (view?.scope === scope && view.needsDetail))) {
+			if (!editsOnly && (priority?.size || (view?.scope === scope && view.needsDetail))) {
 				for (const item of unresolved) {
 					const key = requestKey(item);
 					if (!priority?.has(String(item.taskId)) && !(view?.scope === scope && view.rows.has(key))) continue;
@@ -14918,14 +14947,14 @@ if (_presetChannel) {
 				}
 			}
 			for (const item of unresolved) {
-				if (pending.length>=10) break;
+				if (editsOnly || pending.length>=10) break;
 				const key = requestKey(item);
 				if (queued.has(key) || Date.now()<retryAt(item)) continue;
 				queued.add(key);
 				pending.push(item);
 			}
 			if (!pending.length) {
-				if (unresolved.length) {
+				if (unresolved.length && !_dialogAutomationRetryTimer) {
 					const delay=Math.max(1,unresolved.reduce((next,item)=>Math.min(next,retryAt(item)),Infinity)-Date.now());
 					_dialogAutomationRetryTimer=setTimeout(()=>{
 						_dialogAutomationRetryTimer=null;
@@ -14938,11 +14967,12 @@ if (_presetChannel) {
 			else _dialogAutomationLoading = scope;
 			try {
 				if (pending.length >= 3) await _readDialogAutomationChanges(scope,pending);
-				for (const item of pending) {
-					if (!_isPenaExtensionEnabled() || scope !== _getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine === false) break;
+				let stopped=false;
+				const readDetail=async item=>{
+					if (stopped || !_isPenaExtensionEnabled() || scope !== _getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine === false) return;
 					const key = requestKey(item);
-					if (_dialogAutomationPriorityRead === scope && !_dialogAutomationDirtyTasks.has(key)) break;
-					if (_dialogAutomationDetailSteps.has(key) || _dialogAutomationDeleted.has(key)) continue;
+					if (_dialogAutomationPriorityRead === scope && !_dialogAutomationDirtyTasks.has(key)) return;
+					if (_dialogAutomationDetailSteps.has(key) || _dialogAutomationDeleted.has(key)) return;
 					_dialogAutomationAttempts.set(key, Date.now());
 					try {
 						const current = ()=>_isPenaExtensionEnabled() && scope===_getDialogTimeIdentityScopeKey() && !document.hidden && navigator.onLine!==false;
@@ -14952,9 +14982,9 @@ if (_presetChannel) {
 							// Native task rows do not always expose data-task-id. Resolve only
 							// an unresolved rule candidate, through the bounded shared queue.
 							const dialog = await _callBxRestMethod('im.dialog.get', {DIALOG_ID:item.id}, {timeoutMs:12000,isCurrent:current});
-							if (!current()) break;
+							if (!current()) return;
 							taskId = String(_extractTaskMetaFromDialogData(dialog)?.taskId || '');
-							if (!/^\d+$/.test(taskId)) continue;
+							if (!/^\d+$/.test(taskId)) return;
 						}
 						const taskKey = scope+':'+taskId;
 						const revision = _dialogAutomationTaskRevisions.get(taskKey);
@@ -14962,39 +14992,44 @@ if (_presetChannel) {
 						_setDialogAutomationStep(_dialogAutomationDetailSteps,key,1);
 						const liveEdit = _dialogAutomationDirtyTasks.has(taskKey);
 						const data = await _callBxRestMethod('tasks.task.get', {taskId}, {timeoutMs:12000,isCurrent:current,liveEdit,afterEdit:liveEdit ? revision : ''});
-						if (!current()) break;
-						if (_dialogAutomationTaskRevisions.get(taskKey) !== revision) { _dialogAutomationAttempts.delete(key); continue; }
+						if (!current()) return;
+						if (_dialogAutomationTaskRevisions.get(taskKey) !== revision) { _dialogAutomationAttempts.delete(key); return; }
 						const task = _extractTaskRecordFromData(data);
 						const aliases = _dialogAutomationAliases().get(taskId);
 						const chatId = _dialogAutomationTaskChatId(task,taskId,aliases ? '' : item.id);
-						if (!chatId || (aliases && !aliases.has(chatId))) continue;
+						if (!chatId || (aliases && !aliases.has(chatId))) return;
 						// Pull invalidates an older snapshot, but never supplies the data
 						// used for a move. Wait for a matching read if REST is behind.
 						if (liveEdit && !_matchesDialogAutomationEdit(taskKey,window.__PENA_NATIVE_CATALOG__.taskAutomationSnapshot(task))) {
 							const expected = _dialogAutomationExpected.get(taskKey);
 							_dialogAutomationAttempts.set(key,Date.now());
 							_dialogAutomationRetryDelays.set(key,[250,750,2000][expected.retries++] || 60000);
-							continue;
+							return;
 						}
-						if (!_mergeDialogTaskCatalogRows([{...task,CHAT_ID:chatId}],{scope,readAt,revisions:new Map([[taskKey,revision||0]])})) continue;
+						if (!_mergeDialogTaskCatalogRows([{...task,CHAT_ID:chatId}],{scope,readAt,revisions:new Map([[taskKey,revision||0]])})) return;
 						_dialogAutomationDirtyTasks.delete(taskKey);
 						_dialogAutomationExpected.delete(taskKey);
 						_dialogAutomationRetryDelays.delete(key);
 						_setDialogAutomationStep(_dialogAutomationDetailSteps,key,2);
 						_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
 						_scheduleDialogRecentCacheWrite();
-						_notifyDialogRecentDataChanged();
+						_notifyDialogRecentDataChanged(liveEdit ? 0 : 300);
 					} catch (error) {
+						stopped=true;
 						if (error?.code === 'SUPERSEDED' || error?.code === 'STALE_REQUEST') {
 							_dialogAutomationAttempts.delete(key);
-							break;
+							return;
 						}
 						_dialogAutomationRetryDelays.set(key,Math.min(300000,(_dialogAutomationRetryDelays.get(key)||30000)*2));
-						break;
 					} finally {
 						if (!_isPenaExtensionEnabled() || scope!==_getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine===false) _dialogAutomationAttempts.delete(key);
 						_setDialogAutomationStep(_dialogAutomationDetailSteps,key,null);
 					}
+				};
+				if (editsOnly && pending.length>1) await _runDialogRecentJobs(pending,readDetail,2);
+				else for (const item of pending) {
+					if (stopped) break;
+					await readDetail(item);
 				}
 			} finally {
 				if (urgent) {
@@ -16031,7 +16066,7 @@ if (_presetChannel) {
 	window.addEventListener('online',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-request',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-applied',()=>_scheduleDialogAutomation());
-	document.addEventListener('visibilitychange',()=>{if(!document.hidden)_scheduleDialogAutomation(_dialogAutomationDirtyTasks.size ? 80 : 300);});
+	document.addEventListener('visibilitychange',()=>{if(!document.hidden)_scheduleDialogAutomation(_dialogAutomationDirtyTasks.size ? 0 : 300);});
 
 	function _makeDialogControlFolderId() {
 		return `folder:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
@@ -20431,7 +20466,7 @@ if (_presetChannel) {
 	}
 
 	function _getDialogTimeNativeTaskMutation(result, config = {}, fallbackTaskId = '') {
-		if (!result || typeof result !== 'object' || result.error || result.errors?.length ||
+		if (!result || typeof result !== 'object' || result.error || result.errors?.length || result.data===false || result.result===false ||
 			(result.status && result.status !== 'success') || result.success === false) return null;
 		let urlAction = '';
 		if (config.url) {
@@ -20463,7 +20498,15 @@ if (_presetChannel) {
 			const keys = [...Object.keys(fields), ...Object.keys(data).map(key => /^fields\[([^\]]+)\]$/i.exec(key)?.[1] || (v2 ? /^task\[([^\]]+)\]$/i.exec(key)?.[1] : '') || '')];
 			if (!keys.some(key => workFields.has(key.replace(/_/g, '').toLowerCase()))) return null;
 		}
-		return { taskId, title:String(task.title || task.TITLE || fields.title || fields.TITLE || data['fields[TITLE]'] || data['fields[title]'] || (v2 ? data['task[title]'] || data['task[TITLE]'] : '') || ''), reason:checklist ? 'checklist' : 'task-edit' };
+		const submitted={...fields};
+		for (const [key,value] of Object.entries(data)) {
+			const field=/^(?:task|fields)\[([a-z_]+)\]$/i.exec(key)?.[1];
+			if (field && field!=='__proto__') submitted[field]=value;
+		}
+		const model=window.__PENA_NATIVE_CATALOG__;
+		const expected={...model.taskAutomationFacts(submitted),...model.taskAutomationFacts(task)};
+		return { taskId, title:String(task.title || task.TITLE || fields.title || fields.TITLE || data['fields[TITLE]'] || data['fields[title]'] || (v2 ? data['task[title]'] || data['task[TITLE]'] : '') || ''), reason:checklist ? 'checklist' : 'task-edit',
+			task:expected,transition:/^(complete|renew)$/i.test(match[1]) ? match[1].toLowerCase() : '' };
 	}
 
 	function _getDialogTimeNativeElapsedMutation(result, config = {}, fallbackTaskId = '') {
@@ -20481,7 +20524,11 @@ if (_presetChannel) {
 		action ||= String(data.action || '');
 		const deleted = /^tasks\.(?:v2\.)?task\.delete$/i.test(action);
 		if (!deleted && !/^tasks\.(?:v2\.)?(?:task\.)?(?:elapseditem|elapsedtime|elapsed|time)(?:\.(?:item|timer))?\.(?:add|update|delete|save|start|stop)$/i.test(action)) return null;
-		const taskId = String(data.taskId ?? data.TASK_ID ?? data.task_id ?? data.task?.id ?? data.data?.taskId ?? data.fields?.TASK_ID ?? data['task[id]'] ?? data['fields[TASK_ID]'] ?? fallbackTaskId);
+		const taskId = String(data.taskId ?? data.TASK_ID ?? data.task_id ?? data.task?.id ?? data.data?.taskId ?? data.fields?.TASK_ID ?? data['task[id]'] ?? data['fields[TASK_ID]'] ?? (deleted ? '' : fallbackTaskId));
+		if (deleted) {
+			const task=result.data?.task || result.result?.task || result.task;
+			if (task && (task.id || task.ID) && String(task.id || task.ID)!==taskId) return null;
+		}
 		return /^[1-9]\d*$/.test(taskId) ? {taskId,deleted} : null;
 	}
 
@@ -20534,6 +20581,7 @@ if (_presetChannel) {
 					const elapsed = _getDialogTimeNativeElapsedMutation(result, config, context.fallbackTaskId);
 					if (elapsed && _isDialogTimeLocalCoordinator() && context.isCurrent()) {
 						_dialogTimeNativeActionReceipts.add(config);
+						if (elapsed.deleted) _receiveDialogAutomationTask(elapsed.taskId,null,{deleted:true});
 						_receiveDialogTimeElapsedMutation(elapsed.taskId, elapsed);
 						return;
 					}
@@ -20541,10 +20589,15 @@ if (_presetChannel) {
 					if (!action || !_isDialogTimeLocalCoordinator() || !context.isCurrent()) return;
 					_dialogTimeNativeActionReceipts.add(config);
 					const scope = _getDialogTimeIdentityScopeKey();
+					if (action.title) _queueDialogTimeTaskTitle(action.taskId, action.title);
+					// A successful save can be the only signal. The response is a
+					// freshness fence, never a substitute for the full rule read.
+					if (scope && action.reason==='task-edit' && _readDialogAutomation('tasks').some(rule=>rule.enabled)) {
+						_receiveDialogAutomationTask(action.taskId,action.task,{invalidate:true,transition:action.transition});
+					}
 					setTimeout(() => {
 						try {
 							if (scope !== _getDialogTimeIdentityScopeKey() || !_isDialogTimeLocalCoordinator() || !context.isCurrent()) return;
-							if (action.title) _queueDialogTimeTaskTitle(action.taskId, action.title);
 							_rememberDialogTimeTaskVisit(action.taskId, action.title, _getDialogTimeTaskChatDialogId(action.taskId), { qualify:true, reason:action.reason });
 						} catch { _reportDialogTimeContactError('NATIVE_ACTION_OBSERVER_FAILED'); }
 					}, 0);
@@ -20710,8 +20763,10 @@ if (_presetChannel) {
 					if (!/task.*(?:add|update|delete|remove)|(?:add|update|delete|remove).*task|elapsed/i.test(command)) return;
 					const payload = args[0]?.params || args[1] || {};
 					const task = payload.task || payload.TASK || payload;
-					const explicitTaskId = task.taskId ?? task.TASK_ID ?? payload.taskId ?? payload.TASK_ID ?? payload.FIELDS_AFTER?.TASK_ID;
-					const id = String(explicitTaskId ?? (/elapsed/i.test(command) ? '' : task.ID ?? task.id ?? payload.FIELDS_AFTER?.ID ?? payload.FIELDS_BEFORE?.ID ?? ''));
+					const after = payload.FIELDS_AFTER || payload.fieldsAfter;
+					const before = payload.FIELDS_BEFORE || payload.fieldsBefore;
+					const explicitTaskId = task.taskId ?? task.TASK_ID ?? payload.taskId ?? payload.TASK_ID ?? after?.TASK_ID ?? after?.taskId;
+					const id = String(explicitTaskId ?? (/elapsed/i.test(command) ? '' : task.ID ?? task.id ?? after?.ID ?? after?.id ?? before?.ID ?? before?.id ?? ''));
 					if (!/^\d+$/.test(id)) return;
 					if (/elapsed|delete|remove/i.test(command)) {
 						const deleted = /^(?:on)?(?:task(?:delete|deleted|remove|removed)|(?:delete|remove)task)$/i.test(command.replace(/[^a-z]/gi,''));
@@ -20719,12 +20774,13 @@ if (_presetChannel) {
 						if (activeFrame && (/elapsed/i.test(command) || deleted)) _receiveDialogTimeElapsedMutation(id, {deleted});
 						return;
 					}
-					const changedTitle = task.TITLE ?? task.title ?? payload.FIELDS_AFTER?.TITLE ?? payload.FIELDS_AFTER?.title;
-					_receiveDialogAutomationTask(id, payload.FIELDS_AFTER || task, {invalidate:true});
+					const changedTitle = task.TITLE ?? task.title ?? after?.TITLE ?? after?.title;
+					const added=/^(?:on)?(?:taskadd(?:ed)?|addtask)$/i.test(command.replace(/[^a-z]/gi,''));
+					_receiveDialogAutomationTask(id, after || task, {invalidate:true,added});
 					if (!activeFrame) return;
 					if (typeof changedTitle === 'string') _queueDialogTimeTaskTitle(id, changedTitle);
 					else if (_dialogControlNativeWorkspaceTab !== 'time') _scheduleDialogTimeVisibleTitleRead(id);
-					const changedFields = payload.FIELDS_AFTER || task;
+					const changedFields = after || task;
 					if (typeof changedTitle === 'string' && Object.keys(changedFields).every(key =>
 						['id','taskid','title','changedby','changeddate'].includes(key.replace(/_/g,'').toLowerCase()))) return;
 					if (!_isDialogTimeProjectTask(id)) _dialogTimeProjectCatalogDirty=true;

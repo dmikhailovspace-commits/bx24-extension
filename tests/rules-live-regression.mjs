@@ -42,7 +42,10 @@ async function scenario(name,run){
      const deliver=()=>callback({error:()=>window.liveListError||null,data:()=>({tasks})});
      if(window.liveListHold)liveHeld.push(deliver);else deliver();return;
     }
-    if(method==='tasks.task.get' && liveTaskRecords[String(params.taskId)]){
+   if(method==='tasks.task.get' && window.liveSeparateTime && params.select?.includes('ALLOW_TIME_TRACKING')){
+    callback({error:()=>null,data:()=>({task:{id:params.taskId,allowTimeTracking:'N'}})});return;
+   }
+   if(method==='tasks.task.get' && liveTaskRecords[String(params.taskId)]){
      const task=structuredClone(liveTaskRecords[String(params.taskId)]);liveRequests.push(String(params.taskId));
      const deliver=()=>callback({error:()=>null,data:()=>({task})});
      if(window.liveHold)liveHeld.push(deliver);else deliver();return;
@@ -751,6 +754,123 @@ try{
   assert.equal(await page.evaluate(()=>liveListRequests.filter(ids=>ids.includes('88031')).length),2);
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99031').folderId),'folder:live-a');
  });
+ for(const event of ['complete','v2 update','native and Pull','fieldsAfter','two edits','stale response','acknowledgement','rejected'])await scenario('Immediate review: '+event,async page=>{
+  await page.evaluate(event=>{
+   liveConfigure(false);
+   const base=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(base.filter(i=>i.taskId||i.id.startsWith('chat')).map(i=>i.id)));
+   for(const id of ['88201','88202']){
+    liveSeed('chat'+id,id);
+    liveTaskRecords[id]={id,chatId:id,title:'Live task',createdBy:'7',status:'3'};
+   }
+   liveRules.prime(Object.values(liveTaskRecords),0);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveTaskRecords['88202'].status='5';
+   const read=BX.rest.callMethod;
+   BX.rest.callMethod=function(m,p,cb){
+    if(m==='tasks.task.get'&&p.taskId==='88201')window.liveHold=true;
+    if(m==='tasks.task.get'&&p.taskId==='88202')window.liveHold=false;
+    return read.call(this,m,p,cb);
+   };
+   window.liveSeparateTime=true;window.testStarted=performance.now();
+   if(event==='two edits'){
+    liveEmit('88201',{STATUS:'3'});liveEmit('88202',{STATUS:'5'});return;
+   }
+   if(event==='fieldsAfter'){
+    for(const fn of nativeCustomEventHandlers.get('onPullEvent-tasks'))fn({command:'task_update',params:{fieldsAfter:{id:'88202',status:5}}});
+    return;
+   }
+   const v2=event==='v2 update'||event==='stale response';
+   const config=v2?{action:'tasks.v2.Task.update',data:{task:{id:'88202',status:5}}}:
+    {url:'/bitrix/services/main/ajax.php?action=tasks.task.complete',data:{taskId:'88202'}};
+   const result={status:'success',data:{task:{id:'88202',status:5}}};
+   const emit=(r,c)=>{for(const fn of nativeCustomEventHandlers.get('onAjaxSuccess'))fn(r,c);};
+   if(event==='rejected'){
+    emit({...result,status:'error'},config);emit({...result,data:false},config);
+    emit(result,{...config,data:{taskId:'88201'}});emit(result,{action:'tasks.task.get',data:config.data});
+    emit(result,{action:'tasks.task.checklist.complete',data:config.data});return;
+   }
+   if(event==='stale response'||event==='acknowledgement')liveTaskRecords['88202'].status='3';
+   if(event==='acknowledgement')result.data=true;
+   emit(result,config);emit(result,config);
+   if(event==='native and Pull')liveEmit('88202',{STATUS:'5'});
+  },event);
+  if(event==='rejected'){
+   await page.waitForTimeout(500);
+   assert.deepEqual(await page.evaluate(()=>[liveRequests,liveListRequests]),[[],[]]);return;
+  }
+  const delayed=event==='stale response'||event==='acknowledgement';
+  if(delayed){
+   await page.waitForFunction(()=>liveRequests.includes('88202'),null,{timeout:1500});
+   await page.evaluate(()=>liveTaskRecords['88202'].status='5');
+  }
+  await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat88202'),null,{timeout:1700});
+  const trace=await page.evaluate(()=>({elapsed:Math.round(performance.now()-testStarted),gets:liveRequests,lists:liveListRequests,folder:liveRules.items('tasks').find(x=>x.id==='chat88202').folderId}));
+  console.log('Event',event,trace);
+  assert.equal(trace.folder,'folder:live-a');
+  assert.equal(trace.gets.filter(id=>id==='88202').length+trace.lists.filter(ids=>ids.includes('88202')).length,delayed?2:1);
+  if(event==='two edits')await page.evaluate(()=>liveHeld.shift()?.());
+ });
+ for(const event of ['delete then save','delete then Pull','delete after save','save then partial Pull','Pull then renew','complete then renew','renew with stale cache'])await scenario('Immediate review fence: '+event,async page=>{
+  await page.evaluate(event=>{
+   liveConfigure(true);
+   const id='88203',task={id,chatId:id,title:'Live task',createdBy:'7',status:'3'};
+   liveSeed('chat'+id,id);liveRules.prime([task],0);liveRules.apply('tasks',liveRules.items('tasks'));
+   window.liveSeparateTime=true;liveTaskRecords[id]={...task,status:'5'};
+   const save=(status)=>{for(const fn of nativeCustomEventHandlers.get('onAjaxSuccess'))fn(
+    {status:'success',data:status?{task:{id,status}}:true},
+    {action:status?'tasks.v2.Task.update':'tasks.task.renew',data:{taskId:id,task:{id,status}}}
+   );};
+   if(event==='delete after save'){
+    save('5');
+    for(const fn of nativeCustomEventHandlers.get('onAjaxSuccess'))fn({status:'success',data:true},{action:'tasks.task.delete',data:{taskId:id}});
+   }else if(event.startsWith('delete')){
+    liveEmit(id,{},'task_delete');
+    if(event==='delete then save')save('5');else liveEmit(id,{STATUS:'5'});
+   }else if(event==='save then partial Pull'){
+    save('3');liveEmit(id,{TITLE:'Live task'});
+   }else{
+    if(event==='Pull then renew')liveEmit(id,{STATUS:'3'});
+    if(event==='complete then renew')save('5');
+    save();
+   }
+  },event);
+  const folder=()=>page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat88203')?.folderId);
+  if(event.startsWith('delete'))await page.waitForTimeout(430);
+  else await page.waitForFunction(()=>liveRequests.filter(id=>id==='88203').length>=2,null,{timeout:1600});
+  assert.equal(await folder(),'folder:live-a');
+  if(event.startsWith('delete')){
+   assert.equal(await page.evaluate(()=>liveRequests.includes('88203')),false);
+   await page.evaluate(()=>liveEmit('88203',{STATUS:'5'},'task_add'));
+   await placed(page,'chat88203','folder:live-b');
+  }else if(event==='renew with stale cache'){
+   await page.waitForFunction(()=>liveRequests.filter(id=>id==='88203').length>=4,null,{timeout:4900});
+   await page.waitForTimeout(120);
+   assert.equal(await folder(),'folder:live-a');
+   await page.evaluate(()=>liveEmit('88203',{STATUS:'5'}));
+   await placed(page,'chat88203','folder:live-b');
+  }else{
+   await page.evaluate(()=>liveTaskRecords['88203'].status='3');
+   await page.waitForFunction(()=>liveRequests.filter(id=>id==='88203').length>=3,null,{timeout:2300});
+   await page.waitForTimeout(100);
+   assert.equal(await folder(),'folder:live-a');
+  }
+ });
+ await scenario('Immediate review fence: completion receipt after verified Pull',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);window.liveSeparateTime=true;
+   liveSeed('chat88204','88204');
+   liveTaskRecords['88204']={id:'88204',chatId:'88204',title:'Live task',createdBy:'7',status:'5'};
+   liveEmit('88204',{STATUS:'5'});
+  });
+  const ready=()=>page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat88204'),null,{timeout:1300});
+  await ready();
+  await page.evaluate(()=>{
+   for(const fn of nativeCustomEventHandlers.get('onAjaxSuccess'))fn({status:'success',data:true},{action:'tasks.task.complete',data:{taskId:'88204'}});
+  });
+  await page.waitForFunction(()=>liveRequests.filter(id=>id==='88204').length===2,null,{timeout:1200});
+  await ready();
+ });
  await scenario('Review progress follows the task ID across identical titles and reopening',async page=>{
   await page.evaluate(()=>{
    liveConfigure(false);
@@ -766,11 +886,11 @@ try{
   });
   const ticket=id=>page.locator('.pena-automation-ticket').filter({hasText:'№'+id});
   const value=id=>ticket(id).getByRole('progressbar').getAttribute('value',{timeout:2000});
-  await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:3500});
-  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'0');
+  await page.waitForFunction(()=>liveHeld.length===2,null,{timeout:3500});
+  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'33');
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.evaluate(()=>liveRules.open());
-  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'0');
+  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'33');
   await page.evaluate(()=>liveHeld.shift()());
   await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:3500});
   await ticket('88041').getByRole('button',{name:'Подтвердить перенос'}).waitFor({timeout:3000});
