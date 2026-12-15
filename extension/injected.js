@@ -14592,7 +14592,13 @@ if (_presetChannel) {
 			}
 			const ids=[...entries.keys()], pages=[];
 			for (let i=0;i<ids.length;i+=50) pages.push(ids.slice(i,i+50));
-			let pressure=false, detailBudget=5*Math.ceil(pages.length/2);
+			let pressure=false, globalPause=false, detailBudget=5*Math.ceil(pages.length/2);
+			const recordPressure=error=>{
+				if (!_isBxRestBatchPressureError(error) && !/OVERLOAD|SERVICE_UNAVAILABLE/i.test(error?.code || '')) return false;
+				pressure=true;
+				if (error?.code!=='TIMEOUT') globalPause=true;
+				return true;
+			};
 			const reserved=new Set(renewals.slice(0,Math.min(5,detailBudget)).map(({key})=>key));
 			const retryBeforeExpiry=key=>{
 				const at=_dialogAutomationVerifiedTasks.get(key)?.at;
@@ -14609,7 +14615,7 @@ if (_presetChannel) {
 					for (const id of group) reserved.delete(entries.get(id).key);
 					if (result.status==='rejected') {
 						const error=result.reason;
-						pressure ||= _isBxRestBatchPressureError(error) || /OVERLOAD|SERVICE_UNAVAILABLE/i.test(error?.code || '');
+						recordPressure(error);
 						for (const id of group) {
 							const {key}=entries.get(id);
 							if (error?.code==='SUPERSEDED' || error?.code==='STALE_REQUEST') _dialogAutomationRefreshAttempts.delete(key);
@@ -14711,8 +14717,7 @@ if (_presetChannel) {
 						incomplete.delete(id);
 						publishRows([[id,{...task,CHAT_ID:chatId}]],readAt);
 					} catch (error) {
-						if (_isBxRestBatchPressureError(error) || /OVERLOAD|SERVICE_UNAVAILABLE/i.test(error?.code || '')) pressure = true;
-						else if (valid() && review?.pending.has(id) && _isBxRestReadRetryable(error)) retryBeforeExpiry(key);
+						if (!recordPressure(error) && valid() && review?.pending.has(id) && _isBxRestReadRetryable(error)) retryBeforeExpiry(key);
 					}
 				},2);
 				if (!current()) return;
@@ -14751,7 +14756,11 @@ if (_presetChannel) {
 				const cancelled = !current();
 				if (!cancelled && pressure) {
 					const retry=Date.now()+60000;
-					for (const {key,due} of _dialogAutomationRefreshCandidates(scope)) {
+					const pending=_dialogAutomationPending(scope,_getDialogControlItemsForMode('tasks'));
+					for (const {item,key,due} of _dialogAutomationRefreshCandidates(scope)) {
+						// A local timeout cannot push back a proposal outside this request.
+						const id=String(item.taskId);
+						if (!globalPause && !entries.has(id) && pending?.has(id)) continue;
 						if (due<=Date.now() || _dialogAutomationRefreshAttempts.has(key)) _dialogAutomationRefreshAttempts.set(key,retry);
 					}
 				}

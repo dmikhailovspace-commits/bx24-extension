@@ -598,6 +598,34 @@ try{
   await page.waitForTimeout(250);
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99100').folderId),'folder:live-a');
  });
+ for(const code of ['TIMEOUT','QUERY_LIMIT_EXCEEDED'])await scenario('Independent confirmation: unrelated '+code,async page=>{
+  await page.clock.install();
+  await page.evaluate(code=>{
+   liveConfigure(false);
+   const base=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(base.filter(i=>i.taskId||i.id.startsWith('chat')).map(i=>i.id)));
+   for(const [id,status,age] of [['88105','5',67000],['88106','3',3000]]){
+    const task={id,chatId:id,title:'Live task',createdBy:'7',status};
+    liveSeed('chat'+id,id,status);liveRules.prime([task],age);
+    liveTaskRecords[id]={...task,status:id==='88105'?'':status};
+   }
+   const read=BX.rest.callMethod;
+   BX.rest.callMethod=function(m,p,cb){
+    if(m==='tasks.task.list')window.liveListError=p.filter?.ID?.includes('88106')?code:null;
+    return read.call(this,m,p,cb);
+   };
+   liveRules.apply('tasks',liveRules.items('tasks'));liveRules.open();liveRules.schedule();
+  },code);
+  await page.waitForFunction(()=>liveRequests.includes('88105'),null,{timeout:3500});
+  await page.evaluate(()=>liveTaskRecords['88105'].status='5');
+  await page.clock.fastForward(28000);
+  await page.waitForFunction(()=>liveListRequests.some(ids=>ids.includes('88106')),null,{timeout:3500});
+  await page.waitForTimeout(200);
+  // The shared REST queue also observes its 15-second cooldown.
+  await page.clock.fastForward(17000);
+  await page.waitForTimeout(1400);
+  assert.deepEqual(await page.evaluate(()=>liveListRequests),code==='TIMEOUT'?[['88105'],['88106'],['88105']]:[['88105'],['88106']]);
+ });
  await scenario('Independent confirmation: recover after two partial replies before expiry',async page=>{
   await page.clock.install();
   await page.evaluate(()=>{
