@@ -20,7 +20,17 @@ async function scenario(name,run){
   await page.waitForFunction(()=>window.liveRules&&window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
   await page.evaluate(()=>{
    window.liveTaskRecords={};window.liveRequests=[];window.liveHeld=[];window.liveListRequests=[];
-   delete window.BX24.callBatch;
+   const nativeBatch=BX24.callBatch.bind(BX24);
+   BX24.callBatch=(calls,callback,...args)=>{
+    const jobs=Object.entries(calls);
+    if(!jobs.every(([,c])=>c.method==='tasks.task.list' && Array.isArray(c.params.filter?.ID)))
+     return nativeBatch(calls,callback,...args);
+    const pages={};
+    for(const [key,c] of jobs)BX.rest.callMethod(c.method,c.params,response=>{
+     pages[key]=response;
+     if(Object.keys(pages).length===jobs.length)callback(pages);
+    });
+   };
    const original=BX.rest.callMethod;
    BX.rest.callMethod=function(method,params,callback){
     if(method==='tasks.task.list' && Array.isArray(params.filter?.ID)){
