@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import {chromium} from 'playwright';
 import {collectPageErrors} from './lib/harness-server.mjs';
+import {chromeFiles} from '../tools/build-chrome.mjs';
 
-const testOrigin='https://portal.example.test';
+const origin='https://portal.example.test';
 const file=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const fixture=file('tests/native-consistency-harness.html').replace('  <script src="../extension/injected.js">',
   '<script>('+function seed(){
@@ -36,7 +37,7 @@ const fixture=file('tests/native-consistency-harness.html').replace('  <script s
     };
   }.toString()+')()</script><script src="../extension/injected.js">');
 const anchor='const _PENA_TIME_CONTROL = window.__PENA_TIME_CONTROL__ || null;';
-const source=file('extension/injected.js').replace(anchor,anchor+';window.dailyTest={'+
+const instrument=js=>js.replace(anchor,anchor+';window.dailyTest={'+
   'state:()=>{const r=_getDialogTimeRecord(_getDialogTimeSelectedRange());return {seconds:r?.data?.totalSeconds,ready:r?.hasCompleteSnapshot,items:r?.data?.items.map(i=>i.id),strategy:r?.diagnostics?.strategy,catalog:!!_dialogTimeCatalogCursor,loading:!!_dialogTimeProjectCatalogOwner,detail:timeRestCalls.map(p=>String(p[0])),toolbar:document.querySelector(".pena-native-time-button-label")?.textContent}},'+
   'load:(force=false)=>_loadDialogTimeRange(_getDialogTimeSelectedRange(),{force}),'+
   'checking:()=>_getDialogDayRead(_getDialogTimeSelectedRange())?.checking,'+
@@ -67,9 +68,13 @@ function blankReport(day) {
 const browser=await chromium.launch({headless:true}), results=[];
 const state=p=>p.evaluate(()=>dailyTest.state());
 const ready=(p,seconds)=>p.waitForFunction(t=>{const s=window.dailyTest?.state();return s?.ready && s.seconds===t},seconds,{timeout:8500});
-async function scenario(name,query,respond,run,origin=testOrigin) {
+const source=instrument(file('extension/injected.js'));
+const chromeSource=instrument(chromeFiles().files.get('injected.js').toString());
+async function scenario(name,query,respond,run,runtime=source) {
   const page=await browser.newPage({viewport:{width:1250,height:850},timezoneId:'Europe/Moscow'});
-  await page.clock.install({time:new Date('2026-10-01T10:00:00Z')});
+  // Only the four-column fixture depends on specific calendar dates. Keep
+  // the real REST queue timers across reloads and during fallback pagination.
+  if(name.startsWith('Report before catalog'))await page.clock.install({time:new Date('2026-10-01T10:00:00Z')});
   const errors=collectPageErrors(page), requests=[], extra=[];
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url()),path=url.pathname;
@@ -83,7 +88,7 @@ async function scenario(name,query,respond,run,origin=testOrigin) {
     if(path==='/tests/native-consistency-harness.html')return route.fulfill({contentType:'text/html',body:fixture});
     if(path==='/extension/injected.css')return route.fulfill({contentType:'text/css',body:file('extension/injected.css')});
     if(/^\/extension\/fonts\/[\w-]+\.ttf$/.test(path))return route.fulfill({contentType:'font/ttf',body:readFileSync('.'+path)});
-    if(/^\/extension\/[\w-]+\.js$/.test(path))return route.fulfill({contentType:'application/javascript',body:path==='/extension/injected.js'?source:file(path.slice(1))});
+    if(/^\/extension\/[\w-]+\.js$/.test(path))return route.fulfill({contentType:'application/javascript',body:path==='/extension/injected.js'?runtime:file(path.slice(1))});
     return route.fulfill({status:404});
   });
   try {
@@ -98,12 +103,13 @@ async function scenario(name,query,respond,run,origin=testOrigin) {
   } finally {await page.close();}
 }
 try {
-  for (const empty of [true,false]) await scenario('Explicit last column, empty='+empty,'&hold'+(empty?'&blank':''),(from,n,to)=>{
+  for (const runtime of [source,chromeSource]) for (const empty of [true,false]) await scenario('Report before catalog, chrome='+(runtime===chromeSource)+', empty='+empty,'&hold'+(empty?'&blank':''),(from,n,to)=>{
+    if (from===to) return empty ? blankReport(to) : report(to);
     const days=['28.09.2026','29.09.2026','30.09.2026','01.10.2026'];
     const columns=values=>values.join('</div><div class="main-grid-cell">');
-    let html=report(from).replace('name="date_to" value="'+from+'"','name="date_to" value="'+to+'"');
+    const html=report(from).replace('name="date_to" value="'+from+'"','name="date_to" value="'+to+'"');
     const [left,right]=html.split('timecontrol_rs_table_2');
-    return left+'timecontrol_rs_table_2'+right.replace(from,columns(days)).replace(/\d : \d\d/g,v=>columns(empty?['—','—',v,'—']:['—','—','—',v]));
+    return left+'timecontrol_rs_table_2'+right.replace(from,columns(days)).replace(/\d : \d\d/g,v=>columns(['—','—',v,'—']));
   },async(p,calls)=>{
     if(!empty){
       await p.waitForFunction(()=>window.dailyTest?.checking(),null,{timeout:3500});
@@ -114,11 +120,12 @@ try {
     }
     await ready(p,empty?0:5400);
     const data=await state(p);
-    assert.deepEqual(calls,[{date_from:'28.09.2026',date_to:'01.10.2026','user_id[]':'7'}]);
+    const first={date_from:'01.10.2026',date_to:'01.10.2026','user_id[]':'7'};
+    assert.deepEqual(calls,empty?[first,{...first,date_from:'28.09.2026'}]:[first]);
     assert.equal(data.strategy,'day-report');assert.equal(data.catalog,false);
     assert.deepEqual(data.detail,empty?[]:['101','102']);
     await p.evaluate(()=>openGate('catalog'));
-  },'https://bx24.id-pr.ru');
+  },runtime);
   await scenario('desktop toolbar updates keep the open popover connected','',date=>report(date),async p=>{
     await ready(p,5400);
     await p.locator('.pena-native-time-button').click();
@@ -148,7 +155,7 @@ try {
     await ready(p,0);
     const data=await state(p);
     assert.equal(data.strategy,'day-report');assert.equal(data.catalog,false);assert.equal(data.loading,false);
-    assert.deepEqual(data.detail,['0']);assert.equal(calls.length,1);
+    assert.deepEqual(data.detail,['0']);assert.equal(calls.length,2);
   });
   await scenario('cold day shows one progress bar until verified, before the picker','&hold',date=>report(date),async(p,calls)=>{
     await p.waitForFunction(()=>window.dailyTest?.checking(),null,{timeout:5500});

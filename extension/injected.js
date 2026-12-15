@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.35';
+	window.__ANITREC_RUNNING__ = '9.0.36';
 
-	const VER = '9.0.35';
+	const VER = '9.0.36';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -21258,18 +21258,10 @@ if (_presetChannel) {
 		_queueDialogTimeUiSync();
 		const start = Date.now();
 		owner.promise = (async () => {
-			// This portal omits the entire grid on quiet days and rejects task 0.
-			// Include the previous workday so an explicit empty column can be verified.
-			const wide = location.origin === new URL(_PENA_TIME_REPORT_URL).origin;
-			const from = wide ? _PENA_TIME_CONTROL.addDays(range.from,-3) : range.from;
 			const early = _dialogTimeBootstrapToken?.earlyReport;
 			const reuse = early && early.key === key && early.version === version && early.userId === userId && !force;
 			if (reuse) _dialogTimeBootstrapToken.earlyReport = null;
-			let rows = await (reuse ? early.promise : _fetchDialogDayReport(range.from, userId, from));
-			const explicitColumn = wide && rows != null;
-			if (wide && !rows && owner.current() && _canReadDialogDayReport()) {
-				rows = await _fetchDialogDayReport(range.from, userId);
-			}
+			const rows = await (reuse ? early.promise : _fetchDialogDayReport(range.from, userId));
 			if (!rows || !owner.current()) return null;
 			const exceptions = new Set(_getDialogTimeWorkingTaskIds(range, false));
 			const identity = _getDialogTimeIdentityScopeKey();
@@ -21285,8 +21277,14 @@ if (_presetChannel) {
 			owner.checking = true;
 			if (totalSeconds && !cached?.hasVerifiedData) owner.reportSeconds = totalSeconds;
 			_queueDialogTimeUiSync();
-			// A complete blank filter and an empty journal must both agree. This
-			// corroborates a single day only, never global capability or write access.
+			// Some portals omit the grid on quiet days and reject task 0. Check
+			// the same date against a complete grid before trying the global journal.
+			let explicitColumn = false;
+			if (!rows.length && !ids.size) {
+				const wider = await _fetchDialogDayReport(range.from,userId,_PENA_TIME_CONTROL.addDays(range.from,-3));
+				if (!owner.current() || wider?.length) return null;
+				explicitColumn = Array.isArray(wider);
+			}
 			const data = !explicitColumn && !rows.length && !ids.size ? await _PENA_TIME_CONTROL.loadGlobalElapsedItems({
 				...range, ..._getDialogTimeCalendarZone(), userId, supported:true, maxPages:1, isCurrent:owner.current,
 				callPage:params => _callDialogTimeGlobalElapsedPage(params,{isCurrent:owner.current})
@@ -21381,12 +21379,12 @@ if (_presetChannel) {
 				// grant completeness or invalidate a committed time snapshot.
 				const hasProjectCatalog = _dialogTimeCatalogScope === scope && _dialogTimeCatalogCursor > 0;
 				const report = typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport();
-				if (report && !_dialogTimePortalDateKey && location.origin === new URL(_PENA_TIME_REPORT_URL).origin) {
+				if (report && !_dialogTimePortalDateKey) {
 					const day = _getDialogTimeTodayKey(), userId = _getCurrentBitrixUserId();
 					const key = _getDialogTimeCacheKey({from:day,to:day});
 					if (userId && !_dialogTimeCache.has(key) && !_readDialogDayReport.pending?.has(key)) {
 						token.earlyReport = { key, userId, version:_dialogTimeTaskRevisions.version,
-							promise:_fetchDialogDayReport(day,userId,_PENA_TIME_CONTROL.addDays(day,-3)) };
+							promise:_fetchDialogDayReport(day,userId) };
 					}
 				}
 				const catalog = report ? null : _ensureDialogTimeProjectCatalog({ delta:hasProjectCatalog && (_dialogTimeProjectCatalogDirty || (!!taskCatalogOutcomePromise && Date.now()-_dialogTimeCatalogCursor>60000)) });
