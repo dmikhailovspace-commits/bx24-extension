@@ -9,7 +9,7 @@ const injected=source.replace('\tasync function boot() {',`\tasync function boot
  seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),get:_getDialogRecentMeta,
  apply:_applyDialogAutomation,open:_openDialogAutomation,
  prime:(rows,age)=>_mergeDialogTaskCatalogRows(rows,{scope:_getDialogTimeIdentityScopeKey(),readAt:Date.now()-age,revisions:new Map()}),
- schedule:_scheduleDialogAutomation,tickets:_dialogAutomationTickets,select:_setDialogControlNativeActiveFolderId};`);
+ sync:_syncDialogRulesButtons,schedule:_scheduleDialogAutomation,tickets:_dialogAutomationTickets,select:_setDialogControlNativeActiveFolderId};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),results=[];
 async function scenario(name,run){
  if(process.env.PENA_RULES_SCENARIO&&!name.includes(process.env.PENA_RULES_SCENARIO))return;
@@ -60,6 +60,96 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
+ await scenario('Indicator stays lit during incomplete participation and clears on a real change',async page=>{
+  const states=await page.evaluate(()=>{
+   liveConfigure(false);
+   const button=document.createElement('button');
+   button.className='pena-native-rules-button';document.body.appendChild(button);
+   const lit=()=>button.classList.contains('--pending');
+   const task={id:'88073',chatId:'99073',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99073',task.id,'5');
+   const apply=row=>{
+    liveRules.prime([row],0);
+    liveRules.apply('tasks',liveRules.items('tasks'));
+    return [lit(),liveRules.tickets('tasks').length,liveRules.tickets('tasks',true).length];
+   };
+   const states=[apply(task)];
+   for(let i=0;i<3;i++){
+    states.push(apply({...task,createdBy:undefined}));
+    states.push(apply(task));
+   }
+   const observer=new MutationObserver(()=>{});
+   observer.observe(button,{attributes:true});
+   for(let i=0;i<20;i++)liveRules.sync();
+   const changes=observer.takeRecords().length;observer.disconnect();
+   states.push(apply({...task,status:'3'}));
+   return {states,changes};
+  });
+  const ready=[true,1,1],checking=[true,0,1];
+  assert.deepEqual(states,{states:[ready,checking,ready,checking,ready,checking,ready,[false,0,0]],changes:0});
+ });
+ await scenario('Indicator and verified proposal do not wait for unrelated tasks',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);window.liveListHold=true;
+   const button=document.createElement('button');
+   button.className='pena-native-rules-button';button.id='test-rule';document.body.appendChild(button);
+   liveSeed('chat99074','88074','5');
+   liveRules.prime([{id:'88074',chatId:'99074',title:'Live task',createdBy:'7',status:'5'}],0);
+   const items=liveRules.items('tasks');
+   for(let i=0;i<160;i++)items.push({id:'chat'+(950000+i),taskId:String(950000+i),title:'Task',folderId:'folder:live-a'});
+   liveRules.save('tasks',items);
+   liveRules.open();liveRules.schedule();
+  });
+  await page.waitForFunction(()=>liveHeld.length>0,null,{timeout:3500});
+  assert.ok(await page.locator('#test-rule.--pending').count());
+  assert.equal(await page.locator('.pena-automation-ticket').filter({hasText:'№88074'}).getByRole('button',{name:'Подтвердить перенос'}).count(),1);
+ });
+ await scenario('Large cold review isolates a failed list and keeps other proposals',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);window.liveListHold=true;
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId).map(i=>i.id)));
+   for(let i=0;i<160;i++){
+    const id=String(970000+i);
+    items.push({id:'chat'+id,taskId:id,title:'Same',folderId:'folder:live-a',automationHandled:true});
+    liveTaskRecords[id]={id,chatId:id,status:'5',title:'Same',createdBy:'7'};
+   }
+   liveRules.save('tasks',items);liveRules.open();
+  });
+  await page.waitForFunction(()=>liveHeld.length===2,null,{timeout:4500});
+  const first=await page.evaluate(()=>{
+   window.liveListError='INTERNAL_ERROR';liveHeld.shift()();window.liveListError=null;
+   liveListHold=false;liveHeld.shift()();
+   return liveListRequests.slice(0,2);
+  });
+  assert.deepEqual(first.map(ids=>ids.length),[50,50]);
+  assert.equal(new Set(first.flat()).size,100);
+  await page.waitForFunction(()=>liveRules.tickets('tasks').length===110,null,{timeout:7500});
+  const kept=await page.evaluate(()=>liveRules.tickets('tasks').map(([id])=>id.slice(4)));
+  assert.ok(first[0].every(id=>!kept.includes(id))&&first[1].every(id=>kept.includes(id)));
+ });
+ await scenario('Grouped Pull uses one list and fences a later edit',async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);window.liveListHold=true;
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId).map(i=>i.id)));
+   for(let i=0;i<10;i++){
+    const id=String(960000+i);
+    liveSeed('chat'+id,id);
+    liveTaskRecords[id]={id,chatId:id,status:'5',title:'Same',createdBy:'7'};
+   }
+   Object.keys(liveTaskRecords).forEach(id=>liveEmit(id));
+  });
+  await page.waitForFunction(()=>liveListRequests.some(ids=>ids.length===10)&&liveHeld.length,null,{timeout:4000});
+  await page.evaluate(()=>{
+   liveTaskRecords['960009'].status='3';liveEmit('960009');
+   liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());
+  });
+  await page.waitForFunction(()=>liveRules.tickets('tasks').length===9&&liveRequests.includes('960009'),null,{timeout:9000});
+  const result=await page.evaluate(()=>[liveRequests,liveRules.tickets('tasks').some(([id])=>id==='chat960009'),
+   liveRules.items('tasks').filter(item=>/^chat960/.test(item.id)&&item.folderId!=='folder:live-a').length]);
+  assert.deepEqual(result,[['960009'],false,0]);
+ });
  for(const issue of ['omit','partial','hidden']) await scenario('Recover pending proposals after '+issue,async page=>{
   await page.evaluate(issue=>{
    liveConfigure(false);
