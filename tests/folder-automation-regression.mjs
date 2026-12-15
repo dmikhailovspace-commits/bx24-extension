@@ -260,13 +260,9 @@ try {
   const style=getComputedStyle(button,'::after');
   return [button.classList.contains('--loading'),style.animationName,style.pointerEvents,style.getPropertyValue('--pena-rules-angle')];
  });
- const running=await outline();
- assert.deepEqual(running.slice(0,3),[true,'pena-rules-running','none']);
+ assert.deepEqual((await outline()).slice(0,2),[false,'none']);
  await page.waitForTimeout(140);
- assert.notEqual((await outline())[3],running[3]);
- await page.emulateMedia({reducedMotion:'reduce'});
- assert.equal((await outline())[1],'none');
- await page.emulateMedia({reducedMotion:'no-preference'});
+ assert.deepEqual((await outline()).slice(0,2),[false,'none'],'A background edit must not restart the first-load animation');
  await rulesButton.click();
  const waiting=page.locator('.pena-automation-ticket').filter({has:page.getByRole('progressbar',{name:/101/})});
  await waiting.waitFor({timeout:3000});

@@ -25,6 +25,7 @@ async function scenario(name,run){
     const jobs=Object.entries(calls);
     if(!jobs.every(([,c])=>c.method==='tasks.task.list' && Array.isArray(c.params.filter?.ID)))
      return nativeBatch(calls,callback,...args);
+    window.liveBatchCount=(window.liveBatchCount||0)+1;
     const pages={};
     for(const [key,c] of jobs)BX.rest.callMethod(c.method,c.params,response=>{
      const error=response.error();
@@ -338,6 +339,7 @@ try{
  await scenario('Cold review publishes the verified list once and ignores redundant notifications',async page=>{
   await page.evaluate(()=>{
    liveConfigure(false);window.liveListHold=true;
+   const button=document.createElement('button');button.id='initial-button';button.className='pena-native-rules-button';document.body.appendChild(button);
    const items=liveRules.items('tasks');
    localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId).map(i=>i.id)));
    for(let i=0;i<108;i++){
@@ -356,7 +358,20 @@ try{
   });
   const bar=page.locator('.pena-review-collection progress');
   const list=page.locator('.pena-automation-tickets');
+  assert.equal(await bar.count(),0);
+  assert.equal(await page.locator('#initial-button.--loading').count(),1);
   await bar.waitFor({timeout:3000});
+  const outline=()=>page.locator('#initial-button').evaluate(button=>{
+   const style=getComputedStyle(button,'::after');
+   return [style.animationName,style.pointerEvents,style.getPropertyValue('--pena-rules-angle')];
+  });
+  const first=await outline();
+  assert.deepEqual(first.slice(0,2),['pena-rules-running','none']);
+  await page.waitForTimeout(140);
+  assert.notEqual((await outline())[2],first[2]);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal((await outline())[0],'none');
+  await page.emulateMedia({reducedMotion:'no-preference'});
   for(const done of [0,100]){
    await page.waitForFunction(n=>liveHeld.length===n,done===0?2:1,{timeout:5000});
    await page.waitForFunction(n=>document.querySelector('.pena-review-collection progress')?.value===n,done,{timeout:3000});
@@ -387,7 +402,58 @@ try{
    }
    return {same:first.isConnected,frames:reviewFrames,batches:liveListRequests.map(r=>r.length),details:liveRequests.length};
   });
-  assert.deepEqual(outcome,{same:true,frames:[108],batches:[50,50,8],details:0});
+  assert.deepEqual(outcome,{same:true,frames:[0,108],batches:[50,50,8],details:0});
+  assert.equal(await page.locator('#initial-button.--loading').count(),0);
+ });
+ for(const slow of [false,true])await scenario('Quiet recheck after initial catalog, slow='+slow,async page=>{
+  await page.clock.install();
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   const button=document.createElement('button');button.className='pena-native-rules-button';document.body.appendChild(button);
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId).map(i=>i.id)));
+   for(let i=0;i<108;i++){
+    const id=String(950000+i);
+    items.push({id:'chat'+id,taskId:id,title:'Task',folderId:'folder:live-a',automationHandled:true});
+    liveTaskRecords[id]={id,chatId:id,title:'Task',createdBy:'7',status:'3'};
+   }
+   liveRules.save('tasks',items);liveRules.prime(Object.values(liveTaskRecords),100);
+   liveRules.apply('tasks',items);liveRules.open();
+  });
+  await page.getByRole('tab',{name:'Пересортировка'}).click();
+  await page.evaluate(slow=>{
+   window.flags=new Set();
+   new MutationObserver(()=>{
+    for(const sel of ['.pena-native-rules-button.--loading','.pena-review-collection','.pena-review-remaining','.pena-automation-ticket progress'])
+     if(document.querySelector(sel)) flags.add(sel);
+   }).observe(document.body,{childList:true,subtree:true,attributeFilter:['class']});
+   window.liveListHold=slow;
+   liveTaskRecords['950000'].status='5';
+  },slow);
+  await page.clock.fastForward(125000);
+  await page.evaluate(()=>liveRules.schedule(0));
+  if(slow){
+   await page.locator('.pena-review-remaining').waitFor({timeout:2600});
+   await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
+  }
+  await page.waitForFunction(()=>new Set(liveListRequests.flat()).size===108&&document.querySelector('.pena-automation-ticket button:enabled'),null,{timeout:4300});
+  assert.deepEqual(await page.evaluate(()=>[...flags]),slow?['.pena-review-remaining']:[]);
+  assert.deepEqual(await page.evaluate(()=>[liveBatchCount,liveListRequests.map(ids=>ids.length),liveRequests]),[1,[50,50,8],[]]);
+  assert.equal(await page.locator('.pena-automation-ticket').count(),1);
+ });
+ for(const account of ['42',''])await scenario('Ignore response from previous account '+account,async page=>{
+  await page.evaluate(()=>{
+   liveConfigure();liveSeed('chat98124','98124');
+   liveTaskRecords['98124']={id:'98124',chatId:'98124',title:'Task',createdBy:'7',status:'5'};
+   window.liveHold=true;liveEmit('98124',{STATUS:'5'});
+  });
+  await page.waitForFunction(()=>liveHeld.length===1);
+  await page.evaluate(id=>{window.currentBitrixUserId=id;liveHeld.shift()();},account);
+  await page.waitForTimeout(250);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(i=>i.id==='chat98124').folderId),'folder:live-a');
+  await page.evaluate(()=>{window.currentBitrixUserId='7';liveHold=false;liveRules.schedule(0);});
+  await placed(page,'chat98124','folder:live-b');
+  assert.equal(await page.evaluate(()=>liveRequests.filter(id=>id==='98124').length),2);
  });
  for(const imported of [false,true]) await scenario('Pull before dialog metadata, imported='+imported,async page=>{
   await page.evaluate(imported=>{
@@ -534,7 +600,7 @@ try{
    }).observe(document.body,{subtree:true,childList:true,attributeFilter:['role']});
    for(let i=0;i<5;i++)liveEmit('88064');
   });
-  await page.clock.runFor(slow?550:280);
+  await page.clock.runFor(slow?800:450);
   assert.equal(await page.evaluate(()=>liveHeld.length),1);
   if(slow)await card.getByRole('progressbar').waitFor({timeout:1200});
   else {
@@ -737,12 +803,12 @@ try{
   const bar=card.getByRole('progressbar');
   await card.waitFor({timeout:3000});
   assert.equal(await card.locator('button,input').count(),0);
-  assert.equal(await bar.getAttribute('value',{timeout:1500}),'0');
+  assert.equal(await bar.count(),0,'Do not flash a progress bar on the first frame of a recheck');
   assert.match(await card.innerText(),/В работе/);
   await page.waitForFunction(()=>liveListRequests.length>0,null,{timeout:4000});
   const first=await page.evaluate(()=>liveListRequests[0]);
   assert.ok(first.includes('88031')&&first.length<=50&&first.length===new Set(first).size);
-  assert.equal(await bar.getAttribute('value'),'33');
+  assert.equal(await bar.getAttribute('value',{timeout:1800}),'33');
   assert.match(await card.innerText(),/Этап 2 из 3/);
   await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   await card.getByText(/Повторим/).waitFor({timeout:4000});
