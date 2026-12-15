@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.39",
+  "version": "9.0.40",
   "release_date": "2026-12-15",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.39",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.39",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.40",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.40",
   "extension_files": [
-    "worker-v9_0_39.js",
+    "worker-v9_0_40.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,7 +33,7 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.39/extension/injected.js",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.40/extension/injected.js",
   "changelog": "В учёте времени сумма за день видна уже во время сверки записей. Если в отчёте Битрикс24 есть отдельный столбец без записей, расширение проверяет его без обхода всех задач. Если в списке Битрикс24 пропущена задача из пересортировки, расширение проверяет её по номеру. После возврата на вкладку прерванная проверка продолжается без минутной паузы.",
   "release_notes": [
     "В учёте времени сумма за день видна уже во время сверки записей. Если в отчёте Битрикс24 есть отдельный столбец без записей, расширение проверяет его без обхода всех задач.",

@@ -7,7 +7,7 @@ const source=readFileSync(process.env.PENA_RULES_SOURCE || 'extension/injected.j
 const injected=source.replace('\tasync function boot() {',`\tasync function boot() {
  window.liveRules={items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,
  seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),get:_getDialogRecentMeta,
- apply:_applyDialogAutomation,open:_openDialogAutomation,
+ apply:_applyDialogAutomation,open:_openDialogAutomation,read:id=>_callBxRestMethod('tasks.task.get',{taskId:id}),
  prime:(rows,age)=>_mergeDialogTaskCatalogRows(rows,{scope:_getDialogTimeIdentityScopeKey(),readAt:Date.now()-age,revisions:new Map()}),
  sync:_syncDialogRulesButtons,schedule:_scheduleDialogAutomation,tickets:_dialogAutomationTickets,select:_setDialogControlNativeActiveFolderId};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),results=[];
@@ -60,7 +60,7 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
- await scenario('Indicator stays lit during incomplete participation and clears on a real change',async page=>{
+ await scenario('Indicator distinguishes a held proposal from a confirmed one',async page=>{
   const states=await page.evaluate(()=>{
    liveConfigure(false);
    const button=document.createElement('button');
@@ -85,8 +85,94 @@ try{
    states.push(apply({...task,status:'3'}));
    return {states,changes};
   });
-  const ready=[true,1,1],checking=[true,0,1];
+  const ready=[true,1,1],checking=[false,0,1];
   assert.deepEqual(states,{states:[ready,checking,ready,checking,ready,checking,ready,[false,0,0]],changes:0});
+ });
+ for(const issue of ['hidden','older request','busy detail'])await scenario('Fresh edit survives '+issue,async page=>{
+  await page.evaluate(issue=>{
+   liveConfigure(false);
+   const task=liveTaskRecords['88075']={id:'88075',chatId:'99075',title:'Live task',createdBy:'7',status:'3'};
+   liveSeed('chat99075',task.id);
+   liveRules.prime([task],0);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   if(issue==='hidden'){
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+   }else if(issue==='older request'){
+    window.liveHold=true;void liveRules.read(task.id);
+   }else{
+    const another=liveTaskRecords['88076']={...task,id:'88076',chatId:'99076'};
+    liveSeed('chat99076',another.id);liveRules.prime([another],0);
+    window.liveHold=true;liveEmit(another.id);
+   }
+  },issue);
+  if(issue!=='hidden')await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:3500});
+  await page.evaluate(()=>{
+   window.liveHold=false;
+   liveTaskRecords['88075'].status='5';liveEmit('88075');
+  });
+  if(issue==='hidden'){
+   await page.waitForTimeout(360);
+   assert.deepEqual(await page.evaluate(()=>liveRequests),[]);
+   await page.evaluate(()=>{delete document.hidden;delete document.visibilityState;document.dispatchEvent(new Event('visibilitychange'));});
+  }
+  if(issue==='older request'){
+   await page.waitForTimeout(500);
+   await page.evaluate(()=>liveHeld.shift()());
+  }
+  await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat99075'),null,{timeout:2000});
+  if(issue==='busy detail')await page.evaluate(()=>liveHeld.shift()());
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99075').folderId),'folder:live-a');
+ });
+ for(const issue of ['missing status','omitted row'])await scenario('647 of 648 releases the list despite '+issue,async page=>{
+  await page.evaluate(issue=>{
+   liveConfigure(false);
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId).map(i=>i.id)));
+   for(let i=0;i<648;i++){
+    const id=String(940000+i);
+    items.push({id:'chat'+id,taskId:id,title:'Задача '+i,folderId:'folder:live-a',automationHandled:true});
+    liveTaskRecords[id]={id,chatId:id,title:'Задача '+i,createdBy:'7',status:i<2?'5':'3'};
+   }
+   const old=BX.rest.callMethod;
+   BX.rest.callMethod=function(m,p,cb){
+    if(m==='tasks.task.list' && p.filter?.ID?.includes('940647')){
+     const last=liveTaskRecords['940647'];
+     if(issue==='omitted row')delete liveTaskRecords['940647'];
+     else liveTaskRecords['940647']={...last,status:undefined};
+     old.call(this,m,p,cb);
+     liveTaskRecords['940647']=last;
+     return;
+    }
+    return old.call(this,m,p,cb);
+   };
+   window.liveHold=true;liveRules.save('tasks',items);liveRules.open();liveRules.schedule();
+  },issue);
+  await page.waitForFunction(()=>liveRequests.includes('940647')&&liveHeld.length===1,null,{timeout:8500});
+  const list=page.locator('.pena-automation-tickets');
+  await list.locator('.pena-review-remaining').waitFor({timeout:1800});
+  assert.match(await list.innerText(),/940647/);
+  assert.equal(await list.locator('.pena-review-collection').count(),0);
+  assert.equal(await list.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),2);
+  await page.evaluate(()=>liveHeld.shift()());
+  await list.locator('.pena-review-remaining').waitFor({state:'hidden',timeout:3000});
+  assert.equal(await list.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),2);
+ });
+ for(const issue of ['deleted','stale status'])await scenario('Reject an obsolete move after '+issue,async page=>{
+  await page.evaluate(issue=>{
+   liveSeed('chat99077','88077');window.liveHold=true;
+   liveTaskRecords['88077']={id:'88077',chatId:'99077',title:'Live task',createdBy:'7',status:'5'};
+   liveEmit('88077',{STATUS:issue==='deleted'?'5':'3'});
+  },issue);
+  await page.waitForFunction(()=>liveHeld.length===1);
+  await page.evaluate(issue=>{
+   if(issue==='deleted')liveEmit('88077',{},'task_delete');
+   liveTaskRecords['88077'].status='3';
+   liveHold=false;liveHeld.shift()();
+  },issue);
+  if(issue==='stale status')await page.waitForFunction(()=>liveRequests.length===2,null,{timeout:3000});
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99077').folderId),'folder:live-a');
  });
  await scenario('Indicator and verified proposal do not wait for unrelated tasks',async page=>{
   await page.evaluate(()=>{
@@ -547,7 +633,7 @@ try{
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99006').folderId),'folder:live-a');
   assert.equal(await page.evaluate(()=>liveRequests.length),0);
  });
- await scenario('quiet portal refreshes completed facts periodically without Pull',async page=>{
+ await scenario('quiet portal refreshes completed facts within the next audit without Pull',async page=>{
   await page.clock.install();
   await page.evaluate(()=>{liveSeed('chat99007','88007');liveTaskRecords['88007']={id:'88007',chatId:'99007',createdBy:'7',status:'3'};liveRules.schedule();});
   await page.waitForFunction(()=>liveListRequests.some(ids=>ids.includes('88007')));
@@ -556,7 +642,7 @@ try{
    liveTaskRecords['88007'].status='5';
    liveRules.seed({...liveRules.get('chat99007'),fetchedAt:Date.now(),taskCatalogFetchedAt:Date.now()});
   });
-  await page.clock.fastForward(121000);
+  await page.clock.fastForward(31000);
   await placed(page,'chat99007','folder:live-b');
   assert.equal(await page.evaluate(()=>liveListRequests.filter(ids=>ids.includes('88007')).length),2);
  });

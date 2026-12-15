@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.39';
+	window.__ANITREC_RUNNING__ = '9.0.40';
 
-	const VER = '9.0.39';
+	const VER = '9.0.40';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -1500,7 +1500,7 @@
 		// Repository scope reads the current BX identity. The time-user cache may
 		// still belong to the previous login while a source replacement is settling.
 		const scope = _getDialogNativeSharedAuditScopeKey() || location.host + ':self';
-		const key = read ? scope + ':' + method + ':' + JSON.stringify(params) : '';
+		const key = read ? scope + ':' + method + ':' + JSON.stringify(params) + (options.afterEdit ? ':edit:'+options.afterEdit : '') : '';
 		const isCurrent = () => scope === (_getDialogNativeSharedAuditScopeKey() || location.host + ':self') &&
 			(!options.isCurrent || options.isCurrent());
 		if (!_dialogRestQueue) return run();
@@ -13298,8 +13298,12 @@ if (_presetChannel) {
 	const _dialogAutomationRefreshAttempts = new Map();
 	const _dialogAutomationCardReads = new Map();
 	const _DIALOG_AUTOMATION_REFRESH_MS = 120000;
+	const _DIALOG_AUTOMATION_AUDIT_MS = 30000;
 	const _DIALOG_AUTOMATION_LEAD_MS = 12000;
 	let _dialogAutomationLoading = '';
+	let _dialogAutomationUrgentLoading = '';
+	const _dialogAutomationDeleted = new Set();
+	const _dialogAutomationExpected = new Map();
 	const _dialogAutomationAttempts = new Map();
 	const _dialogAutomationRetryDelays = new Map();
 	const _dialogAutomationStorageErrors = new Map();
@@ -13307,7 +13311,7 @@ if (_presetChannel) {
 	const _dialogAutomationReviewed = new Map();
 	function _dialogAutomationDue(key, pending) {
 		const verified = _dialogAutomationVerifiedTasks.get(key)?.at || 0;
-		return Math.max(verified + _DIALOG_AUTOMATION_REFRESH_MS - (pending ? _DIALOG_AUTOMATION_LEAD_MS : 0),
+		return Math.max(verified + _DIALOG_AUTOMATION_AUDIT_MS - (pending ? 5000 : 0),
 			_dialogAutomationRefreshAttempts.get(key) || 0);
 	}
 	let _dialogAutomationReviewView = null;
@@ -13325,12 +13329,38 @@ if (_presetChannel) {
 		_dialogAutomationReviewView?.rows.get(key)?.paint();
 	}
 	const _dialogAutomationTaskRevisions = new Map();
-	function _receiveDialogAutomationTask(id, fields, { invalidate = false } = {}) {
+	function _receiveDialogAutomationTask(id, fields, { invalidate = false, deleted = false } = {}) {
 		if (!_isPenaExtensionEnabled()) return;
 		const scope = _getDialogTimeIdentityScopeKey();
 		if (!scope) return;
 		const taskKey = scope+':'+id;
 		_dialogAutomationTaskRevisions.set(taskKey,(_dialogAutomationTaskRevisions.get(taskKey)||0)+1);
+		_dialogAutomationExpected.delete(taskKey);
+		if (deleted) {
+			_dialogAutomationDeleted.add(taskKey);
+			_dialogAutomationDirtyTasks.delete(taskKey);
+			_dialogAutomationVerifiedTasks.delete(taskKey);
+			if (!document.hidden) { _syncDialogRulesButtons(); _scheduleDialogAutomation(60); }
+			return;
+		}
+		_dialogAutomationDeleted.delete(taskKey);
+		if (invalidate) {
+			const expected = window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(fields || {});
+			const values = {};
+			for (const field of ['status','responsibleId','createdBy','priority','groupId']) {
+				const value = window.__PENA_NATIVE_CATALOG__.normalizeAutomationId(expected[field],true);
+				if (value) values[field] = value;
+			}
+			const used = new Set(_readDialogAutomation('tasks').filter(rule=>rule.enabled).flatMap(rule=>rule.conditions.map(c=>c.field)));
+			if (used.has('title') && typeof expected.title==='string') values.title=expected.title;
+			for (const role of ['auditors','accomplices']) {
+				if (Array.isArray(expected[role])) values[role]=expected[role];
+			}
+			if (used.has('deadline') && (expected.deadline==='' || Number.isFinite(Date.parse(expected.deadline)))) {
+				values.deadline=expected.deadline==='' ? '' : Date.parse(expected.deadline);
+			}
+			if (Object.keys(values).length) _dialogAutomationExpected.set(taskKey,{values,retries:0});
+		}
 		// Never merge partial Pull changes with the previous participant list.
 		const patch = !invalidate && window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(fields);
 		let updated = false;
@@ -13346,8 +13376,10 @@ if (_presetChannel) {
 		_dialogAutomationAttempts.delete(taskKey);
 		_dialogAutomationRetryDelays.delete(taskKey);
 		const review = _dialogAutomationReviewed.get('tasks');
-		if (!updated && (_dialogAutomationLoading === scope || (review?.scope === scope && review.pending.has(String(id))))) _dialogAutomationPriorityRead = scope;
-		_scheduleDialogAutomation();
+		if (document.hidden || document.visibilityState==='hidden') return;
+		if (!updated && _readDialogAutomation('tasks').some(rule=>rule.enabled)) _dialogAutomationPriorityRead = scope;
+		if (!updated && review?.scope === scope && review.pending.has(String(id))) _syncDialogRulesButtons();
+		_scheduleDialogAutomation(80);
 	}
 	function _sortingTransferSnapshot() {
 		const scope = _getDialogTimeIdentityScopeKey();
@@ -14002,6 +14034,7 @@ if (_presetChannel) {
 		return aliases;
 	}
 	function _dialogAutomationSourceMissing(item,mode,meta = _getDialogRecentMeta(item.id),aliases = null,scope = null) {
+		if (mode==='tasks' && item.taskId && _dialogAutomationDeleted.size && _dialogAutomationDeleted.has((scope ?? _getDialogTimeIdentityScopeKey())+':'+item.taskId)) return true;
 		if (!meta || _isDialogControlItemUnavailable(item,meta)) return true;
 		if (mode==='tasks' && item.taskId && meta.taskId && String(item.taskId)!==String(meta.taskId)) return true;
 		if (mode==='tasks' && item.taskId && (aliases || _dialogAutomationAliases()).has(String(item.taskId)) &&
@@ -14087,7 +14120,7 @@ if (_presetChannel) {
 		let nextReview = Infinity;
 		// Until the first task list arrives a saved proposal is only a reason
 		// to request fresh data. It grants no visibility or permission to move.
-		let outstanding = 0, unavailable = 0;
+		let outstanding = 0, unavailable = 0, listCount = 0, lastTask = '', verifying = false;
 		const collect = (item, detail = false) => {
 			if (mode !== 'tasks' || !item.folderId || visible.has(item.id) || !/^[1-9]\d*$/.test(item.taskId)) return;
 			const key = _dialogAutomationRequestKey(scope,item);
@@ -14098,7 +14131,9 @@ if (_presetChannel) {
 				if (!active && _dialogAutomationDue(key,true) > now) { unavailable++; return; }
 				if (reviews[item.id]?.ticket) pending.set(String(item.taskId),item);
 				awaitingRefresh.add(item.id);
+				listCount++;
 			}
+			lastTask = String(item.taskId);
 			outstanding++;
 		};
 		const remember = (item,ticket) => {
@@ -14136,6 +14171,10 @@ if (_presetChannel) {
 			if (_isDialogControlFolder(item)) { delete reviews[item.id]; continue; }
 			const meta = _getDialogRecentMeta(item.id);
 			if (_dialogAutomationSourceMissing(item,mode,meta,aliases,scope)) {
+				if (mode==='tasks' && _dialogAutomationDeleted.has(scope+':'+item.taskId)) {
+					delete reviews[item.id];
+					continue;
+				}
 				// Pull can arrive before the catalog. Require Bitrix to supply the chat ID.
 				if (unresolved && !locked.has(item.id) && !_isDialogControlItemUnavailable(item,meta) &&
 					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId)) {
@@ -14283,14 +14322,25 @@ if (_presetChannel) {
 			}
 			const other = mode === 'tasks' && _dialogAutomationReviewed.get('chats');
 			const ready = visible.size || notices.size || (other?.scope === scope && other.visible.size);
-			const collecting = outstanding && (!ready || (sameRules && last.collecting)) ? outstanding : 0;
-			const total = collecting ? Math.max(sameRules ? last.total || 0 : 0,collecting) : 0;
-			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,collecting,total,unavailable});
+			const total = outstanding ? Math.max(sameRules ? last.total || 0 : 0,outstanding) : 0;
+			// A slow detail read or the last few rows must not hold the whole panel.
+			const collecting = listCount && outstanding * 50 > total && (!ready || (sameRules && last.collecting)) ? outstanding : 0;
+			for (const id of checking) {
+				const item = visibleItems.get(id), key = _dialogAutomationRequestKey(scope,item);
+				const list = awaitingRefresh.has(id);
+				if ((list ? _dialogAutomationListSteps : _dialogAutomationDetailSteps).has(key) ||
+					((list ? _dialogAutomationRefreshAttempts.get(key) : _dialogAutomationRetryAt(key)) || 0) <= now) {
+					verifying = true;
+					break;
+				}
+			}
+			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,collecting,total,unavailable,outstanding,listCount,lastTask,verifying});
 			if (outstanding && awaitingRefresh.size && _dialogAutomationRefreshAt > now+100) _scheduleDialogAutomationRefresh(scope,0);
 			else if (Math.max(nextReview,now+1000) < _dialogAutomationRefreshAt) _scheduleDialogAutomationRefresh(scope,nextReview);
 			if (visible.size) _cacheDialogAutomationTickets(mode,reviewKey,after,rulesSig,reviews,reviewIds);
 			else _dialogAutomationTickets._parsed?.delete(mode);
 			if (after!==before || !sameRules || last.collecting!==collecting || last.unavailable!==unavailable || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
+				last.outstanding!==outstanding || last.verifying!==verifying || (outstanding===1 && last.lastTask!==lastTask) ||
 				(checking.size && [...checking].some(id=>!last.checking.has(id))))
 				document.dispatchEvent(new Event('pena-automation-review-changed'));
 		}
@@ -14337,7 +14387,8 @@ if (_presetChannel) {
 				if (user && !verified.checking.has(id)) {
 					const meta = _getDialogRecentMeta(id);
 					const member = _dialogAutomationParticipation(user,item,meta?.automationFacts,record,meta?.taskCatalogFetchedAt);
-					if (member === false || (member === null && !(firstOnly && includeChecking && record.participation?.member))) continue;
+					if (member === false || member === null) continue;
+					if (firstOnly && !includeChecking && (_dialogAutomationDirtyTasks.has(verified.scope+':'+item.taskId) || _dialogAutomationNeedsRefresh(item,mode,Date.now(),meta))) continue;
 				}
 				result.push(entry);
 				if (firstOnly) break;
@@ -14356,19 +14407,27 @@ if (_presetChannel) {
 	}
 	function _dialogAutomationCollection() {
 		const review = _dialogAutomationReviewed.get('tasks');
-		return review && review.scope === _getDialogTimeIdentityScopeKey() && (review.collecting || review.unavailable) ? review : null;
+		return review && review.scope === _getDialogTimeIdentityScopeKey() && (review.outstanding || review.unavailable || review.checking.size) ? review : null;
 	}
-	function _setDialogRulesButtonState(button, pending) {
-		const title = pending ? (_dialogAutomationNotices() ? 'Есть уведомления в пересортировке' : 'Есть переносы для подтверждения')
-			: _dialogAutomationCollection()?.collecting ? 'Проверяем задачи для пересортировки' : 'Автосортировка диалогов по папкам';
+	function _dialogRulesButtonState() {
+		const review = _dialogAutomationCollection();
+		const pending = ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,false,true).length > 0);
+		const incoming = _dialogAutomationPriorityRead && !review && _dialogAutomationPriorityRead===_getDialogTimeIdentityScopeKey();
+		const loading = !!(review?.outstanding || review?.verifying || incoming) && navigator.onLine !== false;
+		const title = pending ? 'Есть переносы для подтверждения' : loading ? 'Проверяем задачи для пересортировки'
+			: _dialogAutomationNotices() ? 'Есть уведомления в пересортировке' : 'Автосортировка диалогов по папкам';
+		return {pending,loading,title};
+	}
+	function _setDialogRulesButtonState(button, {pending,loading,title}) {
 		if (button.classList.contains('--pending') !== pending) button.classList.toggle('--pending', pending);
+		if (button.classList.contains('--loading') !== loading) button.classList.toggle('--loading', loading);
 		if (button.title !== title) button.title = title;
 	}
 	function _syncDialogRulesButtons() {
 		const buttons = document.querySelectorAll('.pena-native-rules-button');
 		if (!buttons.length) return;
-		const pending = _hasDialogAutomationTickets();
-		buttons.forEach(button => _setDialogRulesButtonState(button, pending));
+		const state = _dialogRulesButtonState();
+		buttons.forEach(button => _setDialogRulesButtonState(button, state));
 	}
 	function _scheduleDialogAutomationDeadline(scope) {
 		clearTimeout(_dialogAutomationDeadlineTimer);_dialogAutomationDeadlineTimer=null;
@@ -14411,7 +14470,7 @@ if (_presetChannel) {
 			const taskId = String(item.taskId || '');
 			if (!/^\d+$/.test(taskId) || _isDialogControlFolder(item) || locked.has(item.id)) return;
 			const key = scope+':'+taskId;
-			if (_dialogAutomationDirtyTasks.has(key)) return;
+			if (_dialogAutomationDirtyTasks.has(key) || _dialogAutomationDeleted.has(key)) return;
 			const due = _dialogAutomationDue(key,pending?.has(taskId));
 			if (Number.isFinite(batchLimit) && due > now &&
 				(due > joinUntil || pending?.has(taskId) || (_dialogAutomationRefreshAttempts.get(key)||0) > now)) return;
@@ -14450,11 +14509,26 @@ if (_presetChannel) {
 		}
 		return nextDueOnly ? earliest : [...candidates.values()];
 	}
-	function _readDialogAutomationList(ids, current) {
+	function _matchesDialogAutomationEdit(key, facts) {
+		const expected = _dialogAutomationExpected.get(key);
+		if (!expected) return true;
+		const model=window.__PENA_NATIVE_CATALOG__;
+		return Object.entries(expected.values).every(([field,value])=>{
+			const actual=facts[field];
+			if (field==='deadline') return (actual==='' ? '' : Date.parse(actual))===value;
+			if (Array.isArray(value) || field==='title') {
+				if (Array.isArray(value) && actual==null && model.isCompletedTask(facts) &&
+					model.taskParticipation(facts,_dialogAutomationUser(_getDialogTimeIdentityScopeKey()))===null) return true;
+				return model.automationFactsSignature({[field]:actual})===model.automationFactsSignature({[field]:value});
+			}
+			return model.normalizeAutomationId(actual,true)===value;
+		});
+	}
+	function _readDialogAutomationList(ids, current, afterEdit = '') {
 		return _callBxRestPageWithTimeout('tasks.task.list',{
 			filter:{ID:ids},order:{ID:'asc'},start:0,
 			select:['ID','TITLE','CHAT_ID','GROUP_ID','RESPONSIBLE_ID','CREATED_BY','ACCOMPLICES','AUDITORS','STATUS','PRIORITY','DEADLINE']
-		},12000,{isCurrent:current});
+		},12000,{isCurrent:current,afterEdit,liveEdit:!!afterEdit,reviewList:!afterEdit});
 	}
 	function _scheduleDialogAutomationRefresh(scope, advanceTo = Infinity) {
 		const current = () => _isPenaExtensionEnabled() && scope && scope === _getDialogTimeIdentityScopeKey() &&
@@ -14517,6 +14591,8 @@ if (_presetChannel) {
 				const accepted = new Map(), taskAliases = _dialogAutomationAliases();
 				const conflicts = new Set(), incomplete = new Set();
 				const model = window.__PENA_NATIVE_CATALOG__, user = _dialogAutomationUser(scope);
+				const needsStatus = _readDialogAutomation('tasks').some(rule=>rule.enabled &&
+					rule.conditions.some(condition=>condition.field==='status' || condition.field==='deadline'));
 				for (const task of received) {
 					const taskId=String(task?.ID ?? task?.id ?? ''),entry=requested.get(taskId);
 					if (!entry || (_dialogAutomationTaskRevisions.get(entry.key)||0)!==(evidence.revisions.get(entry.key)||0)) continue;
@@ -14527,7 +14603,7 @@ if (_presetChannel) {
 					if (!(aliases ? aliases.has(chatId) : chatId === entry.item.id)) { conflicts.add(taskId); continue; }
 					accepted.set(taskId,{...task,CHAT_ID:chatId});
 					const facts = model.taskAutomationSnapshot(task);
-					if (model.isCompletedTask(facts) && model.taskParticipation(facts,user) === null) incomplete.add(taskId);
+					if ((needsStatus && !facts.status) || (model.isCompletedTask(facts) && model.taskParticipation(facts,user) === null)) incomplete.add(taskId);
 				}
 				// The list can omit a finished task even when its card is readable.
 				// Limit individual reads to proposals and incomplete membership checks.
@@ -14538,6 +14614,37 @@ if (_presetChannel) {
 				missing.sort(([a,left],[b,right]) =>
 					(_dialogAutomationCardReads.get(left.key)||0)-(_dialogAutomationCardReads.get(right.key)||0) ||
 					Number(!!review?.pending.has(b))-Number(!!review?.pending.has(a)));
+				const publishRows = () => {
+					for (const [id,{key}] of requested) {
+						if (conflicts.has(id) || (_dialogAutomationTaskRevisions.get(key)||0)!==(evidence.revisions.get(key)||0)) accepted.delete(id);
+					}
+					const rows = [...accepted.values()];
+					accepted.clear();
+					evidence.changedIds.clear();
+					if (rows.length && _mergeDialogTaskCatalogRows(rows,evidence)) {
+						for (const task of rows) {
+							const key = scope+':'+String(task.ID ?? task.id);
+							_dialogAutomationRefreshAttempts.delete(key);
+							if (!incomplete.has(String(task.ID ?? task.id))) _dialogAutomationCardReads.delete(key);
+							_setDialogAutomationStep(_dialogAutomationListSteps,key,2);
+						}
+						_scheduleDialogRecentCacheWrite();
+						if (evidence.changedIds.size) {
+							_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
+							_notifyDialogRecentDataChanged();
+						} else if (rows.some(task=>_dialogAutomationReviewed.get('tasks')?.awaitingRefresh.has(
+							_dialogAutomationTaskChatId(task,String(task.ID ?? task.id),'')))) {
+							_scheduleDialogAutomation();
+						}
+					}
+				};
+				// Publish complete list rows before waiting for individual cards.
+				if (missing.length) {
+					const held = [...incomplete].map(id=>[id,accepted.get(id)]);
+					for (const [id] of held) accepted.delete(id);
+					publishRows();
+					for (const [id,row] of held) if (row && (!needsStatus || model.taskAutomationSnapshot(row).status)) accepted.set(id,row);
+				}
 				let pressure = false;
 				if (missing.length) await _runDialogRecentJobs(missing.slice(0,5),async ([id,{key,item}])=>{
 					const valid = () => current() && !pressure &&
@@ -14552,31 +14659,13 @@ if (_presetChannel) {
 						const chatId = _dialogAutomationTaskChatId(task,id,'');
 						if (!chatId || chatId!==item.id || !model.taskAutomationSnapshot(task).status) return;
 						accepted.set(id,{...task,CHAT_ID:chatId});
+						incomplete.delete(id);
 					} catch (error) {
 						if (_isBxRestBatchPressureError(error)) pressure = true;
 					}
 				},2);
 				if (!current()) return;
-				for (const [id,{key}] of requested) {
-					if (conflicts.has(id) || (_dialogAutomationTaskRevisions.get(key)||0)!==(evidence.revisions.get(key)||0)) accepted.delete(id);
-				}
-				const rows = [...accepted.values()];
-				if (_mergeDialogTaskCatalogRows(rows,evidence)) {
-					for (const task of rows) {
-						const key = scope+':'+String(task.ID ?? task.id);
-						_dialogAutomationRefreshAttempts.delete(key);
-						if (!incomplete.has(String(task.ID ?? task.id))) _dialogAutomationCardReads.delete(key);
-						_setDialogAutomationStep(_dialogAutomationListSteps,key,2);
-					}
-					_scheduleDialogRecentCacheWrite();
-					if (evidence.changedIds.size) {
-						_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
-						_notifyDialogRecentDataChanged();
-					} else if (rows.some(task=>_dialogAutomationReviewed.get('tasks')?.awaitingRefresh.has(
-						_dialogAutomationTaskChatId(task,String(task.ID ?? task.id),'')))) {
-						_scheduleDialogAutomation();
-					}
-				}
+				publishRows();
 			} catch (error) {
 				if (error?.code === 'SUPERSEDED' || error?.code === 'STALE_REQUEST') {
 					for (const {key} of batch) _dialogAutomationRefreshAttempts.delete(key);
@@ -14597,7 +14686,8 @@ if (_presetChannel) {
 					_setDialogAutomationStep(_dialogAutomationListSteps,key,null);
 				}
 				_dialogAutomationRefreshing='';
-				if (current() && _dialogAutomationCollection()?.collecting) _scheduleDialogAutomation();
+				const review = _dialogAutomationCollection();
+				if (current() && (review?.outstanding || review?.verifying)) _scheduleDialogAutomation();
 				_scheduleDialogAutomationRefresh(scope);
 			}
 		},wait);
@@ -14608,7 +14698,7 @@ if (_presetChannel) {
 		for (const item of pending) {
 			const id = String(item.taskId || ''), key = scope+':'+id;
 			// Do not join an identical in-flight list read started before this Pull.
-			if (!item.id || !/^[1-9]\d*$/.test(id) || aliases.has(id) || _dialogAutomationListSteps.has(key) || !_dialogAutomationDirtyTasks.has(key)) continue;
+			if (!item.id || !/^[1-9]\d*$/.test(id) || aliases.has(id) || !_dialogAutomationDirtyTasks.has(key)) continue;
 			candidates.set(id, {item,key,revision:_dialogAutomationTaskRevisions.get(key)||0});
 		}
 		if (candidates.size < 3) return;
@@ -14620,7 +14710,7 @@ if (_presetChannel) {
 			_setDialogAutomationStep(_dialogAutomationDetailSteps,key,1);
 		}
 		try {
-			const page = await _readDialogAutomationList([...candidates.keys()],current);
+			const page = await _readDialogAutomationList([...candidates.keys()],current,[...revisions.values()].join(','));
 			if (!current()) return;
 			const rows = new Map(), model = window.__PENA_NATIVE_CATALOG__, user = _dialogAutomationUser(scope);
 			const currentAliases = _dialogAutomationAliases();
@@ -14631,6 +14721,7 @@ if (_presetChannel) {
 				const chatId = _dialogAutomationTaskChatId(task,id,'');
 				const facts = model.taskAutomationSnapshot(task);
 				const valid = chatId === entry.item.id && !currentAliases.has(id) && facts.status && model.taskParticipation(facts,user) !== null &&
+					_matchesDialogAutomationEdit(entry.key,facts) &&
 					(_dialogAutomationTaskRevisions.get(entry.key)||0)===entry.revision &&
 					(_dialogAutomationVerifiedTasks.get(entry.key)?.at||0)<=readAt;
 				rows.set(id,valid ? {...task,CHAT_ID:chatId} : null);
@@ -14640,6 +14731,7 @@ if (_presetChannel) {
 			for (const [id,row] of rows) if (row) {
 				const {key} = candidates.get(id);
 				_dialogAutomationDirtyTasks.delete(key);
+				_dialogAutomationExpected.delete(key);
 				_dialogAutomationRetryDelays.delete(key);
 			}
 			_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
@@ -14663,7 +14755,7 @@ if (_presetChannel) {
 			}
 		}
 	}
-	function _scheduleDialogAutomation() {
+	function _scheduleDialogAutomation(expedite = 300) {
 		const account = _getDialogTimeIdentityScopeKey();
 		_scheduleDialogAutomationRefresh(account);
 		document.dispatchEvent(new Event('pena-automation-facts-changed'));
@@ -14674,7 +14766,7 @@ if (_presetChannel) {
 			clearTimeout(_dialogAutomationDeadlineTimer);_dialogAutomationDeadlineTimer=null;return;
 		}
 		// Still coalesce a burst of Pull edits to the same proposal.
-		const delay = _dialogAutomationPriorityRead === account ? 160 : 300;
+		const delay = Math.min(_dialogAutomationPriorityRead === account ? 80 : 300,typeof expedite==='number' ? expedite : 300);
 		if (_dialogAutomationTimer) {
 			if (delay === 300 || _dialogAutomationTimerAt <= Date.now()+delay) return;
 			clearTimeout(_dialogAutomationTimer);_dialogAutomationTimer=null;
@@ -14699,7 +14791,8 @@ if (_presetChannel) {
 			// Only unresolved task rules need detail reads. Reuse the shared REST
 			// queue, cap each batch, and fence responses across account switches.
 			const scope = _getDialogTimeIdentityScopeKey();
-			if (_dialogAutomationLoading === scope) return;
+			const urgent = _dialogAutomationLoading === scope;
+			if (_dialogAutomationUrgentLoading === scope || (urgent && !_dialogAutomationDirtyTasks.size)) return;
 			_dialogAutomationPriorityRead = '';
 			// Pending and dirty rows were collected during the same rule pass.
 			// Pull can announce a task before its dialog joins the catalog.
@@ -14715,9 +14808,23 @@ if (_presetChannel) {
 			const requestKey = item => _dialogAutomationRequestKey(scope,item);
 			const retryAt = item => _dialogAutomationRetryAt(requestKey(item));
 			const pending = [], queued = new Set();
+			if (urgent) {
+				for (let i=unresolved.length-1;i>=0;i--) {
+					const key=requestKey(unresolved[i]);
+					if (!_dialogAutomationDirtyTasks.has(key) || _dialogAutomationDetailSteps.has(key)) unresolved.splice(i,1);
+				}
+			}
+			if (_dialogAutomationDirtyTasks.size) {
+				for (const item of unresolved) {
+					const key=requestKey(item);
+					if (!_dialogAutomationDirtyTasks.has(key) || queued.has(key) || Date.now()<retryAt(item)) continue;
+					queued.add(key);pending.push(item);
+					if (pending.length===10) break;
+				}
+			}
 			const view = _dialogAutomationReviewView;
 			const priority = _dialogAutomationPending(scope,_getDialogControlItemsForMode('tasks'));
-			if (priority?.size || (view?.scope === scope && view.needsDetail)) {
+			if (pending.length < 5 && (priority?.size || (view?.scope === scope && view.needsDetail))) {
 				for (const item of unresolved) {
 					const key = requestKey(item);
 					if (!priority?.has(String(item.taskId)) && !(view?.scope === scope && view.rows.has(key))) continue;
@@ -14725,16 +14832,6 @@ if (_presetChannel) {
 					queued.add(key);
 					pending.push(item);
 					if (pending.length===5) break;
-				}
-			}
-			// Even a single edit must not wait behind unrelated dialog ID lookups.
-			if (_dialogAutomationDirtyTasks.size) {
-				for (const item of unresolved) {
-					const key = requestKey(item);
-					if (!_dialogAutomationDirtyTasks.has(key) || queued.has(key) || Date.now()<retryAt(item)) continue;
-					queued.add(key);
-					pending.push(item);
-					if (pending.length===10) break;
 				}
 			}
 			for (const item of unresolved) {
@@ -14749,18 +14846,20 @@ if (_presetChannel) {
 					const delay=Math.max(1,unresolved.reduce((next,item)=>Math.min(next,retryAt(item)),Infinity)-Date.now());
 					_dialogAutomationRetryTimer=setTimeout(()=>{
 						_dialogAutomationRetryTimer=null;
-						if(scope===_getDialogTimeIdentityScopeKey())_scheduleDialogAutomation();
+						if(scope===_getDialogTimeIdentityScopeKey())_scheduleDialogAutomation(50);
 					},delay);
 				}
 				return;
 			}
-			_dialogAutomationLoading = scope;
+			if (urgent) _dialogAutomationUrgentLoading = scope;
+			else _dialogAutomationLoading = scope;
 			try {
 				if (pending.length >= 3) await _readDialogAutomationChanges(scope,pending);
 				for (const item of pending) {
 					if (!_isPenaExtensionEnabled() || scope !== _getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine === false) break;
-					if (_dialogAutomationPriorityRead === scope && !priority?.has(String(item.taskId))) break;
 					const key = requestKey(item);
+					if (_dialogAutomationPriorityRead === scope && !_dialogAutomationDirtyTasks.has(key)) break;
+					if (_dialogAutomationDetailSteps.has(key) || _dialogAutomationDeleted.has(key)) continue;
 					_dialogAutomationAttempts.set(key, Date.now());
 					try {
 						const current = ()=>_isPenaExtensionEnabled() && scope===_getDialogTimeIdentityScopeKey() && !document.hidden && navigator.onLine!==false;
@@ -14778,15 +14877,25 @@ if (_presetChannel) {
 						const revision = _dialogAutomationTaskRevisions.get(taskKey);
 						const readAt = Date.now();
 						_setDialogAutomationStep(_dialogAutomationDetailSteps,key,1);
-						const data = await _callBxRestMethod('tasks.task.get', {taskId}, {timeoutMs:12000,isCurrent:current});
+						const liveEdit = _dialogAutomationDirtyTasks.has(taskKey);
+						const data = await _callBxRestMethod('tasks.task.get', {taskId}, {timeoutMs:12000,isCurrent:current,liveEdit,afterEdit:liveEdit ? revision : ''});
 						if (!current()) break;
 						if (_dialogAutomationTaskRevisions.get(taskKey) !== revision) { _dialogAutomationAttempts.delete(key); continue; }
 						const task = _extractTaskRecordFromData(data);
 						const aliases = _dialogAutomationAliases().get(taskId);
 						const chatId = _dialogAutomationTaskChatId(task,taskId,aliases ? '' : item.id);
 						if (!chatId || (aliases && !aliases.has(chatId))) continue;
+						// Pull invalidates an older snapshot, but never supplies the data
+						// used for a move. Wait for a matching read if REST is behind.
+						if (liveEdit && !_matchesDialogAutomationEdit(taskKey,window.__PENA_NATIVE_CATALOG__.taskAutomationSnapshot(task))) {
+							const expected = _dialogAutomationExpected.get(taskKey);
+							_dialogAutomationAttempts.set(key,Date.now());
+							_dialogAutomationRetryDelays.set(key,[250,750,2000][expected.retries++] || 60000);
+							continue;
+						}
 						if (!_mergeDialogTaskCatalogRows([{...task,CHAT_ID:chatId}],{scope,readAt,revisions:new Map([[taskKey,revision||0]])})) continue;
 						_dialogAutomationDirtyTasks.delete(taskKey);
+						_dialogAutomationExpected.delete(taskKey);
 						_dialogAutomationRetryDelays.delete(key);
 						_setDialogAutomationStep(_dialogAutomationDetailSteps,key,2);
 						_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
@@ -14805,8 +14914,10 @@ if (_presetChannel) {
 					}
 				}
 			} finally {
-				if (_dialogAutomationLoading === scope) _dialogAutomationLoading = '';
-				if (scope === _getDialogTimeIdentityScopeKey()) _scheduleDialogAutomation();
+				if (urgent) {
+					if (_dialogAutomationUrgentLoading === scope) _dialogAutomationUrgentLoading = '';
+				} else if (_dialogAutomationLoading === scope) _dialogAutomationLoading = '';
+				if (scope === _getDialogTimeIdentityScopeKey()) _scheduleDialogAutomation(50);
 			}
 		}, delay);
 	}
@@ -15166,7 +15277,7 @@ if (_presetChannel) {
 				if (!tickets.hidden) (tickets.querySelector('.pena-automation-notice button') || reviewTab).focus({preventScroll:true});
 			});
 		}
-		let lastRender = '', collectionBar = null;
+		let lastRender = '', collectionBar = null, stalled = false;
 		function showCollection(review) {
 			if (!collectionBar) {
 				tickets.replaceChildren();
@@ -15196,18 +15307,28 @@ if (_presetChannel) {
 				return {ticketMode,items};
 			});
 			const collection=_dialogAutomationCollection();
-			if (collection?.collecting && navigator.onLine!==false) {
-				view.needsList=!!collection.awaitingRefresh.size;
-				view.needsDetail=collection.collecting>collection.awaitingRefresh.size;
+			if (!collection?.collecting) stalled=false;
+			if (collection?.collecting && !stalled && navigator.onLine!==false) {
+				view.needsList=!!collection.listCount;
+				view.needsDetail=collection.outstanding>collection.listCount;
 				view.rows.clear();
+				const previous=collectionBar?.bar.value;
 				showCollection(collection);
+				if (previous!==collectionBar.bar.value) collectionBar.advanced=Date.now();
+				progressTimer=setTimeout(()=>{
+					if(!overlay.isConnected || tickets.hidden || key!==_dialogAutomationKey(mode))return;
+					stalled=true;
+					drawTickets();
+				},Math.max(0,collectionBar.advanced+3000-Date.now()));
 				return;
 			}
 			collectionBar=null;
 			tickets.removeAttribute('aria-busy');
 			// Compare only content drawn by the panel. A newer fetchedAt, unrelated
 			// task edit or a duplicate Pull event should not remount the controls.
-			const stamp=[collection?.unavailable || 0,!!collection?.collecting,Array.from(_dialogAutomationNotices() || [])];
+			const remaining = !collection?.outstanding ? '' : navigator.onLine===false ? 'Нет связи с Битрикс24. Продолжим проверку после подключения.'
+				: collection.outstanding===1 ? 'Ещё проверяем задачу №'+collection.lastTask : 'Задач на проверке: '+collection.outstanding;
+			const stamp=[!!collection?.unavailable,!!remaining,Array.from(_dialogAutomationNotices() || [])];
 			for(const section of sections){
 				const {ticketMode,items}=section;
 				const prefix=_dialogAutomationKey(ticketMode);
@@ -15222,6 +15343,8 @@ if (_presetChannel) {
 			}
 			const signature=JSON.stringify(stamp);
 			if(live && lastRender===signature && !exceptionsExpanded && !tickets.querySelector('article[aria-busy="true"]')){
+				const status=tickets.querySelector('.pena-review-remaining');
+				if(status && status.textContent!==remaining)status.textContent=remaining;
 				paintProgress();
 				return;
 			}
@@ -15229,10 +15352,12 @@ if (_presetChannel) {
 			rememberFocus();
 			view.rows.clear();
 			view.items = null;
-			view.needsList = view.needsDetail = false;
+			view.needsList = !!collection?.listCount;
+			view.needsDetail = !!collection && collection.outstanding>collection.listCount;
 			const focused=tickets.contains(document.activeElement)?document.activeElement:null;
 			const restoreFocus=focused?.matches('.pena-automation-auto-accept input')?'.pena-automation-auto-accept input':focused?.matches('.pena-automation-exclusions-toggle')?'.pena-automation-exclusions-toggle':null;
 			tickets.replaceChildren();
+			if(remaining)node('div',remaining,tickets).className='pena-review-remaining';
 			const autoSection=node('section',null,tickets);autoSection.className='pena-automation-auto-accept';
 			const autoLabel=node('label',null,autoSection);autoLabel.className='pena-automation-existing';
 			const autoAccept=node('input',null,autoLabel);autoAccept.type='checkbox';autoAccept.checked=_readDialogAutomationConfig(mode).autoAcceptTransfers===true;autoAccept.disabled=saving;
@@ -15359,9 +15484,8 @@ if (_presetChannel) {
 					lock.addEventListener('change',()=>{updateSelection();lockDrafts.set(ticketMode+':'+id,lock.checked?proposalIdentity:'');acceptButton.disabled=lock.checked;skipButton.querySelector('span').textContent=lock.checked?'Оставить и больше не предлагать':'Пропустить';});
 				}
 			}
-			if(collection?.collecting)node('p','Нет связи с Битрикс24. Продолжим проверку после подключения.',tickets);
-			else if(collection?.unavailable)node('p','Часть задач пока недоступна. Проверим их ещё раз автоматически.',tickets);
-			else if(!ticketCount)node('p','Нет переносов для подтверждения',tickets);
+			if(collection?.unavailable)node('p','Часть задач пока недоступна. Проверим их ещё раз автоматически.',tickets);
+			else if(!ticketCount&&!collection?.outstanding)node('p','Нет переносов для подтверждения',tickets);
 			for(const [id,identity] of selectedTickets)if(validSelection.get(id)!==identity)selectedTickets.delete(id);
 			if(heldFocus && validSelection.get(heldFocus.key)!==heldFocus.identity)heldFocus=null;
 			toolbar.hidden=!entries.length;updateSelection();
@@ -15808,9 +15932,11 @@ if (_presetChannel) {
 			finally{saving=false;controls.forEach(el=>el.disabled=false);previewButton.disabled=false;}
 		});
 		for(const ticketMode of ['chats','tasks']){const items=_getDialogControlItemsForMode(ticketMode);_applyDialogAutomation(ticketMode,items,null,null,true);}
-		draw();showTab(!!_dialogAutomationCollection()?.collecting || _hasDialogAutomationTickets(),true);document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
+		draw();showTab(!!_dialogAutomationCollection()?.outstanding || _hasDialogAutomationTickets(),true);document.body.append(overlay);try{overlay.showPopover?.();}catch{}header.querySelector('button').focus();
 	}
 	document.addEventListener('pena-automation-review-changed', _syncDialogRulesButtons);
+	window.addEventListener('offline', _syncDialogRulesButtons);
+	window.addEventListener('online', _syncDialogRulesButtons);
 	window.addEventListener('storage',event=>{
 		if(['chats','tasks'].some(mode=>event.key===_dialogAutomationKey(mode)||event.key===_dialogAutomationKey(mode)+'.locks'))_scheduleDialogAutomation();
 		if (!event.key || ['chats','tasks'].some(mode => event.key === _dialogAutomationKey(mode)+'.review' ||
@@ -15819,7 +15945,7 @@ if (_presetChannel) {
 	window.addEventListener('online',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-request',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-applied',()=>_scheduleDialogAutomation());
-	document.addEventListener('visibilitychange',()=>{if(!document.hidden)_scheduleDialogAutomation();});
+	document.addEventListener('visibilitychange',()=>{if(!document.hidden)_scheduleDialogAutomation(_dialogAutomationDirtyTasks.size ? 80 : 300);});
 
 	function _makeDialogControlFolderId() {
 		return `folder:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
@@ -20491,7 +20617,9 @@ if (_presetChannel) {
 					captureAfterRoute();
 				};
 				const taskChanged = (...args) => {
-					if (!_isDialogTimeFrameActive()) return;
+					if (IS_OL_FRAME) return;
+					const activeFrame = _isDialogTimeFrameActive();
+					if (!activeFrame && document.visibilityState!=='hidden' && !document.hidden) return;
 					const command = String(args[0]?.command || args[0] || '');
 					if (!/task.*(?:add|update|delete|remove)|(?:add|update|delete|remove).*task|elapsed/i.test(command)) return;
 					const payload = args[0]?.params || args[1] || {};
@@ -20501,11 +20629,13 @@ if (_presetChannel) {
 					if (!/^\d+$/.test(id)) return;
 					if (/elapsed|delete|remove/i.test(command)) {
 						const deleted = /^(?:on)?(?:task(?:delete|deleted|remove|removed)|(?:delete|remove)task)$/i.test(command.replace(/[^a-z]/gi,''));
-						if (/elapsed/i.test(command) || deleted) _receiveDialogTimeElapsedMutation(id, {deleted});
+						if (deleted) _receiveDialogAutomationTask(id,{}, {deleted:true});
+						if (activeFrame && (/elapsed/i.test(command) || deleted)) _receiveDialogTimeElapsedMutation(id, {deleted});
 						return;
 					}
 					const changedTitle = task.TITLE ?? task.title ?? payload.FIELDS_AFTER?.TITLE ?? payload.FIELDS_AFTER?.title;
 					_receiveDialogAutomationTask(id, payload.FIELDS_AFTER || task, {invalidate:true});
+					if (!activeFrame) return;
 					if (typeof changedTitle === 'string') _queueDialogTimeTaskTitle(id, changedTitle);
 					else if (_dialogControlNativeWorkspaceTab !== 'time') _scheduleDialogTimeVisibleTitleRead(id);
 					const changedFields = payload.FIELDS_AFTER || task;
@@ -23210,7 +23340,7 @@ if (_presetChannel) {
 		}
 		const rulesButton = document.createElement('button');rulesButton.type='button';rulesButton.className='pena-native-command-btn pena-native-rules-button';
 		rulesButton.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6H4zM14 15h6v6h-6zM7 11v7h7M10 8h7v7"/></svg><span>Правила</span>';rulesButton.setAttribute('aria-haspopup','dialog');rulesButton.title='Автосортировка диалогов по папкам';
-		_setDialogRulesButtonState(rulesButton, _hasDialogAutomationTickets());
+		_setDialogRulesButtonState(rulesButton, _dialogRulesButtonState());
 		rulesButton.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();_openDialogAutomation();});workspaceTabs.append(rulesButton);
 		const syncChip = document.createElement('button');
 		syncChip.type = 'button';

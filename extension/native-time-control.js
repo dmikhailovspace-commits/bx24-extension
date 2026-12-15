@@ -968,22 +968,32 @@
 	function createRequestQueue({ concurrency = 2, batchConcurrency = concurrency, spacingMs = 80, timeoutMs = 12000, cooldownMs = 15000, burst = 16, refillMs = 500, slowBatchMs = 2500 } = {}) {
 		const queue = [], pending = new Map(), samples = [];
 		let active = 0, peak = 0, lastStart = 0, blockedUntil = 0, wake = null, deduplicated = 0;
+		let reviewLists = 0, urgentStarts = 0, liveQueued = 0;
 		let tokens = burst, replenishedAt = Date.now();
 		let batchLimit = Math.max(concurrency,Math.min(3,batchConcurrency)), reducedReason = '', baselineMs = 0, measured = 0, slowStreak = 0;
 		const isElapsedBatch = method => method === 'batch:task.elapseditem.getlist';
 		const reduce = reason => { if (batchLimit > concurrency) { batchLimit = concurrency; reducedReason = reason; } };
 		const pump = () => {
-			if (wake || !queue.length || active >= (isElapsedBatch(queue[0].method) ? batchLimit : concurrency)) return;
+			if (wake || !queue.length) return;
+			// A live edit can use the adaptive third slot while both ordinary
+			// slots read the catalog. Keep the same tokens, spacing and cooldown.
+			const index = liveQueued && urgentStarts < 3 ? queue.findIndex(job=>job.liveEdit) : -1;
+			const next = queue[Math.max(index,0)];
+			const extra = isElapsedBatch(next.method) || (next.liveEdit && reviewLists >= concurrency);
+			if (active >= (extra ? batchLimit : concurrency)) return;
 			const now = Date.now();
 			tokens = Math.min(burst, tokens + Math.max(0, now - replenishedAt) / refillMs);
 			replenishedAt = now;
 			const delay = Math.max(lastStart + spacingMs, blockedUntil, now + Math.max(0, 1 - tokens) * refillMs) - now;
 			if (delay > 0) { wake = setTimeout(() => { wake = null; pump(); }, delay); return; }
-			const job = queue.shift();
+			const job = index > 0 ? queue.splice(index,1)[0] : queue.shift();
+			if (job.liveEdit) liveQueued--;
 			if (job.isCurrent && !job.isCurrent()) {
 				pending.delete(job.key); job.reject(Object.assign(new Error('Request superseded'), { code: 'SUPERSEDED' })); pump(); return;
 			}
 			tokens -= 1;
+			urgentStarts = job.liveEdit ? urgentStarts+1 : 0;
+			if (job.reviewList) reviewLists++;
 			active++; peak = Math.max(peak, active); lastStart = Date.now();
 			const sample = { method: job.method, queuedMs: lastStart - job.queuedAt, startedAt: lastStart, durationMs: 0, status: 'pending' };
 			samples.push(sample); if (samples.length > 200) samples.shift();
@@ -1004,6 +1014,7 @@
 						if (!slow) { baselineMs = measured ? baselineMs * .8 + sample.durationMs * .2 : sample.durationMs; measured++; }
 					}
 				}
+				if (job.reviewList) reviewLists--;
 				active--; pending.delete(job.key);
 				if (error) job.reject(error); else job.resolve(value);
 				pump();
@@ -1015,6 +1026,7 @@
 		return {
 			run(method, key, run, options = {}) {
 				if (key && pending.has(key)) { deduplicated++; return pending.get(key); }
+				if (options.liveEdit) liveQueued++;
 				const promise = new Promise((resolve, reject) => queue.push({ method, key, run, resolve, reject, queuedAt: Date.now(), ...options }));
 				if (key) pending.set(key, promise);
 				pump(); return promise;

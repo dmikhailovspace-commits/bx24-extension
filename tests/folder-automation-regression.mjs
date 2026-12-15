@@ -241,7 +241,7 @@ try {
  assert.equal(await rulesButton.getAttribute('title'),'Есть переносы для подтверждения');
  assert.equal(await page.locator('.pena-automation-panel').count(),0,'A pending proposal must not open the review dialog');
  assert.equal(await taskFolder(),'folder:test','A changed responsible must not move an existing task silently');
- // A repeated event does not revoke a proposal while Bitrix checks the same owner.
+ // A held proposal remains visible, but only an actionable one is orange.
  await page.evaluate(()=>{
   const call=BX.rest.callMethod;
   BX.rest.callMethod=function(method,params,callback){
@@ -255,7 +255,18 @@ try {
   for(const fn of nativeCustomEventHandlers.get('onPullEvent-tasks')||[])fn('task_update',{TASK_ID:'101',FIELDS_AFTER:{ID:'101',RESPONSIBLE_ID:'77'}});
  });
  await page.waitForFunction(()=>typeof resumeOwner==='function');
- assert.equal((await buttonState()).shadow,pendingButton.shadow);
+ assert.equal((await buttonState()).shadow,neutralButton.shadow);
+ const outline=()=>rulesButton.evaluate(button=>{
+  const style=getComputedStyle(button,'::after');
+  return [button.classList.contains('--loading'),style.animationName,style.pointerEvents,style.getPropertyValue('--pena-rules-angle')];
+ });
+ const running=await outline();
+ assert.deepEqual(running.slice(0,3),[true,'pena-rules-running','none']);
+ await page.waitForTimeout(140);
+ assert.notEqual((await outline())[3],running[3]);
+ await page.emulateMedia({reducedMotion:'reduce'});
+ assert.equal((await outline())[1],'none');
+ await page.emulateMedia({reducedMotion:'no-preference'});
  await rulesButton.click();
  const waiting=page.locator('.pena-automation-ticket').filter({has:page.getByRole('progressbar',{name:/101/})});
  await waiting.waitFor({timeout:3000});

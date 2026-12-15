@@ -5,6 +5,16 @@ import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const { createRequestQueue } = require('../extension/native-time-control.js');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+{
+ const live=createRequestQueue({batchConcurrency:3,spacingMs:1,timeoutMs:1000});
+ const done=[];
+ const lists=[1,2].map(n=>live.run('tasks.task.list','review'+n,()=>new Promise(resolve=>done.push(resolve)),{reviewList:true}));
+ while(done.length<2)await sleep(5);
+ const ordinary=live.run('tasks.task.list','ordinary',async()=>true);
+ assert.equal(await live.run('tasks.task.get','edit',async()=>live.snapshot().active,{liveEdit:true}),3);
+ assert.equal(live.snapshot().queued,1);
+ done.forEach(resolve=>resolve());await Promise.all([...lists,ordinary]);
+}
 const queue = createRequestQueue({ spacingMs: 5, timeoutMs: 300, cooldownMs: 30 });
 let active = 0, peak = 0, calls = 0;
 const run = () => { calls++; active++; peak = Math.max(peak, active); return sleep(20).then(() => { active--; return calls; }); };
