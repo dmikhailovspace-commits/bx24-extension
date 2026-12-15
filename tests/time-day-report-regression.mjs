@@ -40,6 +40,7 @@ const anchor='const _PENA_TIME_CONTROL = window.__PENA_TIME_CONTROL__ || null;';
 const instrument=js=>js.replace(anchor,anchor+';window.dailyTest={'+
   'state:()=>{const r=_getDialogTimeRecord(_getDialogTimeSelectedRange());return {seconds:r?.data?.totalSeconds,ready:r?.hasCompleteSnapshot,items:r?.data?.items.map(i=>i.id),strategy:r?.diagnostics?.strategy,catalog:!!_dialogTimeCatalogCursor,loading:!!_dialogTimeProjectCatalogOwner,detail:timeRestCalls.map(p=>String(p[0])),toolbar:document.querySelector(".pena-native-time-button-label")?.textContent}},'+
   'load:(force=false)=>_loadDialogTimeRange(_getDialogTimeSelectedRange(),{force}),'+
+  'stats:()=>{const r=_getDialogTimeRecord(_getDialogTimeStatsRange());return {ready:r?.hasCompleteSnapshot,seconds:r?.data?.totalSeconds,days:r?.data?.days,count:r?.data?.entryCount,strategy:r?.diagnostics?.strategy}},'+
   'checking:()=>_getDialogDayRead(_getDialogTimeSelectedRange())?.checking,'+
   'redraw:()=>{const c=_dialogControlNativeSwitcherNode._penaNativeRenderContext;_dialogControlNativeSwitcherSig="";_renderDialogControlNativeSwitcher(c.container,c.source)},'+
   'invalidate:id=>_receiveDialogTimeElapsedMutation(id),'+
@@ -56,6 +57,29 @@ function report(day,user='7',rows=[['101','1','1 : 00'],['102','','0 : 30']],tot
     grid(1,['Group','User','Task','Period'],row('user_row',['','<a href="/company/personal/user/'+user+'/">Me</a>','Total',total])+tasks)+
     grid(2,[day],row('user_row',[total])+rows.map(r=>row('userTaskList',[r[2]])).join(''))+
     '</div><img src="/forbidden"><script>window.injectedReport=true</script></body></html>';
+}
+function periodReport(from,to,shift=false){
+  if(from===to)return report(to);
+  const ms=date=>Date.parse(date.split('.').reverse().join('-'));
+  const days=Array.from({length:1+(ms(to)-ms(from))/86400000},(_,i)=>
+    new Date(ms(from)+86400000*i).toISOString().slice(0,10).split('-').reverse().join('.'));
+  const month=days.length===30;
+  assert.ok(month||days.length===7);
+  const rows=[['101','1','1 : 15'],['102','','0 : 30']];
+  if(month)rows.push(['303','1','0 : 20']);
+  const [left,right]=report(from,'7',rows,month?'2 : 05':'1 : 45')
+    .replace('name="date_to" value="'+from+'"','name="date_to" value="'+to+'"').split('timecontrol_rs_table_2');
+  const columns=values=>values.join('</div><div class="main-grid-cell">');
+  let row=-1;
+  const daily=right.replace(from,columns(days)).replace(/\d : \d\d/g,()=>{
+    row++;
+    const values=days.map(()=>'—');
+    if(row===0||row===1)values[days.length-(shift?6:7)]='0 : 15';
+    if(month&&(row===0||row===3))values[0]='0 : 20';
+    if(row<3)values[days.length-1]=['1 : 30','1 : 00','0 : 30'][row];
+    return columns(values);
+  });
+  return left+'timecontrol_rs_table_2'+daily;
 }
 function blankReport(day) {
   return '<html><body><div class="page__workarea-content"><form action="/services/timecontrol-new/" method="GET">'+
@@ -103,6 +127,53 @@ async function scenario(name,query,respond,run,runtime=source) {
   } finally {await page.close();}
 }
 try {
+  const selectStats=async(p,days)=>{
+    await p.locator('.pena-native-time-view-tab[data-view="'+(days===7?'stats':'stats30')+'"]').click({timeout:3000});
+    await p.waitForFunction(()=>dailyTest.stats().ready,null,{timeout:8500});
+    await p.locator('.pena-native-time-loading-overlay').waitFor({state:'hidden',timeout:3000});
+    return p.evaluate(()=>dailyTest.stats());
+  };
+  const addHistory=p=>p.evaluate(()=>{
+    for (const [id,task,offset,seconds] of [['3101','101',6,900],['3102','303',29,1200]]) {
+      timeSeedItems.push({ID:id,TASK_ID:task,USER_ID:'7',SECONDS:seconds,
+        CREATED_DATE:timePortalDateKey(Date.now()-offset*86400000)+'T12:00:00+03:00'});
+    }
+    openGate('details');
+  });
+  for (const runtime of [source,chromeSource]) for (const selected of [false,true]) await scenario(
+    '7 and 30 days before catalog, chrome='+(runtime===chromeSource)+', selected='+selected,'&hold'+(selected?'&selected':''),
+    (from,n,to)=>periodReport(from,to),async(p,calls)=>{
+      await addHistory(p);await ready(p,selected?3600:5400);
+      await p.locator('.pena-native-time-button').click();
+      const week=await selectStats(p,7);
+      assert.equal(week.strategy,'period-report');assert.equal(week.seconds,selected?4500:6300);
+      assert.equal(week.count,selected?3:4);assert.equal(week.days.length,2);
+      assert.equal(week.days[1].seconds,900);
+      const month=await selectStats(p,30);
+      assert.equal(month.strategy,'period-report');assert.equal(month.seconds,week.seconds+1200);
+      assert.equal(month.count,week.count+1);assert.equal(month.days[2].seconds,1200);
+      assert.equal(await p.locator('.pena-native-time-stats-row').count(),30);
+      assert.equal(calls.length,3);
+      const detail=selected?['101']:['101','102'];
+      assert.deepEqual((await state(p)).detail,[...detail,...detail,...detail,'303']);
+      await p.locator('.pena-native-time-refresh').click();
+      await p.waitForFunction(n=>timeRestCalls.length>=n,4*detail.length+2,{timeout:3500});
+      await p.locator('.pena-native-time-loading-overlay').waitFor({state:'hidden',timeout:3000});
+      assert.equal(calls.length,4);assert.deepEqual(calls[3],calls[2]);
+      assert.equal((await state(p)).catalog,false);
+      assert.deepEqual(await selectStats(p,7),week);assert.equal(calls.length,4);
+      await p.locator('.pena-native-time-stats-row').first().click();
+      await ready(p,selected?3600:5400);
+      assert.equal((await state(p)).strategy,'day-report');
+      await p.evaluate(()=>openGate('catalog'));
+    },runtime);
+  await scenario('period with correct totals but a shifted day uses the journal','',
+    (from,n,to)=>periodReport(from,to,true),async(p,calls)=>{
+      await addHistory(p);await ready(p,5400);await p.locator('.pena-native-time-button').click();
+      const week=await selectStats(p,7);
+      assert.notEqual(week.strategy,'period-report');assert.equal(week.seconds,6300);
+      assert.equal(week.days[1].dateKey,calls[1].date_from.split('.').reverse().join('-'));
+    });
   for (const runtime of [source,chromeSource]) for (const empty of [true,false]) await scenario('Report before catalog, chrome='+(runtime===chromeSource)+', empty='+empty,'&hold'+(empty?'&blank':''),(from,n,to)=>{
     if (from===to) return empty ? blankReport(to) : report(to);
     const days=['28.09.2026','29.09.2026','30.09.2026','01.10.2026'];

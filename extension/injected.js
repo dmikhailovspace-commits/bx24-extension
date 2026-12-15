@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.36';
+	window.__ANITREC_RUNNING__ = '9.0.37';
 
-	const VER = '9.0.36';
+	const VER = '9.0.37';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -21188,8 +21188,9 @@ if (_presetChannel) {
 		throw new Error('Не удалось получить записи времени');
 	}
 
-	function _canReadDialogDayReport() {
+	function _canReadDialogDayReport(range) {
 		if (typeof location === 'undefined' || location.protocol !== 'https:' || typeof _PENA_TIME_CONTROL?.parseDailyReport !== 'function') return false;
+		if (range && range.from !== range.to && ![7,30].includes(_PENA_TIME_CONTROL.countRangeDays(range.from,range.to))) return false;
 		const identity = _getDialogTimeIdentityScopeKey();
 		if (!identity) return false;
 		if (_canReadDialogDayReport.identity !== identity) {
@@ -21200,13 +21201,13 @@ if (_presetChannel) {
 		return Date.now() >= _canReadDialogDayReport.retry;
 	}
 
-	async function _fetchDialogDayReport(day, userId, from = day) {
+	async function _fetchDialogDayReport(day, userId, from = day, wholePeriod = false) {
 		const identity = _getDialogTimeIdentityScopeKey();
 		const url = new URL('/services/timecontrol-new/', location.origin);
 		const date = day.split('-').reverse().join('.');
 		url.search = new URLSearchParams({ date_from:from.split('-').reverse().join('.'), date_to:date, 'user_id[]':userId });
 		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 2500);
+		const timer = setTimeout(() => controller.abort(), wholePeriod ? 6000 : 2500);
 		let delay = 60000;
 		try {
 			const response = await fetch(url.href, { credentials:'same-origin', mode:'same-origin', redirect:'error', cache:'no-store', signal:controller.signal });
@@ -21217,7 +21218,7 @@ if (_presetChannel) {
 			if (bytes.byteLength > 6291456) return null;
 			const html = new TextDecoder(/charset=["']?windows-1251/i.test(type) ? 'windows-1251' : 'utf-8').decode(bytes);
 			if (!html.includes('/services/timecontrol-new/')) { delay = 3600000; return null; }
-			const tasks = _PENA_TIME_CONTROL.parseDailyReport(html, day, userId, from);
+			const tasks = _PENA_TIME_CONTROL.parseDailyReport(html, day, userId, from, { wholePeriod });
 			// A blank day can lack a user row. It says nothing about other dates.
 			if (tasks || from !== day || !html.includes('timecontrol_rs_table__wrapper')) delay = 0;
 			return tasks;
@@ -21261,8 +21262,10 @@ if (_presetChannel) {
 			const early = _dialogTimeBootstrapToken?.earlyReport;
 			const reuse = early && early.key === key && early.version === version && early.userId === userId && !force;
 			if (reuse) _dialogTimeBootstrapToken.earlyReport = null;
-			const rows = await (reuse ? early.promise : _fetchDialogDayReport(range.from, userId));
+			const wholePeriod = range.from !== range.to;
+			const rows = await (reuse ? early.promise : _fetchDialogDayReport(range.to, userId, range.from, wholePeriod));
 			if (!rows || !owner.current()) return null;
+			if (wholePeriod && !rows.length) return null;
 			const exceptions = new Set(_getDialogTimeWorkingTaskIds(range, false));
 			const identity = _getDialogTimeIdentityScopeKey();
 			const tasks = rows.filter(task => (_matchesDialogTimeProjectTask(task) || exceptions.has(task.taskId)) &&
@@ -21294,7 +21297,8 @@ if (_presetChannel) {
 			});
 			if (!owner.current() || data.supported === false || data.taskCount !== tasks.length || data.items.some(item => !/^[1-9]\d*$/.test(item.id)) ||
 				data.tasks.some(task => !expected.has(task.taskId) || Math.abs(task.seconds - expected.get(task.taskId)) >= 60) ||
-				Math.abs(data.totalSeconds - totalSeconds) >= 60) return null;
+				Math.abs(data.totalSeconds - totalSeconds) >= 60 ||
+				(wholePeriod && !_PENA_TIME_CONTROL.matchesPeriodEntries(tasks,data,range.from,range.to))) return null;
 			const updatedAt = Date.now(), taskFreshness = {};
 			for (const {taskId,title} of tasks) {
 				if (title) _dialogTimeTaskTitles.set(taskId, title);
@@ -21302,7 +21306,7 @@ if (_presetChannel) {
 				taskFreshness[taskId] = { at:start, revision:_dialogTimeTaskRevisions.get(taskId) || 0 };
 			}
 			data.coverage = { checkedTasks:tasks.length, totalTasks:tasks.length, complete:true };
-			const diagnostics = { strategy:'day-report', state:'ready', from:range.from, to:range.to, tasks:tasks.length,
+			const diagnostics = { strategy:wholePeriod ? 'period-report' : 'day-report', state:'ready', from:range.from, to:range.to, tasks:tasks.length,
 				pages:data.pages, startedAt:start, durationMs:updatedAt-start };
 			_callDialogTimeGlobalElapsedPage.diagnostics = diagnostics;
 			_setDialogTimeCacheRecord(key,{range, data, dayReportVersion:version, hasCompleteSnapshot:true, hasVerifiedData:true,
@@ -21451,7 +21455,7 @@ if (_presetChannel) {
 			if (!scope || scope !== _getDialogTimeProjectScopeKey() || document.visibilityState === 'hidden') return;
 			if (_dialogControlNativeWorkspaceTab !== 'time') { _scheduleDialogTimeBootstrap(); return; }
 			const range = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30') ? _getDialogTimeStatsRange() : _getDialogTimeSelectedRange();
-			if (_dialogTimeProjectCatalogDirty && !(range.from === range.to && typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport())) {
+			if (_dialogTimeProjectCatalogDirty && !(typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport(range))) {
 				try { await _ensureDialogTimeProjectCatalog({delta:true}); } catch { return; }
 				if (scope !== _getDialogTimeProjectScopeKey()) return;
 			}
@@ -21479,7 +21483,8 @@ if (_presetChannel) {
 		_reconcileDialogTimeVisible.owner = token;
 		try {
 			const current = () => scope === _getDialogTimeProjectScopeKey() && _dialogControlNativeWorkspaceTab === 'time' && document.visibilityState !== 'hidden' && navigator.onLine !== false;
-			if (!await _ensureDialogTimeProjectCatalog({delta:true}) || !current()) return;
+			const direct = typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport(range);
+			if ((!direct && !await _ensureDialogTimeProjectCatalog({delta:true})) || !current()) return;
 			const key = _getDialogTimeCacheKey(range);
 			if (_dialogTimePanelRefreshes.has(key)) return;
 			if (_dialogTimeInFlight.has(key) || (typeof _readDialogDayReport === 'function' && _readDialogDayReport.pending?.has(key))) return;
@@ -21506,7 +21511,7 @@ if (_presetChannel) {
 		if (!projectScope) return null;
 		const allowed = () => projectScope === _getDialogTimeProjectScopeKey() && (_dialogControlNativeWorkspaceTab === 'time' || (bootstrap === _dialogTimeBootstrapToken && bootstrap?.active)) && document.visibilityState !== 'hidden' && navigator.onLine !== false;
 		if (!allowed()) return null;
-		const tryReport = normalized.from === normalized.to && typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport();
+		const tryReport = typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport(normalized);
 		if (!tryReport && (_dialogTimeCatalogScope !== projectScope || !_dialogTimeCatalogCursor)) {
 			catalog ||= _ensureDialogTimeProjectCatalog();
 			if (!await catalog || !allowed()) return null;
@@ -21570,7 +21575,7 @@ if (_presetChannel) {
 			if (daily) {
 				// Search and write eligibility require the picker. A closed toolbar
 				// showing a verified day does not need to crawl all projects.
-				if (visibleCurrent()) _ensureDialogTimeProjectCatalog({force,delta:!force && _dialogTimeProjectCatalogDirty}).catch(() => {});
+				if (visibleCurrent() && normalized.from === normalized.to) _ensureDialogTimeProjectCatalog({force,delta:!force && _dialogTimeProjectCatalogDirty}).catch(() => {});
 				if (bootstrapCurrent()) {
 					bootstrap.completedTasks = bootstrap.totalTasks = daily.taskCount;
 					bootstrap.elapsedPages = daily.pages;
@@ -21584,7 +21589,7 @@ if (_presetChannel) {
 			cached = latest;
 		}
 		if (cached?.dayReportVersion != null) {
-			// Rollup completeness is scoped to this day. Never carry it over
+			// Rollup completeness is scoped to this exact range. Never carry it over
 			// to a fallback audit, a different selection or the month cache.
 			const allowedIds = new Set(_getDialogTimeWorkingTaskIds(normalized));
 			const retained = cached.data.items.filter(entry => allowedIds.has(entry.taskId));
@@ -21972,7 +21977,7 @@ if (_presetChannel) {
 	function _refreshDialogTimePanel(range) {
 		const key = _getDialogTimeCacheKey(range);
 		if (_dialogTimePanelRefreshes.has(key)) return _dialogTimePanelRefreshes.get(key);
-		const direct = range.from === range.to && typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport();
+		const direct = typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport(range);
 		const refresh = (direct ? _loadDialogTimeRange(range, { force:true }) :
 			_refreshDialogTimeTaskCatalog({ force:true }).then(ready => ready ? _loadDialogTimeRange(range, { force:true }) : null))
 			.finally(() => _dialogTimePanelRefreshes.delete(key));
@@ -22035,7 +22040,8 @@ if (_presetChannel) {
 		}
 		const label = overlay.querySelector('.pena-native-time-loading-label');
 		const progress = record?.readProgress;
-		const phase = dayRead ? (dayRead.checking ? (dayRead.reportSeconds ? 'По отчёту Битрикс24 '+_PENA_TIME_CONTROL.formatDuration(dayRead.reportSeconds) : 'Сверяем записи за день') : 'Получаем отчёт Битрикс24')
+		const checking = range.from === range.to ? 'Сверяем записи за день' : 'Сверяем записи за ' + _PENA_TIME_CONTROL.countRangeDays(range.from,range.to) + ' дней';
+		const phase = dayRead ? (dayRead.checking ? (dayRead.reportSeconds ? 'По отчёту Битрикс24 '+_PENA_TIME_CONTROL.formatDuration(dayRead.reportSeconds) : checking) : 'Получаем отчёт Битрикс24')
 			: catalogBusy ? 'Загружаем задачи' : initializing ? 'Проверяем дату и пользователя' : 'Загружаем журнал задач';
 		const title = loading ? phase : 'Не удалось загрузить все данные';
 		if (label.textContent !== title) label.textContent = title;
@@ -22044,7 +22050,7 @@ if (_presetChannel) {
 		const checked = total ? Math.min(progress.completedTasks || 0, total) : 0;
 		const percent = dayRead ? (dayRead.checking ? 50 : 0) : total ? Math.floor(checked * 100 / total) : null;
 		const message = loading
-			? (dayRead?.reportSeconds ? 'Сверяем записи за день, 50%' : dayRead ? `Этап ${dayRead.checking ? 2 : 1} из 2, ${percent}%` : total ? `Проверено ${checked} из ${total} задач, ${percent}%` : 'Покажем итог после загрузки')
+			? (dayRead?.reportSeconds ? checking + ', 50%' : dayRead ? `Этап ${dayRead.checking ? 2 : 1} из 2, ${percent}%` : total ? `Проверено ${checked} из ${total} задач, ${percent}%` : 'Покажем итог после загрузки')
 			: (rangeOwner?.error || readError || (navigator.onLine === false ? 'Нет подключения к интернету' : 'Повторите загрузку выбранной даты'));
 		if (detail.textContent !== message) detail.textContent = message;
 		const bar = overlay.querySelector('.pena-native-time-loading-bar');

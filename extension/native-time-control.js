@@ -176,12 +176,11 @@
 		return a.localeCompare(b);
 	}
 
-	// The fixed columns and the date column are two synchronized grids. Accept
-	// only the current user's final day after checking every row and column.
-	function parseDailyReport(html, dateKey, userId, from = dateKey) {
+	// A wider grid may also be used to confirm just its last, empty day.
+	function parseDailyReport(html, dateKey, userId, from = dateKey, { wholePeriod = false } = {}) {
 		if (!parseDateKey(dateKey) || !parseDateKey(from) || from > dateKey || !/^[1-9]\d*$/.test(userId)) return null;
 		const days = countRangeDays(from,dateKey);
-		if (days > 7) return null;
+		if (wholePeriod ? days !== 7 && days !== 30 : days > 7) return null;
 		const date = dateKey.split('-').reverse().join('.');
 		const template = document.createElement('template');
 		template.innerHTML = html;
@@ -244,14 +243,33 @@
 			if (cells[0].querySelector('a')?.getAttribute('href') !== '/workgroups/group/' + match[1] + '/tasks/') return null;
 			ids.add(taskId);
 			values.forEach((value,index)=>{ sums[index]+=value; });
-			if (days === 1 || day.children[days-1].textContent.trim() !== '—') {
-				tasks.push({ taskId, groupId, seconds:values[days-1], title:link.textContent.replace(/\s+/g,' ').trim().slice(0,1000) });
+			if (wholePeriod || days === 1 || day.children[days-1].textContent.trim() !== '—') {
+				const task = { taskId, groupId, seconds:wholePeriod ? seconds : values[days-1], title:link.textContent.replace(/\s+/g,' ').trim().slice(0,1000) };
+				if (wholePeriod) task.dailySeconds = values.map((value,index) => day.children[index].textContent.trim() === '—' ? null : value);
+				tasks.push(task);
 			}
 			sum += seconds;
 		}
 		if (!ids.size || sum !== total || sums.some((value,index)=>value!==columns[index])) return null;
 		if (!tasks.length && (!total || daily[1].children[days-1].textContent.trim() !== '—')) return null;
 		return tasks;
+	}
+
+	function matchesPeriodEntries(tasks, data, from, to) {
+		const dates = Array.from({length:countRangeDays(from,to)}, (_,i) => addDays(from,i));
+		const byTask = new Map(tasks.map(task => [task.taskId, new Map()]));
+		for (const item of data.items) {
+			const days = byTask.get(item.taskId);
+			if (!days || item.dateKey < from || item.dateKey > to) return false;
+			days.set(item.dateKey, (days.get(item.dateKey) || 0) + item.seconds);
+		}
+		return tasks.every(task => {
+			const days = byTask.get(task.taskId);
+			return task.dailySeconds.length === dates.length && task.dailySeconds.every((seconds,i) => {
+				const actual = days.get(dates[i]);
+				return seconds === null ? actual === undefined : Math.abs(actual - seconds) < 60;
+			});
+		});
 	}
 
 	function aggregateElapsedItems(items = []) {
@@ -1068,6 +1086,7 @@
 		buildElapsedRequestParams,
 		extractElapsedItems,
 		parseDailyReport,
+		matchesPeriodEntries,
 		normalizeElapsedItem,
 		aggregateElapsedItems,
 		replaceElapsedTasks,
