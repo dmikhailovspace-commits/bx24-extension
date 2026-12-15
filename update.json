@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.34",
+  "version": "9.0.36",
   "release_date": "2026-12-15",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.34",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.34",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.36",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.36",
   "extension_files": [
-    "worker-v9_0_34.js",
+    "worker-v9_0_36.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,11 +33,11 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.34/extension/injected.js",
-  "changelog": "В учёте времени видно, откуда взят итог за день. Пока Битрикс24 сверяет записи, в окне виден ход проверки. Обновление чатов больше не открывает окно заново. При первом запуске в \"Пересортировке\" видно, сколько задач проверено. Предложения появляются одним списком.",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.36/extension/injected.js",
+  "changelog": "В учёте времени сумма за день видна уже во время сверки записей. Если в отчёте Битрикс24 есть отдельный столбец без записей, расширение проверяет его без обхода всех задач. Если в списке Битрикс24 пропущена задача из пересортировки, расширение проверяет её по номеру. После возврата на вкладку прерванная проверка продолжается без минутной паузы.",
   "release_notes": [
-    "В учёте времени видно, откуда взят итог за день. Пока Битрикс24 сверяет записи, в окне виден ход проверки. Обновление чатов больше не открывает окно заново.",
-    "При первом запуске в \"Пересортировке\" видно, сколько задач проверено. Предложения появляются одним списком."
+    "В учёте времени сумма за день видна уже во время сверки записей. Если в отчёте Битрикс24 есть отдельный столбец без записей, расширение проверяет его без обхода всех задач.",
+    "Если в списке Битрикс24 пропущена задача из пересортировки, расширение проверяет её по номеру. После возврата на вкладку прерванная проверка продолжается без минутной паузы."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",
