@@ -13346,7 +13346,7 @@ if (_presetChannel) {
 		_dialogAutomationAttempts.delete(taskKey);
 		_dialogAutomationRetryDelays.delete(taskKey);
 		const review = _dialogAutomationReviewed.get('tasks');
-		if (!updated && review?.scope === scope && review.pending.has(String(id))) _dialogAutomationPriorityRead = scope;
+		if (!updated && (_dialogAutomationLoading === scope || (review?.scope === scope && review.pending.has(String(id))))) _dialogAutomationPriorityRead = scope;
 		_scheduleDialogAutomation();
 	}
 	function _sortingTransferSnapshot() {
@@ -14722,12 +14722,11 @@ if (_presetChannel) {
 					if (pending.length===5) break;
 				}
 			}
-			// A burst of updated tasks can share one list read. Keep it ahead
-			// of unrelated dialogues that need a separate ID lookup first.
-			if (_dialogAutomationDirtyTasks.size >= 3) {
+			// Even a single edit must not wait behind unrelated dialog ID lookups.
+			if (_dialogAutomationDirtyTasks.size) {
 				for (const item of unresolved) {
 					const key = requestKey(item);
-					if (!item.id || !_dialogAutomationDirtyTasks.has(key) || queued.has(key) || Date.now()<retryAt(item)) continue;
+					if (!_dialogAutomationDirtyTasks.has(key) || queued.has(key) || Date.now()<retryAt(item)) continue;
 					queued.add(key);
 					pending.push(item);
 					if (pending.length===10) break;
