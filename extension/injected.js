@@ -14474,10 +14474,10 @@ if (_presetChannel) {
 				_scheduleDialogAutomationRefresh(scope);
 				return;
 			}
-			// Share the existing two REST slots only for large backlogs. Keep
+			// Share the existing two REST slots for a cold, multi-page review. Keep
 			// ordinary rechecks and priority renewals to a single list request.
 			const collection = _dialogAutomationCollection();
-			const batch=_dialogAutomationRefreshCandidates(scope,false,collection?.total >= 150 ? 100 : 50);
+			const batch=_dialogAutomationRefreshCandidates(scope,false,collection?.collecting > 50 ? 100 : 50);
 			if (!batch.length) { _scheduleDialogAutomationRefresh(scope);return; }
 			_dialogAutomationRefreshing=scope;
 			const evidence={scope,revisions:new Map(_dialogAutomationTaskRevisions),readAt:Date.now(),changedIds:new Set()};

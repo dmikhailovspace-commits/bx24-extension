@@ -203,13 +203,19 @@ try{
   const bar=page.locator('.pena-review-collection progress');
   const list=page.locator('.pena-automation-tickets');
   await bar.waitFor({timeout:3000});
-  for(const done of [0,50,100]){
-   await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:5000});
+  for(const done of [0,100]){
+   await page.waitForFunction(n=>liveHeld.length===n,done===0?2:1,{timeout:5000});
    await page.waitForFunction(n=>document.querySelector('.pena-review-collection progress')?.value===n,done,{timeout:3000});
    assert.equal(await bar.getAttribute('max'),'108');
    assert.equal(await list.locator('article').count(),0);
    assert.doesNotMatch(await list.innerText(),/Нет переносов/);
-   if(done===50){
+   if(done===0){
+    // Let the second page arrive first. No fragment of the list may be
+    // published while the earlier page is still outstanding.
+    await page.evaluate(()=>liveHeld.pop()());
+    assert.equal(await list.locator('article').count(),0);
+    assert.equal(await bar.getAttribute('value'),'0');
+   }else{
     for(const width of [360,1280]){
      await page.setViewportSize({width,height:800});
      assert.ok(await list.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
