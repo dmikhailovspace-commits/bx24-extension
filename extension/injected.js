@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.44';
+	window.__ANITREC_RUNNING__ = '9.0.45';
 
-	const VER = '9.0.44';
+	const VER = '9.0.45';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -14900,7 +14900,7 @@ if (_presetChannel) {
 	function _scheduleDialogAutomation(expedite = 300) {
 		const account = _getDialogTimeIdentityScopeKey();
 		_scheduleDialogAutomationRefresh(account);
-		document.dispatchEvent(new Event('pena-automation-facts-changed'));
+		document.dispatchEvent(new Event('pena-automation-scheduled'));
 		clearTimeout(_dialogAutomationRetryTimer);_dialogAutomationRetryTimer=null;
 		if (!_isPenaExtensionEnabled() || !account) {
 			clearTimeout(_dialogAutomationTimer);_dialogAutomationTimer=null;
@@ -15170,6 +15170,7 @@ if (_presetChannel) {
 			finishRuleDrag(false);clearLookups();overlay.querySelector('.pena-native-confirm-overlay')?._penaClose?.();overlay.remove();
 			document.removeEventListener('pena-automation-review-changed',refreshTickets);
 			document.removeEventListener('pena-automation-facts-changed',refreshTickets);
+			document.removeEventListener('pena-automation-scheduled',refreshTickets);
 			window.removeEventListener('storage',refreshTickets);
 			document.removeEventListener('keydown',trap,true);
 			previousFocus?.focus?.({preventScroll:true});
@@ -15757,7 +15758,7 @@ if (_presetChannel) {
 			const prefix = _dialogAutomationKey(section);
 			return [prefix, prefix+'.review', prefix+'.locks', _LS_DIALOG_CONTROL+'.'+section, _dialogControlSegmentsKey(section)];
 		}));
-		let refreshQueued=false;
+		let refreshQueued=false, needsEvaluation=false;
 		function deferShortRefresh() {
 			if (!displayed.length || !_dialogAutomationDirtyTasks.size || navigator.onLine === false || document.hidden) return false;
 			let checking=false;
@@ -15782,17 +15783,20 @@ if (_presetChannel) {
 			if(!overlay.isConnected)return;
 			if(key!==_dialogAutomationKey(mode))return close();
 			if(tickets.hidden || (event.type==='storage' && event.key && !ticketKeys.has(event.key)))return;
-			if(event.type==='pena-automation-facts-changed'){
+			if(event.type==='pena-automation-scheduled'){
 				// A scheduled pass hasn't produced a result yet. Only lock stale
 				// buttons here. The completed pass supplies the rows to render.
 				deferShortRefresh();
 				return;
 			}
+			needsEvaluation ||= event.type!=='pena-automation-review-changed';
 			if(refreshQueued)return;
 			refreshQueued=true;queueMicrotask(()=>{
 				refreshQueued=false;
+				const evaluate=needsEvaluation;
+				needsEvaluation=false;
 				if(!overlay.isConnected || tickets.hidden || key!==_dialogAutomationKey(mode))return;
-				if(event.type!=='storage' && deferShortRefresh()){
+				if(!evaluate && deferShortRefresh()){
 					// A slow card cannot keep a newly verified sibling off screen.
 					const review = _dialogAutomationReviewed.get('tasks');
 					const shown = displayed.filter(entry=>entry.mode==='tasks');
@@ -15800,11 +15804,12 @@ if (_presetChannel) {
 						review.visible.get(entry.id)===entry.ticket.signature &&
 						(entry.card.getAttribute('aria-busy')!=='true' || review.checking.has(entry.id)))) return;
 				}
-				drawTickets(event.type==='pena-automation-review-changed',true);
+				drawTickets(!evaluate,true);
 			});
 		}
 		document.addEventListener('pena-automation-review-changed',refreshTickets);
 		document.addEventListener('pena-automation-facts-changed',refreshTickets);
+		document.addEventListener('pena-automation-scheduled',refreshTickets);
 		window.addEventListener('storage',refreshTickets);
 		const existingLabel=node('label',null,bottom);existingLabel.className='pena-automation-existing';
 		const includeExisting=node('input',null,existingLabel);includeExisting.type='checkbox';includeExisting.checked=false;
