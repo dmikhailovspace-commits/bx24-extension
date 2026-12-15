@@ -25,6 +25,8 @@ async function scenario(name,run){
     if(method==='tasks.task.list' && Array.isArray(params.filter?.ID)){
      liveListRequests.push([...params.filter.ID]);
      const tasks=params.filter.ID.map(id=>liveTaskRecords[id]).filter(Boolean).map(task=>structuredClone(task));
+     if(window.liveOmit)tasks.length=0;
+     if(window.livePartial)tasks.forEach(task=>delete task.createdBy);
      const deliver=()=>callback({error:()=>window.liveListError||null,data:()=>({tasks})});
      if(window.liveListHold)liveHeld.push(deliver);else deliver();return;
     }
@@ -58,6 +60,37 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
+ for(const issue of ['omit','partial','hidden']) await scenario('Recover pending proposals after '+issue,async page=>{
+  await page.evaluate(issue=>{
+   liveConfigure(false);
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId).map(i=>i.id)));
+   for(const id of ['89083','89084']){
+    liveSeed('chat'+id,id,'5');
+    liveTaskRecords[id]={id,chatId:id,status:'5',title:'Live task',createdBy:'7',responsibleId:'19',accomplices:[],auditors:[]};
+   }
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveRules.prime(Object.values(liveTaskRecords),360000);
+   window.liveOmit=issue==='omit';window.livePartial=issue==='partial';window.liveListHold=issue==='hidden';
+   liveRules.open();
+  },issue);
+  if(issue==='hidden'){
+   await page.waitForFunction(()=>liveHeld.length>0);
+   await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{value:true,configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());
+   });
+   await page.waitForTimeout(180);
+   await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+  }
+  await page.waitForFunction(()=>liveRules.tickets('tasks').length===2 && liveListRequests.length>0 &&
+   (liveOmit||livePartial ? liveRequests.length===2 : liveListRequests.length===2),null,{timeout:8500});
+  for(const id of ['89083','89084']){
+   await page.locator('.pena-automation-ticket').filter({hasText:'№'+id}).getByRole('button',{name:'Подтвердить перенос'}).waitFor({timeout:3000});
+   assert.equal(await page.evaluate(id=>liveRules.items('tasks').find(i=>i.taskId===id).folderId,id),'folder:live-a');
+  }
+ });
  await scenario('Cold review publishes the verified list once and ignores redundant notifications',async page=>{
   await page.evaluate(()=>{
    liveConfigure(false);window.liveListHold=true;

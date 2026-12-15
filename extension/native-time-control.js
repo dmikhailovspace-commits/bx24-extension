@@ -177,9 +177,11 @@
 	}
 
 	// The fixed columns and the date column are two synchronized grids. Accept
-	// only the current user's single-day report, never a filtered or partial page.
-	function parseDailyReport(html, dateKey, userId) {
-		if (!parseDateKey(dateKey) || !/^[1-9]\d*$/.test(userId)) return null;
+	// only the current user's final day after checking every row and column.
+	function parseDailyReport(html, dateKey, userId, from = dateKey) {
+		if (!parseDateKey(dateKey) || !parseDateKey(from) || from > dateKey || !/^[1-9]\d*$/.test(userId)) return null;
+		const days = countRangeDays(from,dateKey);
+		if (days > 7) return null;
 		const date = dateKey.split('-').reverse().join('.');
 		const template = document.createElement('template');
 		template.innerHTML = html;
@@ -190,12 +192,13 @@
 		const form = forms[0], grid = grids[0];
 		const field = name => form.querySelector('input[name="' + name + '"]')?.getAttribute('value');
 		const users = Array.from(form.querySelectorAll('input[name="user_id[]"][checked]'));
-		if (field('date_from') !== date || field('date_to') !== date || field('task_id')?.trim() ||
+		if (field('date_from') !== from.split('-').reverse().join('.') || field('date_to') !== date || field('task_id')?.trim() ||
 			!users.length || users.some(input => input.getAttribute('value') !== userId) ||
 			form.querySelector('input[checked]:not([name="user_id[]"]):not([name="period"])')) return null;
 		// For an empty day the portal renders only the full filter in the
 		// completed work area. Never infer zero from an arbitrary missing grid.
 		if (!grid) {
+			if (days !== 1) return null;
 			const area = form.parentElement;
 			if (!area?.matches('.page__workarea-content') || area.children.length !== 1 ||
 				!area.nextElementSibling?.matches('.page__sidebar') || form.getAttribute('method')?.toLowerCase() !== 'get' ||
@@ -208,24 +211,30 @@
 		const totals = grid.querySelector('.timecontrol_rs_table_1')?.children;
 		const daily = grid.querySelector('.timecontrol_rs_table_2')?.children;
 		if (!totals || totals.length < 2 || totals.length !== daily?.length || !totals[0].matches('.main-grid-row-head') ||
-			!daily[0].matches('.main-grid-row-head') || daily[0].children.length !== 1 || daily[0].textContent.trim() !== date) return null;
+			!daily[0].matches('.main-grid-row-head') || daily[0].children.length !== days) return null;
+		for (let i=0;i<days;i++) {
+			if (daily[0].children[i].textContent.trim() !== addDays(from,i).split('-').reverse().join('.')) return null;
+		}
 		const duration = cell => {
 			const text = cell.textContent.trim();
 			if (text === '—') return 0;
 			const match = /^(\d{1,4})\s*:\s*([0-5]\d)$/.exec(text);
 			return match ? (Number(match[1]) * 60 + Number(match[2])) * 60 : NaN;
 		};
-		let total = 0, sum = 0;
+		let total = 0, sum = 0, columns;
+		const sums = Array(days).fill(0);
 		const tasks = [], ids = new Set();
 		for (let i = 1; i < totals.length; i++) {
 			const row = totals[i], day = daily[i], cells = row.children;
 			const kind = i === 1 ? '.user_row' : '.userTaskList';
-			if (!row.matches(kind) || !day.matches(kind) || cells.length !== 4 || day.children.length !== 1) return null;
+			if (!row.matches(kind) || !day.matches(kind) || cells.length !== 4 || day.children.length !== days) return null;
 			const seconds = duration(cells[3]);
-			if (seconds !== duration(day.children[0])) return null;
+			const values = Array.from(day.children,duration);
+			if (seconds !== values.reduce((a,b)=>a+b,0)) return null;
 			if (i === 1) {
 				if (cells[1].querySelector('a')?.getAttribute('href') !== '/company/personal/user/' + userId + '/') return null;
 				total = seconds;
+				columns = values;
 				continue;
 			}
 			const link = cells[2].querySelector('a');
@@ -234,10 +243,15 @@
 			const groupId = match[1] || '0', taskId = match[2];
 			if (cells[0].querySelector('a')?.getAttribute('href') !== '/workgroups/group/' + match[1] + '/tasks/') return null;
 			ids.add(taskId);
-			tasks.push({ taskId, groupId, seconds, title:link.textContent.replace(/\s+/g,' ').trim().slice(0,1000) });
+			values.forEach((value,index)=>{ sums[index]+=value; });
+			if (days === 1 || day.children[days-1].textContent.trim() !== '—') {
+				tasks.push({ taskId, groupId, seconds:values[days-1], title:link.textContent.replace(/\s+/g,' ').trim().slice(0,1000) });
+			}
 			sum += seconds;
 		}
-		return tasks.length && sum === total ? tasks : null;
+		if (!ids.size || sum !== total || sums.some((value,index)=>value!==columns[index])) return null;
+		if (!tasks.length && (!total || daily[1].children[days-1].textContent.trim() !== '—')) return null;
+		return tasks;
 	}
 
 	function aggregateElapsedItems(items = []) {

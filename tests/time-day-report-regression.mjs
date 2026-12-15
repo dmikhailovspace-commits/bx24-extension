@@ -3,7 +3,7 @@ import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import {chromium} from 'playwright';
 import {collectPageErrors} from './lib/harness-server.mjs';
 
-const origin='https://portal.example.test';
+const testOrigin='https://portal.example.test';
 const file=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const fixture=file('tests/native-consistency-harness.html').replace('  <script src="../extension/injected.js">',
   '<script>('+function seed(){
@@ -67,7 +67,7 @@ function blankReport(day) {
 const browser=await chromium.launch({headless:true}), results=[];
 const state=p=>p.evaluate(()=>dailyTest.state());
 const ready=(p,seconds)=>p.waitForFunction(t=>{const s=window.dailyTest?.state();return s?.ready && s.seconds===t},seconds,{timeout:8500});
-async function scenario(name,query,respond,run) {
+async function scenario(name,query,respond,run,origin=testOrigin) {
   const page=await browser.newPage({viewport:{width:1250,height:850},timezoneId:'Europe/Moscow'});
   await page.clock.install({time:new Date('2026-10-01T10:00:00Z')});
   const errors=collectPageErrors(page), requests=[], extra=[];
@@ -77,7 +77,7 @@ async function scenario(name,query,respond,run) {
     if(path==='/services/timecontrol-new/'){
       const params=Object.fromEntries(url.searchParams);
       requests.push(params);
-      const response=await respond(params.date_from,requests.length);
+      const response=await respond(params.date_from,requests.length,params.date_to);
       return route.fulfill(typeof response==='string'?{contentType:'text/html',body:response}:response).catch(()=>{});
     }
     if(path==='/tests/native-consistency-harness.html')return route.fulfill({contentType:'text/html',body:fixture});
@@ -98,6 +98,27 @@ async function scenario(name,query,respond,run) {
   } finally {await page.close();}
 }
 try {
+  for (const empty of [true,false]) await scenario('Explicit last column, empty='+empty,'&hold'+(empty?'&blank':''),(from,n,to)=>{
+    const days=['28.09.2026','29.09.2026','30.09.2026','01.10.2026'];
+    const columns=values=>values.join('</div><div class="main-grid-cell">');
+    let html=report(from).replace('name="date_to" value="'+from+'"','name="date_to" value="'+to+'"');
+    const [left,right]=html.split('timecontrol_rs_table_2');
+    return left+'timecontrol_rs_table_2'+right.replace(from,columns(days)).replace(/\d : \d\d/g,v=>columns(empty?['—','—',v,'—']:['—','—','—',v]));
+  },async(p,calls)=>{
+    if(!empty){
+      await p.waitForFunction(()=>window.dailyTest?.checking(),null,{timeout:3500});
+      await p.locator('.pena-native-time-button').click({timeout:2000});
+      await p.locator('.pena-native-time-loading-overlay').getByText(/По отчёту Битрикс24 1 ч 30 мин/).waitFor({timeout:2000});
+      assert.equal((await state(p)).ready,undefined);
+      await p.evaluate(()=>openGate('details'));
+    }
+    await ready(p,empty?0:5400);
+    const data=await state(p);
+    assert.deepEqual(calls,[{date_from:'28.09.2026',date_to:'01.10.2026','user_id[]':'7'}]);
+    assert.equal(data.strategy,'day-report');assert.equal(data.catalog,false);
+    assert.deepEqual(data.detail,empty?[]:['101','102']);
+    await p.evaluate(()=>openGate('catalog'));
+  },'https://bx24.id-pr.ru');
   await scenario('desktop toolbar updates keep the open popover connected','',date=>report(date),async p=>{
     await ready(p,5400);
     await p.locator('.pena-native-time-button').click();
@@ -219,6 +240,7 @@ try {
   });
   await scenario('missing module falls back and negative probe survives reload','',()=>({status:404}),async(p,calls)=>{
     await ready(p,5400);assert.notEqual((await state(p)).strategy,'day-report');
+    await p.waitForFunction(()=>dailyTest.state().toolbar.includes('1:30'));
     await p.reload();await ready(p,5400);assert.equal(calls.length,1);
   });
   for (const [name,reply] of [

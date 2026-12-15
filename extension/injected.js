@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.34';
+	window.__ANITREC_RUNNING__ = '9.0.35';
 
-	const VER = '9.0.34';
+	const VER = '9.0.35';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -13296,6 +13296,7 @@ if (_presetChannel) {
 	let _dialogAutomationRefreshing = '';
 	const _dialogAutomationVerifiedTasks = new Map();
 	const _dialogAutomationRefreshAttempts = new Map();
+	const _dialogAutomationCardReads = new Map();
 	const _DIALOG_AUTOMATION_REFRESH_MS = 120000;
 	const _DIALOG_AUTOMATION_LEAD_MS = 12000;
 	let _dialogAutomationLoading = '';
@@ -14464,6 +14465,7 @@ if (_presetChannel) {
 			_dialogAutomationRefreshing=scope;
 			const evidence={scope,revisions:new Map(_dialogAutomationTaskRevisions),readAt:Date.now(),changedIds:new Set()};
 			const requested=new Map(batch.map(entry=>[String(entry.item.taskId),entry]));
+			const firstAttempts = new Set(batch.filter(({key})=>!_dialogAutomationRefreshAttempts.has(key)).map(({key})=>key));
 			// Missing/inaccessible rows are not successful reads. Keep their last
 			// facts, and retry later without starving the remaining tasks.
 			for (const {key} of batch) {
@@ -14476,42 +14478,87 @@ if (_presetChannel) {
 					select:['ID','TITLE','CHAT_ID','GROUP_ID','RESPONSIBLE_ID','CREATED_BY','ACCOMPLICES','AUDITORS','STATUS','PRIORITY','DEADLINE']
 				},12000,{isCurrent:current});
 				if (!current()) return;
-				const accepted = [], taskAliases = _dialogAutomationAliases();
+				const accepted = new Map(), taskAliases = _dialogAutomationAliases();
+				const conflicts = new Set(), incomplete = new Set();
+				const model = window.__PENA_NATIVE_CATALOG__, user = _dialogAutomationUser(scope);
 				for (const task of _extractDialogTaskCatalogRows(page?.data)) {
 					const taskId=String(task?.ID ?? task?.id ?? ''),entry=requested.get(taskId);
 					if (!entry || (_dialogAutomationTaskRevisions.get(entry.key)||0)!==(evidence.revisions.get(entry.key)||0)) continue;
 					const aliases = taskAliases.get(taskId);
 					const chatId = _dialogAutomationTaskChatId(task,taskId,aliases || entry.item.importAwaitingSource ? '' : entry.item.id);
-					if (!chatId || !(aliases ? aliases.has(chatId) : chatId === entry.item.id)) continue;
-					accepted.push({...task,CHAT_ID:chatId});
+					if (!chatId) continue;
+					if (!(aliases ? aliases.has(chatId) : chatId === entry.item.id)) { conflicts.add(taskId); continue; }
+					accepted.set(taskId,{...task,CHAT_ID:chatId});
+					const facts = model.taskAutomationSnapshot(task);
+					if (model.isCompletedTask(facts) && model.taskParticipation(facts,user) === null) incomplete.add(taskId);
 				}
-				if (_mergeDialogTaskCatalogRows(accepted,evidence)) {
-					for (const task of accepted) {
+				// The list can omit a finished task even when its card is readable.
+				// Limit individual reads to proposals and incomplete membership checks.
+				const review = _dialogAutomationReviewed.get('tasks');
+				const missing = [...requested].filter(([id,{item}]) => !conflicts.has(id) &&
+					(incomplete.has(id) || (!accepted.has(id) && review?.scope === scope &&
+						(review.pending.has(id) || review.awaitingRefresh.has(item.id)))));
+				missing.sort(([a,left],[b,right]) =>
+					(_dialogAutomationCardReads.get(left.key)||0)-(_dialogAutomationCardReads.get(right.key)||0) ||
+					Number(!!review?.pending.has(b))-Number(!!review?.pending.has(a)));
+				let pressure = false;
+				if (missing.length) await _runDialogRecentJobs(missing.slice(0,5),async ([id,{key,item}])=>{
+					const valid = () => current() && !pressure &&
+						(_dialogAutomationTaskRevisions.get(key)||0)===(evidence.revisions.get(key)||0);
+					if (!valid()) return;
+					try {
+						_dialogAutomationCardReads.set(key,Date.now());
+						if (_dialogAutomationCardReads.size>1000) _dialogAutomationCardReads.delete(_dialogAutomationCardReads.keys().next().value);
+						const data = await _callBxRestMethod('tasks.task.get',{taskId:id},{timeoutMs:12000,isCurrent:valid});
+						if (!valid()) return;
+						const task = _extractTaskRecordFromData(data);
+						const chatId = _dialogAutomationTaskChatId(task,id,'');
+						if (!chatId || chatId!==item.id || !model.taskAutomationSnapshot(task).status) return;
+						accepted.set(id,{...task,CHAT_ID:chatId});
+					} catch (error) {
+						if (_isBxRestBatchPressureError(error)) pressure = true;
+					}
+				},2);
+				if (!current()) return;
+				for (const [id,{key}] of requested) {
+					if (conflicts.has(id) || (_dialogAutomationTaskRevisions.get(key)||0)!==(evidence.revisions.get(key)||0)) accepted.delete(id);
+				}
+				const rows = [...accepted.values()];
+				if (_mergeDialogTaskCatalogRows(rows,evidence)) {
+					for (const task of rows) {
 						const key = scope+':'+String(task.ID ?? task.id);
 						_dialogAutomationRefreshAttempts.delete(key);
+						if (!incomplete.has(String(task.ID ?? task.id))) _dialogAutomationCardReads.delete(key);
 						_setDialogAutomationStep(_dialogAutomationListSteps,key,2);
 					}
 					_scheduleDialogRecentCacheWrite();
 					if (evidence.changedIds.size) {
 						_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
 						_notifyDialogRecentDataChanged();
-					} else if (accepted.some(task=>_dialogAutomationReviewed.get('tasks')?.awaitingRefresh.has(
+					} else if (rows.some(task=>_dialogAutomationReviewed.get('tasks')?.awaitingRefresh.has(
 						_dialogAutomationTaskChatId(task,String(task.ID ?? task.id),'')))) {
 						_scheduleDialogAutomation();
 					}
 				}
-			} catch {
-				// Shared REST scheduling handles transport limits; avoid a new
-				// request per batch while the portal itself is unavailable.
-				if (scope === _getDialogTimeIdentityScopeKey()) {
-					const retry = Date.now()+60000;
-					for (const {key} of _dialogAutomationRefreshCandidates(scope)) {
+			} catch (error) {
+				if (error?.code === 'SUPERSEDED' || error?.code === 'STALE_REQUEST') {
+					for (const {key} of batch) _dialogAutomationRefreshAttempts.delete(key);
+				} else if (current()) {
+					const pressure = _isBxRestBatchPressureError(error) || /OVERLOAD|SERVICE_UNAVAILABLE/i.test(error?.code || '');
+					const urgent = _dialogAutomationReviewed.get('tasks')?.pending;
+					for (const {key,item} of pressure ? _dialogAutomationRefreshCandidates(scope) : batch) {
+						const retry = Date.now()+(!pressure && firstAttempts.has(key) && urgent?.has(String(item.taskId)) &&
+							_isBxRestReadRetryable(error) ? 5000 : 60000);
 						_dialogAutomationRefreshAttempts.set(key,retry);
 						_dialogAutomationReviewView?.rows.get(key)?.paint();
 					}
 				}
 			} finally {
-				for (const {key} of batch) _setDialogAutomationStep(_dialogAutomationListSteps,key,null);
+				const cancelled = !current();
+				for (const {key} of batch) {
+					if (cancelled) _dialogAutomationRefreshAttempts.delete(key);
+					_setDialogAutomationStep(_dialogAutomationListSteps,key,null);
+				}
 				_dialogAutomationRefreshing='';
 				if (current() && _dialogAutomationCollection()?.collecting) _scheduleDialogAutomation();
 				_scheduleDialogAutomationRefresh(scope);
@@ -14636,10 +14683,15 @@ if (_presetChannel) {
 						_hydrateAllDialogControlModesFromRecent({pruneMissing:false});
 						_scheduleDialogRecentCacheWrite();
 						_notifyDialogRecentDataChanged();
-					} catch {
+					} catch (error) {
+						if (error?.code === 'SUPERSEDED' || error?.code === 'STALE_REQUEST') {
+							_dialogAutomationAttempts.delete(key);
+							break;
+						}
 						_dialogAutomationRetryDelays.set(key,Math.min(300000,(_dialogAutomationRetryDelays.get(key)||30000)*2));
 						break;
 					} finally {
+						if (!_isPenaExtensionEnabled() || scope!==_getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine===false) _dialogAutomationAttempts.delete(key);
 						_setDialogAutomationStep(_dialogAutomationDetailSteps,key,null);
 					}
 				}
@@ -21148,11 +21200,11 @@ if (_presetChannel) {
 		return Date.now() >= _canReadDialogDayReport.retry;
 	}
 
-	async function _fetchDialogDayReport(day, userId) {
+	async function _fetchDialogDayReport(day, userId, from = day) {
 		const identity = _getDialogTimeIdentityScopeKey();
 		const url = new URL('/services/timecontrol-new/', location.origin);
 		const date = day.split('-').reverse().join('.');
-		url.search = new URLSearchParams({ date_from:date, date_to:date, 'user_id[]':userId });
+		url.search = new URLSearchParams({ date_from:from.split('-').reverse().join('.'), date_to:date, 'user_id[]':userId });
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), 2500);
 		let delay = 60000;
@@ -21165,9 +21217,9 @@ if (_presetChannel) {
 			if (bytes.byteLength > 6291456) return null;
 			const html = new TextDecoder(/charset=["']?windows-1251/i.test(type) ? 'windows-1251' : 'utf-8').decode(bytes);
 			if (!html.includes('/services/timecontrol-new/')) { delay = 3600000; return null; }
-			const tasks = _PENA_TIME_CONTROL.parseDailyReport(html, day, userId);
+			const tasks = _PENA_TIME_CONTROL.parseDailyReport(html, day, userId, from);
 			// A blank day can lack a user row. It says nothing about other dates.
-			if (tasks || !html.includes('timecontrol_rs_table__wrapper')) delay = 0;
+			if (tasks || from !== day || !html.includes('timecontrol_rs_table__wrapper')) delay = 0;
 			return tasks;
 		} catch { return null; }
 		finally {
@@ -21206,7 +21258,18 @@ if (_presetChannel) {
 		_queueDialogTimeUiSync();
 		const start = Date.now();
 		owner.promise = (async () => {
-			const rows = await _fetchDialogDayReport(range.from, userId);
+			// This portal omits the entire grid on quiet days and rejects task 0.
+			// Include the previous workday so an explicit empty column can be verified.
+			const wide = location.origin === new URL(_PENA_TIME_REPORT_URL).origin;
+			const from = wide ? _PENA_TIME_CONTROL.addDays(range.from,-3) : range.from;
+			const early = _dialogTimeBootstrapToken?.earlyReport;
+			const reuse = early && early.key === key && early.version === version && early.userId === userId && !force;
+			if (reuse) _dialogTimeBootstrapToken.earlyReport = null;
+			let rows = await (reuse ? early.promise : _fetchDialogDayReport(range.from, userId, from));
+			const explicitColumn = wide && rows != null;
+			if (wide && !rows && owner.current() && _canReadDialogDayReport()) {
+				rows = await _fetchDialogDayReport(range.from, userId);
+			}
 			if (!rows || !owner.current()) return null;
 			const exceptions = new Set(_getDialogTimeWorkingTaskIds(range, false));
 			const identity = _getDialogTimeIdentityScopeKey();
@@ -21220,10 +21283,11 @@ if (_presetChannel) {
 			if (ids.size > 150) return null;
 			const totalSeconds = tasks.reduce((sum, task) => sum + task.seconds, 0);
 			owner.checking = true;
+			if (totalSeconds && !cached?.hasVerifiedData) owner.reportSeconds = totalSeconds;
 			_queueDialogTimeUiSync();
 			// A complete blank filter and an empty journal must both agree. This
 			// corroborates a single day only, never global capability or write access.
-			const data = !rows.length && !ids.size ? await _PENA_TIME_CONTROL.loadGlobalElapsedItems({
+			const data = !explicitColumn && !rows.length && !ids.size ? await _PENA_TIME_CONTROL.loadGlobalElapsedItems({
 				...range, ..._getDialogTimeCalendarZone(), userId, supported:true, maxPages:1, isCurrent:owner.current,
 				callPage:params => _callDialogTimeGlobalElapsedPage(params,{isCurrent:owner.current})
 			}) : await _PENA_TIME_CONTROL.loadElapsedItems({
@@ -21317,6 +21381,14 @@ if (_presetChannel) {
 				// grant completeness or invalidate a committed time snapshot.
 				const hasProjectCatalog = _dialogTimeCatalogScope === scope && _dialogTimeCatalogCursor > 0;
 				const report = typeof _canReadDialogDayReport === 'function' && _canReadDialogDayReport();
+				if (report && !_dialogTimePortalDateKey && location.origin === new URL(_PENA_TIME_REPORT_URL).origin) {
+					const day = _getDialogTimeTodayKey(), userId = _getCurrentBitrixUserId();
+					const key = _getDialogTimeCacheKey({from:day,to:day});
+					if (userId && !_dialogTimeCache.has(key) && !_readDialogDayReport.pending?.has(key)) {
+						token.earlyReport = { key, userId, version:_dialogTimeTaskRevisions.version,
+							promise:_fetchDialogDayReport(day,userId,_PENA_TIME_CONTROL.addDays(day,-3)) };
+					}
+				}
 				const catalog = report ? null : _ensureDialogTimeProjectCatalog({ delta:hasProjectCatalog && (_dialogTimeProjectCatalogDirty || (!!taskCatalogOutcomePromise && Date.now()-_dialogTimeCatalogCursor>60000)) });
 				if (!report && (!await catalog || !current())) { token.phase='paused'; return null; }
 				await portalClock;
@@ -21333,6 +21405,7 @@ if (_presetChannel) {
 				if (current()) { token.phase = 'error'; token.error = _getDialogTimeFriendlyError(error); }
 				return null;
 			} finally {
+				token.earlyReport = null;
 				token.active = false;
 				if (token.phase === 'elapsed' || token.phase === 'catalog') token.phase = 'paused';
 				token.finishedAt = Date.now();
@@ -21964,7 +22037,7 @@ if (_presetChannel) {
 		}
 		const label = overlay.querySelector('.pena-native-time-loading-label');
 		const progress = record?.readProgress;
-		const phase = dayRead ? (dayRead.checking ? 'Сверяем записи за день' : 'Получаем отчёт Битрикс24')
+		const phase = dayRead ? (dayRead.checking ? (dayRead.reportSeconds ? 'По отчёту Битрикс24 '+_PENA_TIME_CONTROL.formatDuration(dayRead.reportSeconds) : 'Сверяем записи за день') : 'Получаем отчёт Битрикс24')
 			: catalogBusy ? 'Загружаем задачи' : initializing ? 'Проверяем дату и пользователя' : 'Загружаем журнал задач';
 		const title = loading ? phase : 'Не удалось загрузить все данные';
 		if (label.textContent !== title) label.textContent = title;
@@ -21973,7 +22046,7 @@ if (_presetChannel) {
 		const checked = total ? Math.min(progress.completedTasks || 0, total) : 0;
 		const percent = dayRead ? (dayRead.checking ? 50 : 0) : total ? Math.floor(checked * 100 / total) : null;
 		const message = loading
-			? (dayRead ? `Этап ${dayRead.checking ? 2 : 1} из 2, ${percent}%` : total ? `Проверено ${checked} из ${total} задач, ${percent}%` : 'Покажем итог после загрузки')
+			? (dayRead?.reportSeconds ? 'Сверяем записи за день, 50%' : dayRead ? `Этап ${dayRead.checking ? 2 : 1} из 2, ${percent}%` : total ? `Проверено ${checked} из ${total} задач, ${percent}%` : 'Покажем итог после загрузки')
 			: (rangeOwner?.error || readError || (navigator.onLine === false ? 'Нет подключения к интернету' : 'Повторите загрузку выбранной даты'));
 		if (detail.textContent !== message) detail.textContent = message;
 		const bar = overlay.querySelector('.pena-native-time-loading-bar');
