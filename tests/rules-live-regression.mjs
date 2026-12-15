@@ -549,6 +549,76 @@ try{
   await placed(page,'chat99064','folder:live-b');
  });
 
+ for(const issue of ['held first','slow edit','temporary failure'])await scenario('Independent confirmation: '+issue,async page=>{
+  await page.clock.install();
+  await page.evaluate(issue=>{
+   liveConfigure(false);
+   const base=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(base.filter(i=>i.taskId||i.id.startsWith('chat')).map(i=>i.id)));
+   for(let i=0;i<4;i++){
+    const id=String(88100+i),chatId=String(99100+i);
+    liveSeed('chat'+chatId,id,'5');
+    liveTaskRecords[id]={id,chatId,title:'Live task',createdBy:'7',status:'5'};
+   }
+   liveRules.prime(Object.values(liveTaskRecords),issue==='slow edit'?0:117000);
+   const old=BX.rest.callMethod;
+   BX.rest.callMethod=function(m,p,cb){
+    if(m==='tasks.task.list' && Array.isArray(p.filter?.ID)){
+     if(issue==='temporary failure')window.liveListError='INTERNAL_ERROR';
+     else if(issue==='held first')window.liveOmit=true;
+    }
+    window.liveHold=m==='tasks.task.get' && p.taskId==='88100';
+    return old.call(this,m,p,cb);
+   };
+   liveRules.apply('tasks',liveRules.items('tasks'));liveRules.open();
+   document.querySelector('.pena-automation-bulk input').click();
+   liveRules.schedule();
+  },issue);
+  if(issue==='slow edit'){
+   await page.evaluate(()=>liveEmit('88100'));
+   const state=await page.evaluate(()=>{
+    const btn=document.querySelector('.pena-automation-bulk button');
+    const blocked=document.querySelectorAll('.pena-automation-ticket[aria-busy=true]').length;
+    const enabled=!btn.disabled;
+    btn.click();return [blocked,enabled];
+   });
+   assert.deepEqual(state,[1,true]);
+  }else{
+   await page.waitForFunction(()=>liveRequests.length===4&&liveHeld.length===1,null,{timeout:3500});
+   await page.clock.fastForward(3500);
+   await page.evaluate(()=>document.dispatchEvent(new Event('pena-automation-facts-changed')));
+   await page.waitForTimeout(100);
+   assert.equal(await page.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),3);
+   await page.locator('.pena-automation-bulk button').first().click({timeout:1500});
+  }
+  await placed(page,'chat99103','folder:live-b');
+  assert.deepEqual(await page.evaluate(()=>[0,1,2,3].map(i=>liveRules.items('tasks').find(x=>x.id==='chat'+(99100+i)).folderId)),
+   ['folder:live-a','folder:live-b','folder:live-b','folder:live-b']);
+  await page.evaluate(()=>{liveTaskRecords['88100'].status='3';liveEmit('88100',{STATUS:'3'});liveHeld.shift()?.();});
+  await page.waitForTimeout(250);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99100').folderId),'folder:live-a');
+ });
+ await scenario('Independent confirmation: recover after two partial replies before expiry',async page=>{
+  await page.clock.install();
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   const task={id:'88104',chatId:'99104',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99104',task.id,'5');
+   liveRules.prime([task],25000);
+   liveTaskRecords[task.id]={...task,status:''};
+   liveRules.apply('tasks',liveRules.items('tasks'));liveRules.open();liveRules.schedule();
+  });
+  for(const n of [1,2]){
+   await page.waitForFunction(n=>liveRequests.filter(id=>id==='88104').length===n,n,{timeout:3500});
+   if(n===1)await page.clock.fastForward(61000);
+  }
+  await page.evaluate(()=>liveTaskRecords['88104'].status='5');
+  await page.clock.fastForward(16000);
+  await page.waitForFunction(()=>liveListRequests.filter(ids=>ids.includes('88104')).length===3,null,{timeout:3500});
+  await page.clock.fastForward(20000);
+  await page.getByRole('button',{name:'Подтвердить перенос',exact:true}).click({timeout:1500});
+  await placed(page,'chat99104','folder:live-b');
+ });
  for(const opened of [false,true]) await scenario('Warm review stays actionable across the two-minute boundary, open='+opened,async page=>{
   await page.clock.install();
   await page.evaluate(opened=>{
