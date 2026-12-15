@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.40';
+	window.__ANITREC_RUNNING__ = '9.0.41';
 
-	const VER = '9.0.40';
+	const VER = '9.0.41';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -1603,6 +1603,11 @@
 		);
 	}
 
+	function _bxRestBatchClient() {
+		const topWin = _getSafeTopWindow();
+		return [window.BX?.rest, topWin?.BX?.rest, window.BX24, topWin?.BX24]
+			.find(ns => typeof ns?.callBatch === 'function');
+	}
 	async function _callBxRestPagesFast(requests, timeoutMs = 12000, options = {}) {
 		const jobs = Array.isArray(requests) ? requests.filter(job => job?.method) : [];
 		if (!jobs.length) return [];
@@ -1622,9 +1627,7 @@
 			}
 			return pages;
 		}
-		const topWin = _getSafeTopWindow();
-		const batchClient = [window.BX?.rest, topWin?.BX?.rest, window.BX24, topWin?.BX24]
-			.filter(Boolean).find(ns => typeof ns?.callBatch === 'function');
+		const batchClient = _bxRestBatchClient();
 		if (batchClient) {
 			try {
 				return await _scheduleBxRest('batch:' + [...new Set(jobs.map(job => job.method))].join('+'), jobs, () => new Promise((resolve, reject) => {
@@ -1677,7 +1680,7 @@
 			} catch (error) {
 				// A timeout may still be running on the server; a quota error already
 				// asks us to stop. Neither authorizes another copy of all nested reads.
-				if (error.batchTransportUnavailable !== true) throw error;
+				if (error.batchTransportUnavailable !== true || options.reviewList) throw error;
 				warn('Bitrix batch не поддерживается, используется ограниченный пул чтения', error?.message || error);
 			}
 		}
@@ -14324,7 +14327,7 @@ if (_presetChannel) {
 			const ready = visible.size || notices.size || (other?.scope === scope && other.visible.size);
 			const total = outstanding ? Math.max(sameRules ? last.total || 0 : 0,outstanding) : 0;
 			// A slow detail read or the last few rows must not hold the whole panel.
-			const collecting = listCount && outstanding * 50 > total && (!ready || (sameRules && last.collecting)) ? outstanding : 0;
+			const collecting = listCount && outstanding * 50 > total && (!ready || (sameRules && last.collecting && total <= 150)) ? outstanding : 0;
 			for (const id of checking) {
 				const item = visibleItems.get(id), key = _dialogAutomationRequestKey(scope,item);
 				const list = awaitingRefresh.has(id);
@@ -14524,11 +14527,27 @@ if (_presetChannel) {
 			return model.normalizeAutomationId(actual,true)===value;
 		});
 	}
-	function _readDialogAutomationList(ids, current, afterEdit = '') {
-		return _callBxRestPageWithTimeout('tasks.task.list',{
+	function _dialogAutomationListParams(ids) {
+		return {
 			filter:{ID:ids},order:{ID:'asc'},start:0,
 			select:['ID','TITLE','CHAT_ID','GROUP_ID','RESPONSIBLE_ID','CREATED_BY','ACCOMPLICES','AUDITORS','STATUS','PRIORITY','DEADLINE']
-		},12000,{isCurrent:current,afterEdit,liveEdit:!!afterEdit,reviewList:!afterEdit});
+		};
+	}
+	function _readDialogAutomationList(ids, current, afterEdit = '') {
+		return _callBxRestPageWithTimeout('tasks.task.list',_dialogAutomationListParams(ids),12000,
+			{isCurrent:current,afterEdit,liveEdit:!!afterEdit,reviewList:!afterEdit});
+	}
+	async function _readDialogAutomationPages(groups,current) {
+		if (groups.length===1) return Promise.allSettled([_readDialogAutomationList(groups[0],current)]);
+		const jobs=groups.map(ids=>({method:'tasks.task.list',params:_dialogAutomationListParams(ids)}));
+		try {
+			const pages=await _callBxRestPagesFast(jobs,12000,{isCurrent:current,reviewList:true});
+			return pages.map(value=>({status:'fulfilled',value}));
+		} catch (error) {
+			return groups.map((_,i)=>error.partialPages?.[i] ?
+				{status:'fulfilled',value:error.partialPages[i]} :
+				{status:'rejected',reason:error.partialErrors?.[i] || error});
+		}
 	}
 	function _scheduleDialogAutomationRefresh(scope, advanceTo = Infinity) {
 		const current = () => _isPenaExtensionEnabled() && scope && scope === _getDialogTimeIdentityScopeKey() &&
@@ -14553,14 +14572,15 @@ if (_presetChannel) {
 				_scheduleDialogAutomationRefresh(scope);
 				return;
 			}
-			// Share the existing two REST slots for a cold, multi-page review. Keep
-			// ordinary rechecks and priority renewals to a single list request.
 			const collection = _dialogAutomationCollection();
-			const batch=_dialogAutomationRefreshCandidates(scope,false,collection?.collecting > 50 ? 100 : 50);
+			// Bound a large review to two packets of seven 50-ID pages. Renewals
+			// without a backlog still use a single list request.
+			const bulk=collection?.listCount > 150 || collection?.awaitingRefresh.size > 150;
+			const batch=_dialogAutomationRefreshCandidates(scope,false,bulk ? 700 : collection?.listCount > 50 ? 100 : 50);
 			if (!batch.length) { _scheduleDialogAutomationRefresh(scope);return; }
 			_dialogAutomationRefreshing=scope;
 			const evidence={scope,revisions:new Map(_dialogAutomationTaskRevisions),readAt:Date.now(),changedIds:new Set()};
-			const requested=new Map(batch.map(entry=>[String(entry.item.taskId),entry]));
+			const entries=new Map(batch.map(entry=>[String(entry.item.taskId),entry]));
 			const firstAttempts = new Set(batch.filter(({key})=>!_dialogAutomationRefreshAttempts.has(key)).map(({key})=>key));
 			// Missing/inaccessible rows are not successful reads. Keep their last
 			// facts, and retry later without starving the remaining tasks.
@@ -14568,26 +14588,31 @@ if (_presetChannel) {
 				_dialogAutomationRefreshAttempts.set(key,Date.now()+60000);
 				_setDialogAutomationStep(_dialogAutomationListSteps,key,1);
 			}
-			try {
-				const ids = [...requested.keys()];
-				const groups = [ids.slice(0,50)];
-				if (ids.length > 50) groups.push(ids.slice(50));
-				const results = await Promise.allSettled(groups.map(group => _readDialogAutomationList(group,current)));
+			const ids=[...entries.keys()], pages=[];
+			for (let i=0;i<ids.length;i+=50) pages.push(ids.slice(i,i+50));
+			let pressure=false, detailBudget=5*Math.ceil(pages.length/2);
+			const consume=async (groups,results)=>{
 				if (!current()) return;
-				const failed = results.filter(result=>result.status==='rejected');
-				const limited = failed.find(result=>_isBxRestBatchPressureError(result.reason) || /OVERLOAD|SERVICE_UNAVAILABLE/i.test(result.reason?.code || ''));
-				if (limited || failed.length===groups.length) throw (limited || failed[0]).reason;
-				const received = [];
+				const received = [], requested=new Map();
 				for (const [index,result] of results.entries()) {
 					const group = new Set(groups[index]);
 					if (result.status==='rejected') {
-						for (const id of group) requested.delete(id);
+						const error=result.reason;
+						pressure ||= _isBxRestBatchPressureError(error) || /OVERLOAD|SERVICE_UNAVAILABLE/i.test(error?.code || '');
+						for (const id of group) {
+							const {key}=entries.get(id);
+							if (error?.code==='SUPERSEDED' || error?.code==='STALE_REQUEST') _dialogAutomationRefreshAttempts.delete(key);
+							else if (!pressure && firstAttempts.has(key) && _dialogAutomationReviewed.get('tasks')?.pending.has(id) &&
+								_isBxRestReadRetryable(error)) _dialogAutomationRefreshAttempts.set(key,Date.now()+5000);
+						}
 						continue;
 					}
+					for (const id of group) requested.set(id,entries.get(id));
 					for (const row of _extractDialogTaskCatalogRows(result.value?.data)) {
 						if (group.has(String(row?.ID ?? row?.id))) received.push(row);
 					}
 				}
+				if (!requested.size) return;
 				const accepted = new Map(), taskAliases = _dialogAutomationAliases();
 				const conflicts = new Set(), incomplete = new Set();
 				const model = window.__PENA_NATIVE_CATALOG__, user = _dialogAutomationUser(scope);
@@ -14636,6 +14661,7 @@ if (_presetChannel) {
 							_dialogAutomationTaskChatId(task,String(task.ID ?? task.id),'')))) {
 							_scheduleDialogAutomation();
 						}
+						if (bulk) _scheduleDialogAutomation(60);
 					}
 				};
 				// Publish complete list rows before waiting for individual cards.
@@ -14645,8 +14671,9 @@ if (_presetChannel) {
 					publishRows();
 					for (const [id,row] of held) if (row && (!needsStatus || model.taskAutomationSnapshot(row).status)) accepted.set(id,row);
 				}
-				let pressure = false;
-				if (missing.length) await _runDialogRecentJobs(missing.slice(0,5),async ([id,{key,item}])=>{
+				const details=missing.slice(0,Math.min(detailBudget,5*Math.ceil(groups.length/2)));
+				detailBudget-=details.length;
+				if (details.length && !pressure) await _runDialogRecentJobs(details,async ([id,{key,item}])=>{
 					const valid = () => current() && !pressure &&
 						(_dialogAutomationTaskRevisions.get(key)||0)===(evidence.revisions.get(key)||0);
 					if (!valid()) return;
@@ -14666,21 +14693,42 @@ if (_presetChannel) {
 				},2);
 				if (!current()) return;
 				publishRows();
-			} catch (error) {
-				if (error?.code === 'SUPERSEDED' || error?.code === 'STALE_REQUEST') {
-					for (const {key} of batch) _dialogAutomationRefreshAttempts.delete(key);
-				} else if (current()) {
-					const pressure = _isBxRestBatchPressureError(error) || /OVERLOAD|SERVICE_UNAVAILABLE/i.test(error?.code || '');
-					const urgent = _dialogAutomationReviewed.get('tasks')?.pending;
-					for (const {key,item} of pressure ? _dialogAutomationRefreshCandidates(scope) : batch) {
-						const retry = Date.now()+(!pressure && firstAttempts.has(key) && urgent?.has(String(item.taskId)) &&
-							_isBxRestReadRetryable(error) ? 5000 : 60000);
-						_dialogAutomationRefreshAttempts.set(key,retry);
-						_dialogAutomationReviewView?.rows.get(key)?.paint();
-					}
+			};
+			try {
+				if (!bulk) {
+					await consume(pages,await Promise.allSettled(pages.map(group=>_readDialogAutomationList(group,current))));
+				} else {
+					const size=_bxRestBatchClient() ? Math.ceil(pages.length/2) : 1;
+					const packets=[];
+					for (let i=0;i<pages.length;i+=size) packets.push(pages.slice(i,i+size));
+					const read=async groups=>{
+						if (pressure || !current()) return;
+						const results=await _readDialogAutomationPages(groups,current);
+						await consume(groups,results);
+						// A missing command is not an empty task list. Retry just that
+						// page once, never a denied command or a throttled packet.
+						if (groups.length>1) {
+							for (const [i,r] of results.entries()) {
+								if (r.reason?.code==='BATCH_PARTIAL_RESPONSE' || r.reason?.batchTransportUnavailable===true)
+									await read([groups[i]]);
+							}
+						}
+					};
+					await _runDialogRecentJobs(packets,async groups=>{
+						try { await read(groups); }
+						catch (error) { warn('Не удалось обработать список задач',error); }
+					},2);
 				}
+			} catch (error) {
+				warn('Не удалось проверить задачи',error);
 			} finally {
 				const cancelled = !current();
+				if (!cancelled && pressure) {
+					const retry=Date.now()+60000;
+					for (const {key,due} of _dialogAutomationRefreshCandidates(scope)) {
+						if (due<=Date.now() || _dialogAutomationRefreshAttempts.has(key)) _dialogAutomationRefreshAttempts.set(key,retry);
+					}
+				}
 				for (const {key} of batch) {
 					if (cancelled) _dialogAutomationRefreshAttempts.delete(key);
 					_setDialogAutomationStep(_dialogAutomationListSteps,key,null);

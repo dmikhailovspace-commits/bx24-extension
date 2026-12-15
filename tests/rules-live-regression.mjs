@@ -20,6 +20,7 @@ async function scenario(name,run){
   await page.waitForFunction(()=>window.liveRules&&window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
   await page.evaluate(()=>{
    window.liveTaskRecords={};window.liveRequests=[];window.liveHeld=[];window.liveListRequests=[];
+   delete window.BX24.callBatch;
    const original=BX.rest.callMethod;
    BX.rest.callMethod=function(method,params,callback){
     if(method==='tasks.task.list' && Array.isArray(params.filter?.ID)){
@@ -123,6 +124,59 @@ try{
   await page.waitForFunction(()=>liveRules.tickets('tasks').some(([id])=>id==='chat99075'),null,{timeout:2000});
   if(issue==='busy detail')await page.evaluate(()=>liveHeld.shift()());
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99075').folderId),'folder:live-a');
+ });
+ for(const issue of ['missing page','unsupported','denied','quota','edit'])await scenario('Large review batch: '+issue,async page=>{
+  await page.evaluate(issue=>{
+   liveConfigure(false);
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.filter(i=>i.taskId||i.id.startsWith('chat')).map(i=>i.id)));
+   for(let i=0;i<648;i++){
+    const id=String(940000+i);
+    items.push({id:'chat'+id,taskId:id,title:'Задача '+i,folderId:'folder:live-a',automationHandled:true});
+    liveTaskRecords[id]={id,chatId:id,title:'Задача '+i,createdBy:'7',status:[0,50,647].includes(i)?'5':'3'};
+   }
+   window.packets=[];
+   BX.rest.callBatch=(calls,callback)=>{
+    packets.push(Object.values(calls));
+    const response={};
+    for(const [key,{params}] of Object.entries(calls)){
+     const ids=params.filter.ID, tasks=ids.map(id=>structuredClone(liveTaskRecords[id]));
+     const targeted=ids.includes('940050');
+     if(targeted && issue==='missing page')continue;
+     const error=targeted && ({denied:'ACCESS_DENIED',quota:'QUERY_LIMIT_EXCEEDED'})[issue];
+     response[key]={error:()=>error?{error}:null,data:()=>({tasks})};
+    }
+    liveHeld.push(()=>callback(issue==='unsupported' ? {error:()=>({error:'BATCH_NOT_SUPPORTED'})} : response));
+   };
+   liveRules.save('tasks',items);liveRules.open();liveRules.schedule();
+  },issue);
+  await page.waitForFunction(()=>liveHeld.length===2,null,{timeout:3500});
+  const packets=await page.evaluate(()=>window.packets);
+  assert.deepEqual(packets.map(p=>p.length),[7,6]);
+  const calls=packets.flat();
+  assert.ok(calls.every(({method,params})=>method==='tasks.task.list' && params.filter.ID.length<=50 && params.select.includes('ACCOMPLICES')));
+  const ids=calls.flatMap(c=>c.params.filter.ID);
+  assert.equal(ids.length,648);
+  assert.equal(new Set(ids).size,648);
+  await page.evaluate(()=>liveHeld.pop()());
+  const buttons=page.locator('.pena-automation-tickets').getByRole('button',{name:'Подтвердить перенос',exact:true});
+  await buttons.first().waitFor({timeout:1500});
+  assert.equal(await buttons.count(),1);
+  await page.evaluate(issue=>{
+   if(issue==='edit'){liveTaskRecords['940050'].status='3';liveEmit('940050',{STATUS:'3'});}
+   liveHeld.shift()();
+  },issue);
+  await page.waitForFunction(()=>!document.querySelector('.pena-review-remaining')&&liveRules.tickets('tasks').length>=2,null,{timeout:4300});
+  await page.waitForTimeout(150);
+  assert.equal(await buttons.count(),['missing page','unsupported'].includes(issue)?3:2);
+  const reads=await page.evaluate(()=>[liveListRequests,liveRequests]);
+  if(issue==='unsupported'){
+   assert.equal(reads[0].length,13);
+   assert.deepEqual(reads[0].flat().sort(),ids.sort());
+   assert.deepEqual(reads[1],[]);
+   return;
+  }
+  assert.deepEqual(reads,issue==='missing page'?[[calls[1].params.filter.ID],[]]:issue==='edit'?[[],['940050']]:[[],[]]);
  });
  for(const issue of ['missing status','omitted row'])await scenario('647 of 648 releases the list despite '+issue,async page=>{
   await page.evaluate(issue=>{
