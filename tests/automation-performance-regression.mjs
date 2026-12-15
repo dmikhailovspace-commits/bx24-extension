@@ -136,9 +136,16 @@ try{
   await panel.getByRole('tab',{name:'Пересортировка',exact:true}).click();
   assert.equal(await panel.locator('.pena-automation-ticket-heading input').count(),selectionSize);
   await panel.getByRole('checkbox',{name:'Выбрать всё',exact:true}).check();
+  if (!process.env.PENA_PERF_SOURCE) await page.evaluate(()=>{
+   const meta=perfApi.get(reviewedIds[0]);
+   window.renewedAt=meta.taskCatalogFetchedAt=Date.now();
+  });
   await panel.getByRole('button',{name:'Подтвердить всё',exact:true}).click();
   await page.waitForFunction(()=>reviewedIds.every(id=>perfApi.items('tasks').find(item=>item.id===id)?.folderId==='folder:perf-a')&&!document.querySelector('.pena-automation-tickets[aria-busy]'));
   assert.equal(await panel.locator('.pena-automation-ticket-heading input').count(),0);
+  if (!process.env.PENA_PERF_SOURCE) assert.ok(await page.evaluate(()=>
+   JSON.parse(localStorage.getItem(perfApi.key('tasks')+'.review')).records[reviewedIds[0]].participation.at>=renewedAt
+  ),'Confirmation persists the renewed participation timestamp');
  });
  if (count === 4000 && selectionSize === 48) {
   const confirm = phases.find(sample => sample.name === 'confirm-transfers');

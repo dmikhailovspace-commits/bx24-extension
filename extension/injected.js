@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.38';
+	window.__ANITREC_RUNNING__ = '9.0.39';
 
-	const VER = '9.0.38';
+	const VER = '9.0.39';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -14054,7 +14054,7 @@ if (_presetChannel) {
 			return evaluated;
 		};
 	}
-	function _applyDialogAutomation(mode, items, previewRules = null, unresolved = null, persist = false) {
+	function _applyDialogAutomation(mode, items, previewRules = null, unresolved = null, persist = false, renewals = null) {
 		if (!_isPenaExtensionEnabled()) return 0;
 		const scope = _getDialogTimeIdentityScopeKey();
 		const model = window.__PENA_NATIVE_CATALOG__;
@@ -14184,7 +14184,12 @@ if (_presetChannel) {
 				if (!previewRules && taskId && member !== undefined) {
 					const previous = record?.participation;
 					if (previous?.member === member) {
-						if (at > previous.at) previous.at = at;
+						// Confirmation writes the same journal synchronously. Fold only
+						// timestamp renewals into that write, never a membership change.
+						if (at > previous.at) {
+							if (renewals) renewals.set(item.id,{taskId,member,at});
+							else previous.at = at;
+						}
 					} else {
 						record ||= reviews[item.id] = {};
 						record.participation = {taskId,member,at};
@@ -15066,13 +15071,18 @@ if (_presetChannel) {
 				throw new Error('Catalog changed in another tab');
 			}
 			const items = _getDialogControlItemsForMode(ticketMode);
-			_applyDialogAutomation(ticketMode, items, null, null, true);
+			const renewals = new Map();
+			_applyDialogAutomation(ticketMode, items, null, null, true, renewals);
 			const scope = _getDialogTimeIdentityScopeKey();
 			const modeKey = _dialogAutomationKey(ticketMode), reviewKey = modeKey+'.review';
 			const before = localStorage.getItem(reviewKey);
 			if (!before || _dialogAutomationStorageErrors.has(modeKey)) return 0;
 			const lockKey = modeKey+'.locks', beforeLocks = localStorage.getItem(lockKey);
 			const state = JSON.parse(before), locks = _dialogAutomationLocks(ticketMode);
+			for (const [id,fresh] of renewals) {
+				const prior = state.records?.[id]?.participation;
+				if (prior?.taskId === fresh.taskId && prior.member === fresh.member && fresh.at > prior.at) prior.at = fresh.at;
+			}
 			const byId = new Map(items.map(item => [item.id,item]));
 			const folders = new Set(items.filter(_isDialogControlFolder).map(item => item.id));
 			const rules = _readDialogAutomation(ticketMode);
