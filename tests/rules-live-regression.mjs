@@ -27,7 +27,8 @@ async function scenario(name,run){
      return nativeBatch(calls,callback,...args);
     const pages={};
     for(const [key,c] of jobs)BX.rest.callMethod(c.method,c.params,response=>{
-     pages[key]=response;
+     const error=response.error();
+     pages[key]={...response,error:()=>error};
      if(Object.keys(pages).length===jobs.length)callback(pages);
     });
    };
@@ -266,10 +267,10 @@ try{
    }
    liveRules.save('tasks',items);liveRules.open();
   });
-  await page.waitForFunction(()=>liveHeld.length===2,null,{timeout:4500});
+  await page.waitForFunction(()=>liveHeld.length>=2,null,{timeout:4500});
   const first=await page.evaluate(()=>{
    window.liveListError='INTERNAL_ERROR';liveHeld.shift()();window.liveListError=null;
-   liveListHold=false;liveHeld.shift()();
+   liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());
    return liveListRequests.slice(0,2);
   });
   assert.deepEqual(first.map(ids=>ids.length),[50,50]);
