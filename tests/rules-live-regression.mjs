@@ -618,6 +618,35 @@ try{
   await placed(page,'chat99064','folder:live-b');
  });
 
+ for(const outcome of ['both slow','new revision','newer denial'])await scenario('Stalled dialogs: delayed card and '+outcome,async page=>{
+  await page.waitForTimeout(500);
+  await page.clock.install();
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   liveSeed('chat88315','88315');
+   const row=liveTaskRecords['88315']={id:'88315',chatId:'88315',title:'Live task',createdBy:'7',status:'3'};
+   liveRules.prime([row],0);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   window.liveHold=window.liveListHold=true;
+   row.status='5';liveEmit('88315',{STATUS:'5'});
+  });
+  await page.clock.runFor(7100);
+  assert.equal(await page.evaluate(()=>liveHeld.length),2);
+  assert.equal(await page.evaluate(()=>liveRules.tickets('tasks').length),0);
+  await page.evaluate(outcome=>{
+   if(outcome==='new revision'){liveTaskRecords['88315'].status='3';liveEmit('88315',{STATUS:'3'});}
+   if(outcome==='newer denial'){window.liveListError='ACCESS_DENIED';liveHeld.pop()();window.liveListError=null;}
+  },outcome);
+  await page.clock.runFor(1200);
+  await page.evaluate(()=>liveHeld.shift()());
+  await page.clock.runFor(250);
+  const expected=outcome==='both slow'?1:0;
+  assert.equal(await page.evaluate(()=>liveRules.tickets('tasks').length),expected);
+  await page.evaluate(()=>{if(liveListRequests.length && liveRequests.length===1)liveHeld[0]?.();});
+  await page.clock.runFor(200);
+  assert.equal(await page.evaluate(()=>liveRules.tickets('tasks').length),expected);
+ });
  await scenario('Stalled dialogs: a missing list callback never covers a healthy page',async page=>{
   await page.waitForTimeout(500);
   await page.clock.install();

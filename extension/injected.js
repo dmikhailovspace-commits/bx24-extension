@@ -13329,7 +13329,7 @@ if (_presetChannel) {
 	const _dialogAutomationExpected = new Map();
 	const _dialogAutomationAttempts = new Map();
 	const _dialogAutomationRetryDelays = new Map();
-	const _dialogAutomationListFallback = new Set();
+	const _dialogAutomationListFallback = new Map();
 	const _dialogAutomationStorageErrors = new Map();
 	const _dialogAutomationDirtyTasks = new Map();
 	const _dialogAutomationReviewed = new Map();
@@ -14904,7 +14904,9 @@ if (_presetChannel) {
 			if (!candidates.size) return;
 		}
 		const current = () => _isPenaExtensionEnabled() && scope === _getDialogTimeIdentityScopeKey() && !document.hidden && navigator.onLine!==false;
-		const readAt = Date.now();
+		const single = candidates.size===1 ? candidates.values().next().value : null;
+		const first = single && _dialogAutomationListFallback.get(single.key);
+		let readAt = Date.now();
 		const revisions = new Map();
 		for (const {key,revision} of candidates.values()) {
 			_dialogAutomationListFallback.delete(key);
@@ -14912,7 +14914,26 @@ if (_presetChannel) {
 			_setDialogAutomationStep(_dialogAutomationDetailSteps,key,1);
 		}
 		try {
-			const page = await _readDialogAutomationList([...candidates.keys()],current,[...revisions.values()].join(','));
+			const list = _readDialogAutomationList([...candidates.keys()],current,[...revisions.values()].join(','));
+			// Free the queue slot at 4 s, but keep the original read eligible
+			// within its normal 12 s window. Only one answer can win. A newer
+			// list reply (including an omission) permanently fences the old one.
+			let response = list;
+			if (first?.pendingRead && first.revision===single.revision && readAt-first.readAt<12000) {
+				const card=first.pendingRead.then(reply=>{
+					if (!current() || Date.now()-first.readAt>=12000) return list;
+					const task=_extractTaskRecordFromData(reply?.data);
+					const id=String(single.item.taskId);
+					if (_dialogAutomationTaskChatId(task,id,'')!==single.item.id) return list;
+					const model=window.__PENA_NATIVE_CATALOG__, facts=model.taskAutomationSnapshot(task);
+					if (!facts.status || model.taskParticipation(facts,_dialogAutomationUser(scope))===null ||
+						!_matchesDialogAutomationEdit(single.key,facts)) return list;
+					return {data:[task],originalReadAt:first.readAt};
+				},()=>list);
+				response=Promise.race([list,card]);
+			}
+			const page=await response;
+			if (page.originalReadAt) readAt=page.originalReadAt;
 			if (!current()) return;
 			const rows = new Map(), model = window.__PENA_NATIVE_CATALOG__, user = _dialogAutomationUser(scope);
 			const currentAliases = _dialogAutomationAliases();
@@ -15092,6 +15113,7 @@ if (_presetChannel) {
 					_dialogAutomationAttempts.set(key, Date.now());
 					const timeoutMs = _dialogAutomationRetryDelays.has(key) ? 12000 : _DIALOG_AUTOMATION_READ_MS;
 					const expectation = _dialogAutomationExpected.get(key);
+					let readAt;
 					let revision = _dialogAutomationTaskRevisions.get(key);
 					try {
 						const current = ()=>_isPenaExtensionEnabled() && scope===_getDialogTimeIdentityScopeKey() && !document.hidden && navigator.onLine!==false;
@@ -15107,7 +15129,7 @@ if (_presetChannel) {
 						}
 						const taskKey = scope+':'+taskId;
 						revision = _dialogAutomationTaskRevisions.get(taskKey);
-						const readAt = Date.now();
+						readAt = Date.now();
 						_setDialogAutomationStep(_dialogAutomationDetailSteps,key,1);
 						const liveEdit = _dialogAutomationDirtyTasks.has(taskKey);
 						const data = await _callBxRestMethod('tasks.task.get', {taskId}, {timeoutMs,isCurrent:current,reviewRead:true,liveEdit,afterEdit:liveEdit ? revision : ''});
@@ -15144,7 +15166,9 @@ if (_presetChannel) {
 						}
 						_dialogAutomationAttempts.set(key,Date.now());
 						const previous = _dialogAutomationRetryDelays.get(key);
-						if (error?.localTimeout && item.taskId && _dialogAutomationDirtyTasks.has(key)) _dialogAutomationListFallback.add(key);
+						if (error?.localTimeout && item.taskId && _dialogAutomationDirtyTasks.has(key)) {
+							_dialogAutomationListFallback.set(key,{pendingRead:error.pendingRead,readAt,revision});
+						}
 						_dialogAutomationRetryDelays.set(key,error?.localTimeout ? Math.min(60000,(previous||500)*4) : Math.min(300000,(previous||30000)*2));
 					} finally {
 						if (!_isPenaExtensionEnabled() || scope!==_getDialogTimeIdentityScopeKey() || document.hidden || navigator.onLine===false) _dialogAutomationAttempts.delete(key);

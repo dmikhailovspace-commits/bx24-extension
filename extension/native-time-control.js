@@ -1021,8 +1021,13 @@
 				if (error) job.reject(error); else job.resolve(value);
 				pump();
 			};
-			const timer = setTimeout(() => finish(Object.assign(new Error(`${job.method}: превышено время ожидания`), { code: 'TIMEOUT', localTimeout:true })), job.timeoutMs || timeoutMs);
-			Promise.resolve().then(job.run).then(value => finish(null, value), error => finish(error));
+			const request = Promise.resolve().then(job.run);
+			const timer = setTimeout(() => {
+				const error = Object.assign(new Error(`${job.method}: превышено время ожидания`), {code:'TIMEOUT',localTimeout:true});
+				if (job.reviewRead && job.liveEdit && job.method==='tasks.task.get') error.pendingRead=request;
+				finish(error);
+			}, job.timeoutMs || timeoutMs);
+			request.then(value => finish(null, value), error => finish(error));
 			pump();
 		};
 		return {
