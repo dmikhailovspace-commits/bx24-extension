@@ -707,7 +707,7 @@
 				}
 				if (item.type !== 'folder' && x.awaitingFirstRule !== undefined) {
 					if (typeof x.awaitingFirstRule !== 'boolean') fail();
-					item.awaitingFirstRule = x.awaitingFirstRule;
+					if (!item.folderId) item.awaitingFirstRule = x.awaitingFirstRule;
 				}
 				// Ordinary chat records carry taskId: '' in the shared runtime.
 				if (x.taskId != null && x.taskId !== '') { item.taskId=String(x.taskId); if (!/^[1-9]\d*$/.test(item.taskId)) fail(); }

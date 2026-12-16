@@ -196,19 +196,21 @@ try{
   await page.evaluate(()=>{const items=previewRace.items('tasks');items.find(x=>x.id===duplicateId).folderId='folder:test';previewRace.save('tasks',items);document.dispatchEvent(new Event('pena-automation-review-changed'));});
   await page.waitForFunction(()=>!document.querySelector('.pena-automation-ticket:not(.pena-automation-locked)'));
  });
- await phase('Preview accounts for automatic confirmation when matching an already filed dialog',async page=>{
-  await page.evaluate(()=>{
+ for(const auto of [false,true])await phase('Preview respects review for a previously filed dialog, auto='+auto,async page=>{
+  await page.evaluate(auto=>{
    const api=previewRace,items=api.items('tasks'),item=items.find(x=>x.taskId);
-   items.push({id:'folder:manual',type:'folder',title:'Ручная'});item.folderId='folder:manual';api.save('tasks',items);
-   localStorage.setItem(api.key('tasks'),JSON.stringify({version:1,rules:[],autoAcceptTransfers:true,excludedIds:[]}));
+   items.push({id:'folder:manual',type:'folder',title:'Ручная'});item.folderId='folder:manual';item.awaitingFirstRule=true;api.save('tasks',items);
+   localStorage.setItem(api.key('tasks'),JSON.stringify({version:1,rules:[],autoAcceptTransfers:auto,excludedIds:[]}));
    api.receive(String(item.taskId),{TITLE:'QA automatic transfer'});
-  });
+  },auto);
   await page.evaluate(()=>previewRace.open());
   await page.getByRole('button',{name:'Добавить правило',exact:true}).click();
   await page.getByLabel('Поле условия').selectOption('title');
   await page.getByLabel('Значение условия').fill('QA automatic transfer');
   await page.getByLabel('Папка назначения').selectOption('folder:test');
-  assert.match(await check(page),/Будут перенесены автоматически: [1-9]/);
+  const text=await check(page);
+  assert.match(text,auto?/Будут перенесены автоматически: 1\./:/Требуют подтверждения переноса: 1\./);
+  assert.doesNotMatch(text,/Впервые подошло правило/);
  });
  await phase('One explicit distribution recovers legacy import flags after a read-only preview',async page=>{
   await page.evaluate(()=>{

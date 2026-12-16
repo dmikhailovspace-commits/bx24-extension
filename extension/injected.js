@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.46';
+	window.__ANITREC_RUNNING__ = '9.0.47';
 
-	const VER = '9.0.46';
+	const VER = '9.0.47';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -14343,7 +14343,9 @@ if (_presetChannel) {
 				}
 				const record = _dialogAutomationReview(previous,factsSig,decision,item.folderId || '',facts.title || item.title || item.id,rules);
 				reviews[item.id] = record;
-				if ((item.awaitingFirstRule && target) || (record.ticket && config.autoAcceptTransfers === true)){
+				// Older versions also marked manually filed dialogs as awaiting a first rule.
+				// Only an unfiled dialog can receive an initial assignment without review.
+				if ((!item.folderId && item.awaitingFirstRule && target) || (record.ticket && config.autoAcceptTransfers === true)){
 					// Only an up-to-date proposal reaches here. Unknown task facts,
 					// permanent exceptions and dismissed proposals were filtered above.
 					placements.push({item,target,ruleId:decision?.ruleId||''});
@@ -15307,7 +15309,7 @@ if (_presetChannel) {
 			['3. Новые и существующие диалоги','Новые диалоги без папки распределяются автоматически. Чтобы при сохранении охватить и прежние диалоги без папки, включите «Распределить уже существующие диалоги». Конфликт с размещением в папке появится в «Пересортировке».'],
 			['4. Если задача изменилась','Изменение исполнителя, проекта, статуса, названия или срока запускает новую проверку. Пропущенные события подхватывает фоновая сверка. Она работает при включённом расширении, открытой видимой вкладке Bitrix и наличии сети; большой список проверяется порциями, поэтому результат может появиться не сразу. Неизменившиеся данные не требуют повторного переноса.'],
 			['5. Подтвердите перенос','Если нужна другая папка, откройте «Пересортировку» и подтвердите предложение. Когда ранее подходившее правило перестало подходить, может появиться предложение убрать диалог из папки. Пока вы не подтвердили, он остаётся на месте. Автоматическое подтверждение включается отдельно для задач и чатов.'],
-			['Ручной перенос','Если диалог подходит под правило, при ручном переносе вы увидите его название и папку. Подтвердите перенос, чтобы добавить диалог в исключения. Если подходящих правил пока нет, диалог переместится сразу. Когда появится первое совпадение, сортировщик перенесёт его в папку по правилу.'],
+			['Ручной перенос','Если диалог подходит под правило, при ручном переносе вы увидите его название и папку. Подтвердите перенос, чтобы добавить диалог в исключения. Если подходящих правил пока нет, диалог переместится сразу. Когда правило впервые предложит другую папку, перенос появится в "Пересортировке", если автоматическое подтверждение выключено.'],
 			['6. Пропуск и исключения','«Пропустить» закрывает одно предложение до изменения его условий. Исключение запрещает дальнейшие автоматические переносы этого диалога. Чтобы вернуть его в сортировку, откройте «Исключения» и нажмите «Снова предлагать переносы».'],
 			['Пример: сменился исполнитель','Задача лежит в вашей папке, а исполнителем стала Яна. Если первое подходящее правило ведёт в папку Яны, появится предложение перенести задачу туда. При выключенном автоматическом подтверждении нужно принять предложение. Если данных пока не хватает, расширение сначала уточнит их.']
 		]){const section=node('section',null,info);node('h4',title,section);node('p',text,section);}
@@ -15488,6 +15490,7 @@ if (_presetChannel) {
 				if (decision?.pending || (decision?.folderId || '') !== ticket.to) { _scheduleDialogAutomation(); continue; }
 				if (accept) {
 					const moved = {...item,folderId:ticket.to,automationHandled:true,automationRuleId:ticket.ruleId};
+					delete moved.awaitingFirstRule;
 					if (ticket.to) moved.segmentId = byId.get(ticket.to).segmentId || '';
 					delete moved.column; delete moved.columnIndex;
 					updates.set(id,moved);
@@ -16171,7 +16174,7 @@ if (_presetChannel) {
 				const record = _dialogAutomationReview(records[item.id],factsSig,decision,item.folderId || '',facts.title,rules);
 				if (!decision?.folderId && !record.ticket && !record.dismissedSig) continue;
 				if(locked.has(item.id))protectedCount++;
-				else if(item.awaitingFirstRule && decision?.folderId && item.folderId!==decision.folderId)firstAssignments++;
+				else if(!item.folderId && item.awaitingFirstRule && decision?.folderId)firstAssignments++;
 				else if(record.ticket)confirm++;
 				else if(decision?.folderId && item.folderId===decision.folderId)unchanged++;
 				else if(record.dismissedSig)skipped++;
@@ -16588,7 +16591,7 @@ if (_presetChannel) {
 			const locks=_dialogAutomationLocks(mode), matched=new Set(matches.map(match=>match.id));
 			for (const item of moved) {
 				if (matched.has(item.id)) locks.add(item.id);
-				if (locks.has(item.id)) delete item.awaitingFirstRule;
+				if (item.folderId || locks.has(item.id)) delete item.awaitingFirstRule;
 				else item.awaitingFirstRule=true;
 			}
 			const next=JSON.stringify(draft), entries=[[itemKey,next]];
@@ -16905,6 +16908,7 @@ if (_presetChannel) {
 		const folderColumn = _getDialogControlRootColumn(folder, items);
 		items.forEach(item => {
 			if (!_isDialogControlFolder(item) && String(item.folderId || '') === id) {
+				delete item.awaitingFirstRule;
 				delete item.folderId;
 				item.column = folderColumn;
 			}

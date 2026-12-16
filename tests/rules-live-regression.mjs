@@ -6,6 +6,7 @@ import {startHarnessServer} from './lib/harness-server.mjs';
 const source=readFileSync(process.env.PENA_RULES_SOURCE || 'extension/injected.js','utf8');
 const injected=source.replace('\tasync function boot() {',`\tasync function boot() {
  window.liveRules={items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,
+ move:_moveDialogControlItemsToFolder,removeFolder:_removeDialogControlFolder,
  seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),get:_getDialogRecentMeta,
  apply:_applyDialogAutomation,open:_openDialogAutomation,read:id=>_callBxRestMethod('tasks.task.get',{taskId:id}),
  prime:(rows,age)=>_mergeDialogTaskCatalogRows(rows,{scope:_getDialogTimeIdentityScopeKey(),readAt:Date.now()-age,revisions:new Map()}),
@@ -76,6 +77,55 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
+ for(const action of ['confirm','skip','auto'])await scenario('First status match after manual filing: '+action,async page=>{
+  const folder=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks')).find(x=>x.id==='chat99115').folderId);
+  const moved=await page.evaluate(auto=>{
+   liveConfigure(auto);
+   const key=liveRules.key('tasks'),config=JSON.parse(localStorage.getItem(key));
+   config.rules.shift();
+   localStorage.setItem(key,JSON.stringify(config));
+   const task=liveTaskRecords['88115']={id:'88115',chatId:'99115',title:'Live task',createdBy:'7',status:'3'};
+   liveSeed('chat99115',task.id);
+   const items=liveRules.items('tasks');
+   items.find(x=>x.id==='chat99115').folderId='';
+   liveRules.save('tasks',items);
+   liveRules.prime([task],0);
+   return liveRules.move(['chat99115'],'folder:live-a');
+  },action==='auto');
+  assert.equal(moved,true);
+  assert.equal(await folder(),'folder:live-a');
+  await page.evaluate(()=>{liveTaskRecords['88115'].status='5';liveEmit('88115',{STATUS:'5'});});
+  await page.waitForFunction(()=>liveRules.items('tasks').find(x=>x.id==='chat99115').folderId==='folder:live-b'||
+   liveRules.tickets('tasks').some(([id])=>id==='chat99115'),null,{timeout:5000});
+  if(action==='auto'){
+   assert.equal(await folder(),'folder:live-b');
+   assert.equal(await page.evaluate(()=>liveRules.tickets('tasks').length),0);
+   return;
+  }
+  assert.equal(await folder(),'folder:live-a');
+  await page.evaluate(()=>liveRules.open());
+  const card=page.locator('.pena-automation-ticket').filter({hasText:'№88115'});
+  await card.getByRole('button',{name:action==='skip'?'Пропустить':'Подтвердить перенос',exact:true}).click({timeout:3000});
+  await card.waitFor({state:'detached',timeout:3000});
+  await page.evaluate(()=>liveRules.apply('tasks',liveRules.items('tasks'),null,null,true));
+  assert.equal(await folder(),action==='skip'?'folder:live-a':'folder:live-b');
+  assert.equal(await page.evaluate(()=>liveRules.tickets('tasks').length),0);
+ });
+ await scenario('First status match after removal of a legacy manual folder',async page=>{
+  const state=await page.evaluate(()=>{
+   liveConfigure(false);
+   liveSeed('chat99116','88116');
+   const items=liveRules.items('tasks');
+   items.find(x=>x.id==='chat99116').awaitingFirstRule=true;
+   liveRules.save('tasks',items);
+   const removed=liveRules.removeFolder('folder:live-a');
+   liveRules.prime([{id:'88116',chatId:'99116',title:'Live task',createdBy:'7',status:'5'}],0);
+   liveRules.apply('tasks',liveRules.items('tasks'),null,null,true);
+   const item=JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks')).find(x=>x.id==='chat99116');
+   return [removed,item.folderId||'',item.automationHandled,!!item.awaitingFirstRule,liveRules.tickets('tasks').length];
+  });
+  assert.deepEqual(state,[true,'',true,false,0]);
+ });
  await scenario('Indicator distinguishes a held proposal from a confirmed one',async page=>{
   const states=await page.evaluate(()=>{
    liveConfigure(false);

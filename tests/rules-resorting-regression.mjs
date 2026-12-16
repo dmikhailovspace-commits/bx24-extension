@@ -107,13 +107,24 @@ check('Manual mode creates a proposal; enabling auto accepts it once and updates
  const f=fixture();assert.equal(f.apply(),0);assert.equal(f.tickets().length,1);assert.equal(f.item.folderId,'folder:a');
  f.config(true);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');assert.equal(f.item.segmentId,'group:b');assert.equal(f.tickets().length,0);assert.equal(f.apply(),0);
 });
-check('A manual placement without a match follows its first future rule, even from a folder',()=>{
- const f=fixture();f.item.awaitingFirstRule=true;f.config(false,[]);assert.equal(f.apply(),0);
- assert.equal(f.item.folderId,'folder:a');f.config();
- assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
- assert.equal(f.item.awaitingFirstRule,undefined);assert.equal(f.tickets().length,0);
- assert.equal(f.apply(),0);
-});
+for(const mode of ['tasks','chats']){
+ check(mode+': a legacy first-match flag cannot bypass review or a skip in a folder',()=>{
+  const f=fixture(mode);f.item.awaitingFirstRule=true;f.config(false,[]);assert.equal(f.apply(),0);
+  f.config();assert.equal(f.apply(),0);assert.equal(f.tickets().length,1);
+  const state=JSON.parse(f.storage.get(f.key+'.review')),record=state.records.chat1;
+  record.dismissedSig=record.ticket.signature;record.ticket=null;
+  f.storage.set(f.key+'.review',JSON.stringify(state));
+  for(const auto of [false,true]){
+   f.config(auto);assert.equal(f.apply(),0);assert.equal(f.tickets().length,0);assert.equal(f.item.folderId,'folder:a');
+  }
+ });
+ check(mode+': an unfiled manual placement still follows its first rule exactly once',()=>{
+  const f=fixture(mode);Object.assign(f.item,{folderId:'',automationHandled:true,awaitingFirstRule:true});
+  assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
+  assert.equal(f.item.awaitingFirstRule,undefined);assert.equal(f.tickets().length,0);
+  assert.equal(f.apply(),0);
+ });
+}
 check('A withdrawn proposal cannot remove a dialog from its unrelated current folder',()=>{
  for (const skip of [false,true]) {
   const f=fixture();f.apply();

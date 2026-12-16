@@ -57,7 +57,7 @@ try{
   const saved=await page.evaluate(({key,mode})=>({items:JSON.parse(localStorage.getItem('pena.dialogControl.v1.'+mode)),locks:JSON.parse(localStorage.getItem(key+'.locks'))}),{key:newKey,mode});
   assert.deepEqual(saved.locks,['chat5']);
   for(const id of ['chat5','chat77'])assert.equal(saved.items.find(x=>x.id===id).folderId,'folder:test');
-  assert.equal(saved.items.find(x=>x.id==='chat77').awaitingFirstRule,true);
+  assert.equal(saved.items.find(x=>x.id==='chat77').awaitingFirstRule,undefined);
   results.push({mode,case:'Mixed move rechecks priority and excludes only the matching dialog',passed:true});
   assert.deepEqual(errors,[]);await page.close();
  }
