@@ -72,7 +72,7 @@ async function scenario(name,run){
    liveConfigure();
   });
   await run(page);assert.deepEqual(errors,[]);results.push({name,passed:true});
- }catch(error){results.push({name,passed:false,error:String(error.stack),state:await page.evaluate(()=>({requests:window.liveRequests,items:window.liveRules?.items('tasks').filter(x=>/^chat99/.test(x.id)).map(x=>({...x,meta:liveRules.get(x.id)}))})).catch(()=>null)});}finally{await page.close();console.log(JSON.stringify(results.at(-1)));}
+ }catch(error){results.push({name,passed:false,error:String(error.stack),errors:errors.slice(0,3),state:await page.evaluate(()=>({requests:window.liveRequests,lists:window.liveListRequests?.slice(-2),items:window.liveRules?.items('tasks').filter(x=>/^chat99/.test(x.id)).map(x=>({...x,meta:liveRules.get(x.id)}))})).catch(()=>null)});}finally{await page.close();console.log(JSON.stringify(results.at(-1)));}
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
@@ -618,6 +618,92 @@ try{
   await placed(page,'chat99064','folder:live-b');
  });
 
+ await scenario('Stalled dialogs: a missing list callback never covers a healthy page',async page=>{
+  await page.waitForTimeout(500);
+  await page.clock.install();
+  await page.evaluate(()=>{
+   liveConfigure(false);
+   const items=liveRules.items('tasks');
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.map(i=>i.id)));
+   for(let i=0;i<60;i++){
+    const id=String(88315+i);
+    items.push({id:'chat'+id,taskId:id,title:'Live task',folderId:'folder:live-a',automationHandled:true});
+    liveTaskRecords[id]={id,chatId:id,title:'Live task',createdBy:'7',status:'5'};
+   }
+   liveRules.save('tasks',items);
+   const read=BX.rest.callMethod;
+   BX.rest.callMethod=function(m,p,cb){
+    window.liveListHold=m==='tasks.task.list' && !!p.filter?.ID?.includes('88315') && !window.recovered;
+    return read.call(this,m,p,cb);
+   };
+   liveRules.open();
+  });
+  const panel=page.locator('.pena-automation-tickets');
+  const ready=()=>panel.getByRole('button',{name:'Подтвердить перенос',exact:true}).count();
+  await page.clock.runFor(1400);
+  assert.equal(await ready(),10);
+  await page.clock.runFor(2200);
+  assert.equal(await ready(),10);
+  assert.equal(await panel.locator('progress:visible,.pena-review-remaining').count(),0);
+  await page.evaluate(()=>{window.recovered=true;liveTaskRecords['88315'].status='3';});
+  await page.clock.runFor(6200);
+  await page.evaluate(()=>liveHeld.splice(0).forEach(cb=>cb()));
+  await page.clock.runFor(350);
+  assert.equal(await ready(),59);
+  assert.doesNotMatch(await panel.innerText(),/88315|проверим в фоне/i);
+ });
+ for(const auto of [false,true])await scenario('Stalled dialogs: independent edits '+auto,async page=>{
+  await page.waitForTimeout(500);
+  await page.clock.install();
+  await page.evaluate(auto=>{
+   liveConfigure(auto);
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   for(const id of ['88315','88316','88317','88318']){
+    liveSeed('chat'+id,id);
+    liveTaskRecords[id]={id,chatId:id,title:'Live task',createdBy:'7',status:'3'};
+   }
+   liveRules.prime(Object.values(liveTaskRecords),0);
+   const read=BX.rest.callMethod;
+   BX.rest.callMethod=function(m,p,cb){
+    if(m==='tasks.task.list' && p.filter?.ID?.includes('88315') && !window.recovered){
+     liveListRequests.push(p.filter.ID);
+     cb({error:()=>null,data:()=>({tasks:[]})});return;
+    }
+    window.liveHold=m==='tasks.task.get' && ['88315','88317'].includes(p.taskId) && !window.recovered;
+    return read.call(this,m,p,cb);
+   };
+   window.change=id=>{liveTaskRecords[id].status='5';liveEmit(id,{STATUS:'5'});};
+   liveRules.apply('tasks',liveRules.items('tasks'));liveRules.open();
+   document.querySelectorAll('.pena-automation-panel [role=tab]')[1].click();
+   change('88315');change('88316');
+  },auto);
+  await page.clock.runFor(400);
+  await page.evaluate(()=>change('88317'));
+  await page.clock.runFor(450);
+  await page.evaluate(()=>change('88318'));
+  for(let i=0;i<6;i++){
+   await page.evaluate(()=>change('88315'));
+   await page.clock.runFor(800);
+  }
+  assert.deepEqual(await page.evaluate(()=>[...new Set(liveRequests)].sort()),['88315','88316','88317','88318']);
+  const panel=page.locator('.pena-automation-tickets');
+  assert.doesNotMatch(await panel.innerText(),/Ещё проверяем|Задач на проверке/);
+  assert.equal(await panel.locator('progress:visible').count(),0);
+  assert.equal(await panel.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),auto?0:2);
+  const positions=()=>page.evaluate(()=>['88315','88316','88317','88318'].map(id=>liveRules.items('tasks').find(x=>x.id==='chat'+id).folderId.slice(-1)));
+  assert.deepEqual(await positions(),auto?['a','b','a','b']:['a','a','a','a']);
+  await page.clock.runFor(1300);
+  assert.ok(await page.evaluate(()=>liveListRequests.some(ids=>ids.includes('88317'))));
+  assert.deepEqual(await positions(),auto?['a','b','b','b']:['a','a','a','a']);
+  assert.equal(await panel.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),auto?0:3);
+  await page.evaluate(()=>{window.recovered=true;liveTaskRecords['88315'].status='3';liveEmit('88315',{STATUS:'3'});});
+  await page.clock.runFor(5300);
+  await page.evaluate(()=>liveHeld.splice(0).forEach(cb=>cb()));
+  await page.clock.runFor(1200);
+  assert.deepEqual(await positions(),auto?['a','b','b','b']:['a','a','a','a']);
+  assert.equal(await panel.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),auto?0:3);
+  assert.doesNotMatch(await panel.innerText(),/88315|проверим в фоне/i);
+ });
  for(const issue of ['held first','slow edit','temporary failure'])await scenario('Independent confirmation: '+issue,async page=>{
   await page.clock.install();
   await page.evaluate(issue=>{

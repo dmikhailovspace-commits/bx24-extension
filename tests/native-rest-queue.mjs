@@ -16,6 +16,16 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
  done.forEach(resolve=>resolve());await Promise.all([...lists,ordinary]);
 }
 const queue = createRequestQueue({ spacingMs: 5, timeoutMs: 300, cooldownMs: 30 });
+{
+ const review=createRequestQueue({spacingMs:1,timeoutMs:25,cooldownMs:2500});
+ await assert.rejects(review.run('tasks.task.get','missing',()=>new Promise(()=>{}),{reviewRead:true}),
+  error=>error.code==='TIMEOUT'&&error.localTimeout);
+ assert.equal(review.snapshot().cooldownMs,0);
+ await assert.rejects(review.run('tasks.task.list','limited',async()=>{
+  throw Object.assign(new Error('throttled'),{code:'QUERY_LIMIT_EXCEEDED'});
+ },{reviewRead:true}));
+ assert.ok(review.snapshot().cooldownMs>0);
+}
 let active = 0, peak = 0, calls = 0;
 const run = () => { calls++; active++; peak = Math.max(peak, active); return sleep(20).then(() => { active--; return calls; }); };
 const first = queue.run('tasks.task.get', 'same', run);

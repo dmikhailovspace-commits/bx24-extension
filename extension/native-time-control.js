@@ -1004,7 +1004,9 @@
 				sample.status = error ? 'error' : 'ok';
 				if (error) sample.code = String(error.code || 'REST_ERROR');
 				const pressure = error && /TIMEOUT|QUERY_LIMIT|OPERATION_TIME_LIMIT|TOO_MANY|429|время ожидания/i.test(String(error.code || '') + ' ' + error.message);
-				if (pressure) { blockedUntil = Date.now() + cooldownMs; reduce('server-pressure'); }
+				// A missing review callback is local. A quota response from Bitrix
+				// still pauses every reader, including live edits.
+				if (pressure && !(job.reviewRead && error.localTimeout)) { blockedUntil = Date.now() + cooldownMs; reduce('server-pressure'); }
 				if (isElapsedBatch(job.method)) {
 					if (error && /NETWORK|CONNECTION|INTERNAL_SERVER|SERVICE_UNAVAILABLE/i.test(String(error.code || ''))) reduce('transport-error');
 					if (!error) {
@@ -1019,7 +1021,7 @@
 				if (error) job.reject(error); else job.resolve(value);
 				pump();
 			};
-			const timer = setTimeout(() => finish(Object.assign(new Error(`${job.method}: превышено время ожидания`), { code: 'TIMEOUT' })), job.timeoutMs || timeoutMs);
+			const timer = setTimeout(() => finish(Object.assign(new Error(`${job.method}: превышено время ожидания`), { code: 'TIMEOUT', localTimeout:true })), job.timeoutMs || timeoutMs);
 			Promise.resolve().then(job.run).then(value => finish(null, value), error => finish(error));
 			pump();
 		};
