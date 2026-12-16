@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.46",
+  "version": "9.0.47",
   "release_date": "2026-12-16",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.46",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.46",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.47",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.47",
   "extension_files": [
-    "worker-v9_0_46.js",
+    "worker-v9_0_47.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,11 +33,11 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.46/extension/injected.js",
-  "changelog": "Если Битрикс24 долго не отвечает по одной задаче, сортировщик продолжает проверять остальные. Зависшие задачи проверяются в фоне. Готовые переносы можно подтвердить сразу.",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.47/extension/injected.js",
+  "changelog": "При смене статуса задача остаётся в своей папке до подтверждения в \"Пересортировке\". Это работает и для задач, которые вы разложили вручную до первого совпадения с правилом. Если автоматическое подтверждение включено, переносы по-прежнему выполняются сразу.",
   "release_notes": [
-    "Если Битрикс24 долго не отвечает по одной задаче, сортировщик продолжает проверять остальные.",
-    "Зависшие задачи проверяются в фоне. Готовые переносы можно подтвердить сразу."
+    "При смене статуса задача остаётся в своей папке до подтверждения в \"Пересортировке\". Это работает и для задач, которые вы разложили вручную до первого совпадения с правилом.",
+    "Если автоматическое подтверждение включено, переносы по-прежнему выполняются сразу."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",
