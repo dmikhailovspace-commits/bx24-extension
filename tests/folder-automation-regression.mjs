@@ -235,6 +235,7 @@ try {
  assert.equal(await rulesButton.getAttribute('title'),'Автосортировка диалогов по папкам');
  await pull({RESPONSIBLE_ID:'77'});
  await waitForReviewTicket(page,'tasks','chat101','folder:other');
+ await page.locator('.task-host .pena-native-rules-button.--pending').waitFor({timeout:3000});
  const pendingButton=await buttonState();
  assert.notEqual(pendingButton.shadow,neutralButton.shadow,'Pending transfers must light up the Rules button');
  assert.equal(await rulesButton.textContent(),'Правила');

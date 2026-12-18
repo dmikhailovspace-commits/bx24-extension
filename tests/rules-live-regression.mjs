@@ -10,6 +10,7 @@ const injected=source.replace('\tasync function boot() {',`\tasync function boot
  seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),get:_getDialogRecentMeta,
  apply:_applyDialogAutomation,open:_openDialogAutomation,read:id=>_callBxRestMethod('tasks.task.get',{taskId:id}),
  prime:(rows,age)=>_mergeDialogTaskCatalogRows(rows,{scope:_getDialogTimeIdentityScopeKey(),readAt:Date.now()-age,revisions:new Map()}),
+ mountButton:button=>_setDialogRulesButtonState(button,_dialogRulesButtonState()),
  sync:_syncDialogRulesButtons,schedule:_scheduleDialogAutomation,tickets:_dialogAutomationTickets,select:_setDialogControlNativeActiveFolderId};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),results=[];
 async function scenario(name,run){
@@ -171,13 +172,20 @@ try{
   assert.deepEqual(state,[true,'',true,false,0]);
  });
  await scenario('Indicator distinguishes a held proposal from a confirmed one',async page=>{
-  const states=await page.evaluate(()=>{
+  await page.evaluate(()=>{
    liveConfigure(false);
    const button=document.createElement('button');
-   button.className='pena-native-rules-button';document.body.appendChild(button);
-   const lit=()=>button.classList.contains('--pending');
+   button.className='pena-native-rules-button';button.id='held-check';document.body.appendChild(button);
    const task={id:'88073',chatId:'99073',title:'Live task',createdBy:'7',status:'5'};
    liveSeed('chat99073',task.id,'5');
+   liveRules.prime([task],0);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+  });
+  await page.locator('#held-check.--pending').waitFor({timeout:3000});
+  const states=await page.evaluate(()=>{
+   const button=document.querySelector('#held-check');
+   const lit=()=>button.classList.contains('--pending');
+   const task={id:'88073',chatId:'99073',title:'Live task',createdBy:'7',status:'5'};
    const apply=row=>{
     liveRules.prime([row],0);
     liveRules.apply('tasks',liveRules.items('tasks'));
@@ -337,7 +345,71 @@ try{
   await page.waitForTimeout(500);
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99077').folderId),'folder:live-a');
  });
- await scenario('Indicator and verified proposal do not wait for unrelated tasks',async page=>{
+ await scenario('Indicator stays blue through partial results and lights once after loading',async page=>{
+  const frames=await page.evaluate(async()=>{
+   liveConfigure(false);window.liveListHold=true;window.liveHold=true;
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   const task={id:'88074',chatId:'99074',title:'Live task',createdBy:'7',status:'5'};
+   const tail={...task,id:'88075',chatId:'99075',status:'3'};
+   liveRules.save('tasks',[...liveRules.items('tasks'),...[task,tail].map(row=>({
+    id:'chat'+row.chatId,taskId:row.id,title:row.title,folderId:'folder:live-a',automationHandled:true
+   }))]);
+   const mount=()=>{
+    const button=document.createElement('button');
+    button.className='pena-native-rules-button';liveRules.mountButton(button);document.body.append(button);
+    return button;
+   };
+   const button=mount(),frames=[];
+   const sample=async rows=>{
+    if(rows.length)liveRules.prime(rows,0);
+    liveRules.apply('tasks',liveRules.items('tasks'));
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const state=b=>[b.classList.contains('--loading'),b.classList.contains('--pending'),
+     getComputedStyle(b).boxShadow.includes('234, 179, 8'),b.title];
+    const replacement=mount();
+    frames.push([state(button),state(replacement),liveRules.tickets('tasks').length]);
+    replacement.remove();
+   };
+   await sample([]);
+   await sample([task]);
+   await sample([{...task,createdBy:undefined}]);
+   await sample([task]);
+   await new Promise(resolve=>setTimeout(resolve,750));
+   await sample([tail]);
+   await sample([tail]);
+   await sample([{...task,status:'3'}]);
+   return frames;
+  });
+  const blue=[true,false,false,'Проверяем задачи для пересортировки'];
+  const yellow=[false,true,true,'Есть переносы для подтверждения'];
+  const idle=[false,false,false,'Автосортировка диалогов по папкам'];
+  assert.deepEqual(frames,[[blue,blue,0],[blue,blue,1],[blue,blue,0],[blue,blue,1],
+   [yellow,yellow,1],[yellow,yellow,1],[idle,idle,0]]);
+ });
+ await scenario('Indicator ignores a cached result until this session verifies the task',async page=>{
+  const states=await page.evaluate(async()=>{
+   liveConfigure(false);
+   window.liveListHold=true;
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   const button=document.createElement('button');button.className='pena-native-rules-button';document.body.append(button);
+   const task={id:'88074',chatId:'99074',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99074',task.id,'5');
+   liveRules.seed({...liveRules.get('chat99074'),taskCatalogFetchedAt:Date.now()-5000});
+   const apply=()=>{
+    liveRules.apply('tasks',liveRules.items('tasks'));
+    return button.classList.contains('--pending');
+   };
+   apply();
+   await new Promise(resolve=>setTimeout(resolve,800));
+   const states=[apply()];liveRules.prime([task],0);apply();
+   await new Promise(resolve=>setTimeout(resolve,800));
+   states.push(apply());
+   liveRules.prime([{...task,status:'3'}],0);states.push(apply());
+   return states;
+  });
+  assert.deepEqual(states,[false,true,false]);
+ });
+ await scenario('Indicator waits for initial review without blocking verified actions',async page=>{
   await page.evaluate(()=>{
    liveConfigure(false);window.liveListHold=true;
    const button=document.createElement('button');
@@ -350,8 +422,40 @@ try{
    liveRules.open();liveRules.schedule();
   });
   await page.waitForFunction(()=>liveHeld.length>0,null,{timeout:3500});
-  assert.ok(await page.locator('#test-rule.--pending').count());
+  assert.equal(await page.locator('#test-rule.--loading:not(.--pending)').count(),1);
   assert.equal(await page.locator('.pena-automation-ticket').filter({hasText:'№88074'}).getByRole('button',{name:'Подтвердить перенос'}).count(),1);
+  await page.locator('#test-rule.--pending:not(.--loading)').waitFor({timeout:5000});
+ });
+ for(const status of ['3','5']) await scenario('Indicator coalesces a startup Pull with status '+status,async page=>{
+  await page.evaluate(()=>{
+   liveConfigure(false);window.liveHold=true;
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   const task=liveTaskRecords['88074']={id:'88074',chatId:'99074',title:'Live task',createdBy:'7',status:'5'};
+   liveSeed('chat99074',task.id,'5');
+   const b=document.createElement('button');b.className='pena-native-rules-button';document.body.append(b);
+   const frames=window.indicatorFrames=[];
+   function sample(){
+    const yellow=getComputedStyle(b).boxShadow.includes('234, 179, 8');
+    if(frames.at(-1)!==yellow)frames.push(yellow);
+    requestAnimationFrame(sample);
+   }
+   sample();
+   liveRules.prime([task],0);liveRules.apply('tasks',liveRules.items('tasks'));
+  });
+  await page.waitForTimeout(180);
+  await page.evaluate(status=>{
+   liveTaskRecords['88074'].status=status;
+   liveEmit('88074',{STATUS:status});
+  },status);
+  await page.waitForFunction(()=>liveHeld.length>0,null,{timeout:3000});
+  await page.waitForTimeout(700);
+  assert.deepEqual(await page.evaluate(()=>indicatorFrames),[false]);
+  await page.evaluate(()=>{liveHold=false;liveHeld.splice(0).forEach(fn=>fn());});
+  await page.waitForFunction(()=>!!liveRules.get('chat99074')?.automationFacts?.status);
+  if(status==='5')await page.waitForFunction(()=>indicatorFrames.includes(true),null,{timeout:3000});
+  else await page.waitForFunction(()=>liveRules.get('chat99074')?.automationFacts?.status==='3',null,{timeout:3000});
+  await page.waitForTimeout(750);
+  assert.deepEqual(await page.evaluate(()=>indicatorFrames),status==='5'?[false,true]:[false]);
  });
  await scenario('Large cold review isolates a failed list and keeps other proposals',async page=>{
   await page.evaluate(()=>{
@@ -470,6 +574,7 @@ try{
    await page.waitForFunction(n=>liveHeld.length===n,done===0?2:1,{timeout:5000});
    await page.waitForFunction(n=>document.querySelector('.pena-review-collection progress')?.value===n,done,{timeout:3000});
    assert.equal(await bar.getAttribute('max'),'108');
+    assert.equal(await page.locator('#initial-button.--loading:not(.--pending)').count(),1);
    assert.equal(await list.locator('article').count(),0);
    assert.doesNotMatch(await list.innerText(),/Нет переносов/);
    if(done===0){
@@ -498,6 +603,7 @@ try{
   });
   assert.deepEqual(outcome,{same:true,frames:[0,108],batches:[50,50,8],details:0});
   assert.equal(await page.locator('#initial-button.--loading').count(),0);
+  await page.locator('#initial-button.--pending').waitFor({timeout:2000});
  });
  for(const slow of [false,true])await scenario('Quiet recheck after initial catalog, slow='+slow,async page=>{
   await page.clock.install();

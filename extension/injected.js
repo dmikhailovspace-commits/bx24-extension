@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.48';
+	window.__ANITREC_RUNNING__ = '9.0.49';
 
-	const VER = '9.0.48';
+	const VER = '9.0.49';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -2321,6 +2321,14 @@
 			backgroundError: String(activeSoftError || syncHealth.backgroundError || ''),
 			backgroundErrorAt: activeSoftError ? _dialogRecentLastSoftErrorAt : 0
 		});
+		if (!_dialogRulesListReady && !_dialogRecentRuntimeStarting &&
+			(nativeMaterializationReady || activeAttempt.reason === 'native-lazy' ||
+				activeAttempt.reason === 'native-pass-through' || nativeRecoveryScheduled || activeHardError ||
+				(!_isDialogRecentInteractionBlocked() && (!_isDialogControlNativePassThrough() ||
+					window.__PENA_TEST_API_CATALOG__ === true || window.__PENA_FORCE_REST_CATALOG__ === true)))) {
+			_dialogRulesListReady = true;
+			_syncDialogRulesButtons();
+		}
 		if (_dialogNativeOriginalScrollActive || _dialogRecentApiLoadActive) {
 			const originalContainer = findContainer();
 			if (originalContainer) _syncDialogNativeOriginalLoadUi(originalContainer);
@@ -13321,6 +13329,7 @@ if (_presetChannel) {
 	const _DIALOG_AUTOMATION_AUDIT_MS = 30000;
 	const _DIALOG_AUTOMATION_LEAD_MS = 12000;
 	const _DIALOG_AUTOMATION_BACKGROUND_MS = 3000;
+	const _DIALOG_AUTOMATION_PROGRESS_MS = 650;
 	const _DIALOG_AUTOMATION_READ_MS = 4000;
 	let _dialogAutomationBackgroundTimer = null;
 	let _dialogAutomationLoading = '';
@@ -13333,6 +13342,8 @@ if (_presetChannel) {
 	const _dialogAutomationStorageErrors = new Map();
 	const _dialogAutomationDirtyTasks = new Map();
 	const _dialogAutomationReviewed = new Map();
+	let _dialogRulesListReady = false;
+	let _dialogRulesSignal = null;
 	function _dialogAutomationDue(key, pending) {
 		const verified = _dialogAutomationVerifiedTasks.get(key)?.at || 0;
 		return Math.max(verified + _DIALOG_AUTOMATION_AUDIT_MS - (pending ? 5000 : 0),
@@ -14181,7 +14192,7 @@ if (_presetChannel) {
 		const visible = new Map(), checking = new Set(), awaitingRefresh = new Set(), notices = new Map(), now = Date.now();
 		const user = mode === 'tasks' ? _dialogAutomationUser(scope) : '';
 		const pending = new Map(), visibleItems = new Map(), revision = _dialogControlDataRevision;
-		let nextReview = Infinity;
+		let nextReview = Infinity, cachedProposal = false;
 		// Until the first task list arrives a saved proposal is only a reason
 		// to request fresh data. It grants no visibility or permission to move.
 		let outstanding = 0, unavailable = 0, listCount = 0, lastTask = '', verifying = false;
@@ -14220,6 +14231,7 @@ if (_presetChannel) {
 			if (!user || !item.taskId) return;
 			const id = String(item.taskId), key = scope+':'+id;
 			pending.set(id,item);
+			if (_dialogAutomationVerifiedTasks.get(key)?.id !== item.id) cachedProposal = true;
 			if (!_dialogAutomationDirtyTasks.has(key)) nextReview = Math.min(nextReview,_dialogAutomationDue(key,true));
 		};
 		// During a refresh only a proposal already verified in this window may stay visible.
@@ -14423,7 +14435,7 @@ if (_presetChannel) {
 			const settled = prior?.settled || (!outstanding && items.some(item=>item.taskId && !_isDialogControlFolder(item)));
 			const initial = !settled && !!outstanding && !!(listCount || prior?.initial);
 			const busySince = outstanding || verifying ? prior?.busySince || now : 0;
-			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,collecting,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,background});
+			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,collecting,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,background,cachedProposal});
 			if (mode==='tasks') {
 				clearTimeout(_dialogAutomationBackgroundTimer);
 				if (Number.isFinite(nextBackground) && (initial || _dialogAutomationReviewView?.scope===scope)) _dialogAutomationBackgroundTimer=setTimeout(()=>{
@@ -14434,7 +14446,7 @@ if (_presetChannel) {
 			else if (Math.max(nextReview,now+1000) < _dialogAutomationRefreshAt) _scheduleDialogAutomationRefresh(scope,nextReview);
 			if (visible.size) _cacheDialogAutomationTickets(mode,reviewKey,after,rulesSig,reviews,reviewIds);
 			else _dialogAutomationTickets._parsed?.delete(mode);
-			if (after!==before || !sameRules || last.collecting!==collecting || last.unavailable!==unavailable || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
+			if (after!==before || !sameRules || last.initial!==initial || last.cachedProposal!==cachedProposal || last.collecting!==collecting || last.unavailable!==unavailable || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
 				last.outstanding!==outstanding || last.verifying!==verifying || (outstanding===1 && last.lastTask!==lastTask) ||
 				last.background?.size!==background.size || (background.size && [...background].some(id=>!last.background.has(id))) ||
 				(checking.size && [...checking].some(id=>!last.checking.has(id))))
@@ -14484,7 +14496,11 @@ if (_presetChannel) {
 					const meta = _getDialogRecentMeta(id);
 					const member = _dialogAutomationParticipation(user,item,meta?.automationFacts,record,meta?.taskCatalogFetchedAt);
 					if (member === false || member === null) continue;
-					if (firstOnly && !includeChecking && (_dialogAutomationDirtyTasks.has(verified.scope+':'+item.taskId) || _dialogAutomationNeedsRefresh(item,mode,Date.now(),meta))) continue;
+					if (firstOnly && !includeChecking) {
+						const taskKey = verified.scope+':'+item.taskId;
+						if ((item.taskId && _dialogAutomationVerifiedTasks.get(taskKey)?.id !== id) ||
+							_dialogAutomationDirtyTasks.has(taskKey) || _dialogAutomationNeedsRefresh(item,mode,Date.now(),meta)) continue;
+					}
 				}
 				result.push(entry);
 				if (firstOnly) break;
@@ -14505,9 +14521,36 @@ if (_presetChannel) {
 		const review = _dialogAutomationReviewed.get('tasks');
 		return review && review.scope === _getDialogTimeIdentityScopeKey() && (review.outstanding || review.unavailable || review.checking.size) ? review : null;
 	}
+	function _dialogRulesHighlight(scope,initial) {
+		if (_dialogRulesSignal?.scope !== scope) {
+			clearTimeout(_dialogRulesSignal?.timer);
+			_dialogRulesSignal = {scope, timer:null, stable:false, shown:false};
+		}
+		const signal = _dialogRulesSignal;
+		const candidate = !!scope && ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,false,true).length > 0);
+		// The first list and Pull can describe the same task in consecutive turns.
+		// Only the first highlight waits for a stable result. Never hold a stale action.
+		if (signal.shown) return candidate && !initial;
+		if (!candidate) {
+			clearTimeout(signal.timer);
+			signal.timer = null;
+			signal.stable = false;
+			return false;
+		}
+		if (!signal.stable && signal.timer === null) {
+			signal.timer = setTimeout(() => {
+				if (signal !== _dialogRulesSignal) return;
+				signal.timer = null;
+				signal.stable = true;
+				_syncDialogRulesButtons();
+			}, _DIALOG_AUTOMATION_PROGRESS_MS);
+		}
+		signal.shown = _dialogRulesListReady && !initial && signal.stable;
+		return signal.shown;
+	}
 	function _dialogRulesButtonState() {
 		const review = _dialogAutomationCollection();
-		const pending = ['chats','tasks'].some(mode => _dialogAutomationTickets(mode,false,true).length > 0);
+		const pending = _dialogRulesHighlight(_getDialogTimeIdentityScopeKey(),review?.initial);
 		const loading = !!review?.initial && navigator.onLine !== false;
 		const title = pending ? 'Есть переносы для подтверждения' : loading ? 'Проверяем задачи для пересортировки'
 			: _dialogAutomationNotices() ? 'Есть уведомления в пересортировке' : 'Автосортировка диалогов по папкам';
@@ -15566,7 +15609,7 @@ if (_presetChannel) {
 				if (!tickets.hidden) (tickets.querySelector('.pena-automation-notice button') || reviewTab).focus({preventScroll:true});
 			});
 		}
-		const progressDelay = 650;
+		const progressDelay = _DIALOG_AUTOMATION_PROGRESS_MS;
 		let lastRender = '', collectionBar = null, stalled = false;
 		function showCollection(review) {
 			if (!collectionBar) {

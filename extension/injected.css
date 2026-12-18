@@ -1345,7 +1345,6 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
   mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;
   animation:pena-rules-running 1.25s linear infinite
 }
-.pena-native-rules-button.--loading.--pending::after{inset:-3px;border-radius:8px}
 @media(prefers-reduced-motion:reduce){.pena-native-rules-button.--loading::after{animation:none;background:#2563eb}}
 @media(forced-colors:active){.pena-native-rules-button.--loading::after{animation:none;background:Highlight;forced-color-adjust:none}}
 @media(forced-colors:active){.pena-native-rules-button.--pending{border:2px solid Highlight!important}}
