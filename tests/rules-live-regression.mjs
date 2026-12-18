@@ -409,6 +409,32 @@ try{
   });
   assert.deepEqual(states,[false,true,false]);
  });
+ await scenario('Indicator publishes the first verified cached task even if the journal is unchanged',async page=>{
+  const state=await page.evaluate(async()=>{
+   liveConfigure(false);window.liveListHold=true;
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   const button=document.createElement('button');button.id='mixed-check';button.className='pena-native-rules-button';document.body.append(button);
+   const tasks=['88074','88075'].map(id=>({id,chatId:id,title:'Live task',status:'3'}));
+   const items=liveRules.items('tasks');
+   for(const row of tasks){
+    const id='chat'+row.id;
+    liveRules.seed({id,taskId:row.id,isTask:true,displayTitle:row.title,automationFacts:{title:row.title,status:row.status},
+     availability:'available',taskCatalogFetchedAt:Date.now()-2000});
+    items.push({id,taskId:row.id,title:row.title,folderId:'folder:live-b',automationHandled:true});
+   }
+   liveRules.save('tasks',items);
+   const apply=()=>{
+    liveRules.apply('tasks',liveRules.items('tasks'));
+    return localStorage.getItem(liveRules.key('tasks')+'.review');
+   };
+   const before=apply(),initial=liveRules.tickets('tasks',false,true).length;
+   await new Promise(resolve=>setTimeout(resolve,850));
+   liveRules.prime([tasks[0]],0);
+   return [initial,apply()===before,liveRules.tickets('tasks',false,true).map(([id])=>id)];
+  });
+  assert.deepEqual(state,[0,true,['chat88074']]);
+  await page.locator('#mixed-check.--pending').waitFor({timeout:2400});
+ });
  await scenario('Indicator waits for initial review without blocking verified actions',async page=>{
   await page.evaluate(()=>{
    liveConfigure(false);window.liveListHold=true;

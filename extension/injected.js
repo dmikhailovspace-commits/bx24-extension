@@ -14192,7 +14192,7 @@ if (_presetChannel) {
 		const visible = new Map(), checking = new Set(), awaitingRefresh = new Set(), notices = new Map(), now = Date.now();
 		const user = mode === 'tasks' ? _dialogAutomationUser(scope) : '';
 		const pending = new Map(), visibleItems = new Map(), revision = _dialogControlDataRevision;
-		let nextReview = Infinity, cachedProposal = false;
+		let nextReview = Infinity, confirmedProposals = 0;
 		// Until the first task list arrives a saved proposal is only a reason
 		// to request fresh data. It grants no visibility or permission to move.
 		let outstanding = 0, unavailable = 0, listCount = 0, lastTask = '', verifying = false;
@@ -14231,7 +14231,6 @@ if (_presetChannel) {
 			if (!user || !item.taskId) return;
 			const id = String(item.taskId), key = scope+':'+id;
 			pending.set(id,item);
-			if (_dialogAutomationVerifiedTasks.get(key)?.id !== item.id) cachedProposal = true;
 			if (!_dialogAutomationDirtyTasks.has(key)) nextReview = Math.min(nextReview,_dialogAutomationDue(key,true));
 		};
 		// During a refresh only a proposal already verified in this window may stay visible.
@@ -14364,7 +14363,11 @@ if (_presetChannel) {
 					record.placement=target;record.ticket=null;record.proposeRemoval=false;
 					changed++;continue;
 				}
-				if (record.ticket) remember(item,record.ticket);
+				if (record.ticket) {
+					remember(item,record.ticket);
+					// A verified cache hit may leave the durable journal byte-for-byte unchanged.
+					if (user && _dialogAutomationVerifiedTasks.get(scope+':'+item.taskId)?.id === item.id) confirmedProposals++;
+				}
 				// A first match may arrive after earlier scans or a REST refresh.
 				// Only a real assignment/manual action or activation snapshot blocks it.
 				if (record.dismissedSig) continue;
@@ -14435,7 +14438,7 @@ if (_presetChannel) {
 			const settled = prior?.settled || (!outstanding && items.some(item=>item.taskId && !_isDialogControlFolder(item)));
 			const initial = !settled && !!outstanding && !!(listCount || prior?.initial);
 			const busySince = outstanding || verifying ? prior?.busySince || now : 0;
-			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,collecting,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,background,cachedProposal});
+			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,collecting,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,background,confirmedProposals});
 			if (mode==='tasks') {
 				clearTimeout(_dialogAutomationBackgroundTimer);
 				if (Number.isFinite(nextBackground) && (initial || _dialogAutomationReviewView?.scope===scope)) _dialogAutomationBackgroundTimer=setTimeout(()=>{
@@ -14446,7 +14449,7 @@ if (_presetChannel) {
 			else if (Math.max(nextReview,now+1000) < _dialogAutomationRefreshAt) _scheduleDialogAutomationRefresh(scope,nextReview);
 			if (visible.size) _cacheDialogAutomationTickets(mode,reviewKey,after,rulesSig,reviews,reviewIds);
 			else _dialogAutomationTickets._parsed?.delete(mode);
-			if (after!==before || !sameRules || last.initial!==initial || last.cachedProposal!==cachedProposal || last.collecting!==collecting || last.unavailable!==unavailable || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
+			if (after!==before || !sameRules || last.initial!==initial || last.confirmedProposals!==confirmedProposals || last.collecting!==collecting || last.unavailable!==unavailable || last.visible.size!==visible.size || last.checking.size!==checking.size || last.notices.size!==notices.size ||
 				last.outstanding!==outstanding || last.verifying!==verifying || (outstanding===1 && last.lastTask!==lastTask) ||
 				last.background?.size!==background.size || (background.size && [...background].some(id=>!last.background.has(id))) ||
 				(checking.size && [...checking].some(id=>!last.checking.has(id))))
