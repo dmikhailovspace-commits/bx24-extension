@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
-  "version": "9.0.47",
-  "release_date": "2026-12-16",
-  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.47",
-  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.47",
+  "version": "9.0.48",
+  "release_date": "2026-12-18",
+  "release_url": "https://github.com/dmikhailovspace-commits/bx24-extension/releases/tag/v9.0.48",
+  "raw_base_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.48",
   "extension_files": [
-    "worker-v9_0_47.js",
+    "worker-v9_0_48.js",
     "background.js",
     "content.js",
     "native-catalog.js",
@@ -33,11 +33,11 @@
   "macos_files": [
     "installers/macos/updater.sh"
   ],
-  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.47/extension/injected.js",
-  "changelog": "При смене статуса задача остаётся в своей папке до подтверждения в \"Пересортировке\". Это работает и для задач, которые вы разложили вручную до первого совпадения с правилом. Если автоматическое подтверждение включено, переносы по-прежнему выполняются сразу.",
+  "injected_js_url": "https://raw.githubusercontent.com/dmikhailovspace-commits/bx24-extension/v9.0.48/extension/injected.js",
+  "changelog": "При каждой ручной смене папки сортировщик просит подтверждение. После переноса диалог попадает в исключения, даже если для него пока нет правил. Окно переноса открывается сразу. Если Битрикс24 вернул пустой ответ при пересортировке, сортировщик быстрее проверит задачу ещё раз.",
   "release_notes": [
-    "При смене статуса задача остаётся в своей папке до подтверждения в \"Пересортировке\". Это работает и для задач, которые вы разложили вручную до первого совпадения с правилом.",
-    "Если автоматическое подтверждение включено, переносы по-прежнему выполняются сразу."
+    "При каждой ручной смене папки сортировщик просит подтверждение. После переноса диалог попадает в исключения, даже если для него пока нет правил.",
+    "Окно переноса открывается сразу. Если Битрикс24 вернул пустой ответ при пересортировке, сортировщик быстрее проверит задачу ещё раз."
   ],
   "verification_profile": "search-focused",
   "distribution": "github",

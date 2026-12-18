@@ -79,7 +79,9 @@ try{
    await row('chat225').click({modifiers:['Control']});await row('chat5').click({modifiers:['Control']});
    await paint('chat5','#ef4444');await ring('chat225','#ef4444');await ring('chat5','#ef4444');
    await page.reload();await row('chat5').waitFor();await ring('chat5','#ef4444');await ring('chat225','#ef4444');
-   await row('chat225').click({button:'right'});await page.locator('.dialog-control-context-folder').filter({hasText:'Без папки'}).click();await ring('chat225','#ef4444');
+   await row('chat225').click({button:'right'});await page.locator('.dialog-control-context-folder').filter({hasText:'Без папки'}).click();
+   await page.getByRole('alertdialog',{name:'Перенести вручную?'}).getByRole('button',{name:'Перенести',exact:true}).click();
+   await ring('chat225','#ef4444');
    await paint('chat5','');await ring('chat5','');await ring('chat225','#ef4444');
    await page.reload();await row('chat5').waitFor();await ring('chat5','');await ring('chat225','#ef4444');
    report.phases.push({mode,status:'PASS',unfiled:true,mixedMultiSelect:true,unassignPreservesColor:true,reload:true,explicitClear:true});

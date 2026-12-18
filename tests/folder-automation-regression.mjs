@@ -141,7 +141,7 @@ try {
  const confirmation=page.getByRole('alertdialog',{name:'Перенести вручную?'});
  const locked=()=>page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.endsWith('.chats.locks'))) || '[]'));
  await movedChat.dragTo(dropTarget);
- assert.match(await confirmation.innerText(),/№1 «Работы по участку А»/);
+ assert.match(await confirmation.innerText(),/№1 "Работы по участку А"/);
  assert.equal((await items()).find(item=>item.id==='chat5').folderId,'folder:test');
  assert.ok(!(await locked()).includes('chat5'));
  await confirmation.getByRole('button',{name:'Отмена'}).click();

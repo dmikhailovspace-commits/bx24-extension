@@ -162,8 +162,9 @@ try {
    await page.evaluate(({mode,other})=>{
     localStorage.removeItem(folderProbe.rulesKey(mode));
     folderProbe.moveFolder(['chat225'],'folder:'+other,'counter-group');
-    folderProbe.render();folderProbe.counters();
    },{mode,other});
+   await page.getByRole('alertdialog',{name:'Перенести вручную?'}).getByRole('button',{name:'Перенести',exact:true}).click();
+   await page.evaluate(()=>{folderProbe.render();folderProbe.counters();});
    assert.equal(await folderCount(current),'0');
    assert.equal(await folderCount(other),'3');
    assert.equal(await groupCount(),'3');
@@ -239,9 +240,14 @@ try {
   await page.locator(host+' .pena-native-group-tab[data-native-segment-id=""]').click();
   await row('chat225').waitFor({state:'visible'});await row('chat5').waitFor({state:'visible'});
   await unique.click();
-  await page.evaluate(()=>{folderProbe.moveGroup(['chat225'],'');folderProbe.render();folderProbe.apply();});
+  const confirm=page.getByRole('alertdialog',{name:'Перенести вручную?'}).getByRole('button',{name:'Перенести',exact:true});
+  await page.evaluate(()=>folderProbe.moveGroup(['chat225'],''));
+  await confirm.click();
+  await page.evaluate(()=>{folderProbe.render();folderProbe.apply();});
   await row('chat225').waitFor({state:'visible'});
-  await page.evaluate(()=>{folderProbe.moveFolder(['chat225'],'folder:test','mine');folderProbe.render();folderProbe.apply();});
+  await page.evaluate(()=>folderProbe.moveFolder(['chat225'],'folder:test','mine'));
+  await confirm.click();
+  await page.evaluate(()=>{folderProbe.render();folderProbe.apply();});
   await row('chat225').waitFor({state:'hidden'});
   await page.evaluate(()=>{folderProbe.removeFolder('folder:test');folderProbe.group('mine');folderProbe.render();folderProbe.apply();});
   await row('chat225').waitFor({state:'visible'});

@@ -67,6 +67,11 @@ try {
 		}));
 	});
 	await assignedRow.dragTo(reloadedAggregate);
+	const popup=page.getByRole('alertdialog',{name:'Перенести вручную?'});
+	const confirm=popup.getByRole('button',{name:'Перенести',exact:true});
+	assert.match(await popup.innerText(),/попадёт в исключения/);
+	assert.equal((await storedItems()).find(item=>item.id==='chat225').folderId,'folder:test');
+	await confirm.click();
 	await page.waitForTimeout(250);
 	const unassigned = await page.evaluate(() => ({
 		item: JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats') || '[]').find(item => item.id === 'chat225') || null,
@@ -90,6 +95,8 @@ try {
  // Returning an uncolored dialog to a colored folder must not paint a marker.
 	await page.waitForTimeout(750);
 	await assignedRow.dragTo(folder);
+	assert.match(await popup.innerText(),/останется в исключениях/);
+	await confirm.click();
 	await page.waitForFunction(() => document.querySelector('.recent-host .pena-native-chat-row[data-id="chat225"]')?.dataset.penaNativeFolderId === 'folder:test');
 	const assertNoInheritedMarker = async () => {
 		assert.equal((await storedItems()).find(item => item.id === 'folder:test')?.color, '#f59e0b', 'Moving a dialog changed the folder color');
@@ -113,17 +120,24 @@ try {
 	await assignedRow.waitFor({state:'visible'});
 	const unsorted = page.locator('.recent-host .pena-native-folder-tab[data-native-folder-id=""]');
 	await assignedRow.dragTo(unsorted);
+	await confirm.click();
 	await assignedRow.waitFor({state:'hidden'});
 	assert.equal((await storedItems()).find(item=>item.id==='chat225').folderId,undefined);
 	await unsorted.click();
 	await assignedRow.waitFor({state:'visible'});
-	assert.equal((await storedItems()).find(item=>item.id==='chat225').awaitingFirstRule,true);
+	assert.equal((await storedItems()).find(item=>item.id==='chat225').awaitingFirstRule,undefined);
 	const rules=page.locator('.recent-host .pena-native-rules-button');
 	await rules.click();
 	await page.getByRole('button',{name:'Добавить правило',exact:true}).click();
 	await page.getByLabel('Значение условия').fill('225');
 	await page.getByLabel('Папка назначения').selectOption('folder:test');
 	await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+	await page.locator('.pena-automation-panel').waitFor({state:'detached'});
+	assert.ok(!(await storedItems()).find(item=>item.id==='chat225').folderId);
+	await rules.click();
+	await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();
+	await page.getByRole('button',{name:'Исключения',exact:true}).click();
+	await page.getByRole('button',{name:'Снова предлагать переносы',exact:true}).click();
 	await page.waitForFunction(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')).find(x=>x.id==='chat225')?.folderId==='folder:test');
 	assert.ok(!(await storedItems()).find(x=>x.id==='chat225').awaitingFirstRule);
 	assert.deepEqual(pageErrors, []);

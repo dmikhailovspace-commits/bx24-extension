@@ -271,6 +271,9 @@ try {
  await collab.click({button:'right'});
  await menu.getByRole('menuitem',{name:'Добавить в новую папку',exact:true}).click();
  await page.locator('.pena-native-confirm-input').fill('Search users');await page.getByRole('button',{name:'Создать',exact:true}).click();
+ const movePopup=page.getByRole('alertdialog',{name:'Перенести вручную?'});
+ assert.match(await movePopup.innerText(),/В папку "Search users"/);
+ await movePopup.getByRole('button',{name:'Перенести',exact:true}).click();
  assert.equal(await page.evaluate(()=>{const f=stability.items().find(x=>x.title==='Search users');return !!f&&['chat225','user707','user708'].every(id=>stability.items().find(x=>x.id===id)?.folderId===f.id)}),true);
  await collab.click({button:'right'});await menu.getByRole('menuitem',{name:'Цветовой маркер',exact:true}).click();
  await page.locator('.dialog-control-palette.--open .dialog-control-palette-tool.--random').click();

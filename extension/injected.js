@@ -8,9 +8,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '9.0.47';
+	window.__ANITREC_RUNNING__ = '9.0.48';
 
-	const VER = '9.0.47';
+	const VER = '9.0.48';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -14707,7 +14707,10 @@ if (_presetChannel) {
 			const reserved=new Set(renewals.slice(0,Math.min(5,detailBudget)).map(({key})=>key));
 			const retryBeforeExpiry=key=>{
 				const at=_dialogAutomationVerifiedTasks.get(key)?.at;
-				const retry=at+_DIALOG_AUTOMATION_REFRESH_MS-20000;
+				// A proposal already near expiry has missed the early renewal window.
+				// Give it one short retry before reverting to the normal backoff.
+				const early=at+_DIALOG_AUTOMATION_REFRESH_MS-20000;
+				const retry=early>Date.now() ? early : firstAttempts.has(key) ? Date.now()+5000 : 0;
 				if (!pressure && retry>Date.now() && retry<_dialogAutomationRefreshAttempts.get(key)) {
 					_dialogAutomationRefreshAttempts.set(key,retry);
 				}
@@ -15140,6 +15143,15 @@ if (_presetChannel) {
 						const task = _extractTaskRecordFromData(data);
 						const aliases = _dialogAutomationAliases().get(taskId);
 						const chatId = _dialogAutomationTaskChatId(task,taskId,aliases ? '' : item.id);
+						// A successful transport can still return an empty task. Use the
+						// same fenced list fallback once, never for a conflicting ID.
+						if (!chatId && !(task?.ID ?? task?.id) && liveEdit && item.id && item.taskId && !aliases &&
+							!_dialogAutomationRetryDelays.has(key) && _dialogAutomationReviewed.get('tasks')?.pending.has(taskId)) {
+							_dialogAutomationListFallback.set(key,{readAt,revision});
+							_dialogAutomationAttempts.set(key,Date.now());
+							_dialogAutomationRetryDelays.set(key,2000);
+							return;
+						}
 						if (!chatId || (aliases && !aliases.has(chatId))) return;
 						// Pull invalidates an older snapshot, but never supplies the data
 						// used for a move. Wait for a matching read if REST is behind.
@@ -15309,7 +15321,7 @@ if (_presetChannel) {
 			['3. Новые и существующие диалоги','Новые диалоги без папки распределяются автоматически. Чтобы при сохранении охватить и прежние диалоги без папки, включите «Распределить уже существующие диалоги». Конфликт с размещением в папке появится в «Пересортировке».'],
 			['4. Если задача изменилась','Изменение исполнителя, проекта, статуса, названия или срока запускает новую проверку. Пропущенные события подхватывает фоновая сверка. Она работает при включённом расширении, открытой видимой вкладке Bitrix и наличии сети; большой список проверяется порциями, поэтому результат может появиться не сразу. Неизменившиеся данные не требуют повторного переноса.'],
 			['5. Подтвердите перенос','Если нужна другая папка, откройте «Пересортировку» и подтвердите предложение. Когда ранее подходившее правило перестало подходить, может появиться предложение убрать диалог из папки. Пока вы не подтвердили, он остаётся на месте. Автоматическое подтверждение включается отдельно для задач и чатов.'],
-			['Ручной перенос','Если диалог подходит под правило, при ручном переносе вы увидите его название и папку. Подтвердите перенос, чтобы добавить диалог в исключения. Если подходящих правил пока нет, диалог переместится сразу. Когда правило впервые предложит другую папку, перенос появится в "Пересортировке", если автоматическое подтверждение выключено.'],
+			['Ручной перенос','Когда вы меняете папку вручную или убираете из неё диалог, сортировщик просит подтверждение. После переноса диалог попадает в исключения, даже если для него пока нет правил. Вернуть автосортировку можно в разделе "Исключения".'],
 			['6. Пропуск и исключения','«Пропустить» закрывает одно предложение до изменения его условий. Исключение запрещает дальнейшие автоматические переносы этого диалога. Чтобы вернуть его в сортировку, откройте «Исключения» и нажмите «Снова предлагать переносы».'],
 			['Пример: сменился исполнитель','Задача лежит в вашей папке, а исполнителем стала Яна. Если первое подходящее правило ведёт в папку Яны, появится предложение перенести задачу туда. При выключенном автоматическом подтверждении нужно принять предложение. Если данных пока не хватает, расширение сначала уточнит их.']
 		]){const section=node('section',null,info);node('h4',title,section);node('p',text,section);}
@@ -15431,7 +15443,7 @@ if (_presetChannel) {
 					message = 'Нет сети. Продолжим после подключения';
 				} else if (active == null && retry > Date.now()) {
 					done = item.taskId ? 1 : 0;
-					message = 'Данные не получены. Повторим после '+new Date(retry).toLocaleTimeString('ru-RU');
+					message = 'Не удалось обновить задачу. Повторим проверку после '+new Date(retry).toLocaleTimeString('ru-RU');
 				} else if (slow) message='Битрикс24 пока не ответил. Проверим в фоне.';
 				const paused = slow || (active == null && retry > Date.now());
 				bar.hidden = percent.hidden = paused;
@@ -15441,7 +15453,7 @@ if (_presetChannel) {
 				bar.value = value;
 				bar.setAttribute('aria-valuetext',phase.textContent+', '+percent.textContent);
 			};
-			detail.textContent = 'Сейчас в папке "'+(folder?.title || 'Без названия')+'". Перенос пока недоступен.';
+			detail.textContent = 'Сейчас в папке "'+(folder?.title || 'Без названия')+'". Перенос по правилу пока недоступен.';
 			view.rows.set(requestKey,{item,paint});
 			paint();
 		}
@@ -16556,7 +16568,7 @@ if (_presetChannel) {
 		const raw=_dialogControlStorageRaw[mode] || '[]';
 		const current=()=>generation===_manualDialogMoveGeneration && mode===_pMode() && key===_dialogAutomationKey(mode);
 		const stale=()=>_showDialogDockToast('Размещение изменилось. Повторите перенос.','danger');
-		const draft=original.map(item=>({...item}));
+		let draft=original.map(item=>({...item}));
 		if (!edit(draft)) return false;
 		const selected=new Set(_normalizeDialogControlMoveIds(ids));
 		const from=new Map(original.filter(item=>selected.has(item.id) && !_isDialogControlFolder(item)).map(item=>[item.id,item]));
@@ -16564,35 +16576,61 @@ if (_presetChannel) {
 			const before=from.get(item.id);
 			return before && ((before.folderId||'')!==(item.folderId||'') || (before.segmentId||'')!==(item.segmentId||''));
 		});
-		const folderNames=new Map(original.filter(_isDialogControlFolder).map(folder=>[folder.id,folder.title || 'Папка']));
+		if (moved.length && !key) {
+			_showDialogDockToast('Дождитесь входа в Битрикс24 и повторите перенос.','danger');
+			return false;
+		}
+		const folderNames=new Map(draft.filter(_isDialogControlFolder).map(folder=>[folder.id,folder.title || 'Папка']));
 		const folderIds=new Set(folderNames.keys()), fetched=new Map();
 		const model=window.__PENA_NATIVE_CATALOG__;
 		const factStamp=item=>JSON.stringify([_dialogAutomationTaskRevisions.get(_getDialogTimeIdentityScopeKey()+':'+item.taskId),_dialogAutomationFacts(item)]);
 		const inspect=()=>{
 			const rules=_readDialogAutomation(mode), locks=_dialogAutomationLocks(mode), matches=[], pending=[];
-			if (!rules.some(rule=>rule.enabled && folderIds.has(rule.folderId))) return {matches,pending};
+			const active=rules.some(rule=>rule.enabled && folderIds.has(rule.folderId));
 			for (const item of moved) {
-				if (locks.has(item.id)) continue;
+				const folderChanged=(from.get(item.id).folderId||'')!==(item.folderId||'');
+				const locked=locks.has(item.id);
+				if (!folderChanged && (locked || !active)) continue;
 				const snapshot=fetched.get(item.id), fresh=snapshot && snapshot.stamp===factStamp(item);
 				const facts=fresh?snapshot.facts:_dialogAutomationFacts(item);
-				if (mode==='tasks' && model.taskParticipation(facts,_dialogAutomationUser(_getDialogTimeIdentityScopeKey())) === false) continue;
-				const decision=model.automationDecision(rules,facts,mode,folderIds);
-				const dirty=mode==='tasks' && (_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId) || _dialogAutomationNeedsRefresh(item,mode) || _dialogAutomationSourceMissing(item,mode));
-				if (decision?.pending || (dirty && !fresh)) { pending.push(item); continue; }
-				if (!decision?.ruleId) continue;
-				const index=rules.findIndex(rule=>rule.id===decision.ruleId), rule=rules[index];
-				matches.push({id:item.id,title:facts.title||item.title||item.id,ruleId:rule.id,index:index+1,name:rule.name||'Без названия',folder:folderNames.get(rule.folderId),folderId:rule.folderId});
+				const eligible=active && !locked && (mode!=='tasks' || model.taskParticipation(facts,_dialogAutomationUser(_getDialogTimeIdentityScopeKey()))!==false);
+				const dirty=eligible && mode==='tasks' && !fresh && (_dialogAutomationDirtyTasks.has(_getDialogTimeIdentityScopeKey()+':'+item.taskId) || _dialogAutomationNeedsRefresh(item,mode) || _dialogAutomationSourceMissing(item,mode));
+				const decision=eligible && !dirty ? model.automationDecision(rules,facts,mode,folderIds) : null;
+				// For an explicit folder change the rule is informative only. A
+				// group-only edit retains its previous rule-dependent behavior.
+				if (!folderChanged) {
+					if (decision?.pending || dirty) { pending.push(item); continue; }
+					if (!decision?.ruleId) continue;
+				}
+				const index=decision?.ruleId ? rules.findIndex(rule=>rule.id===decision.ruleId) : -1;
+				const rule=rules[index];
+				matches.push({id:item.id,title:facts.title||item.title||item.id,taskId:item.taskId,locked,
+					destination:folderChanged ? folderNames.get(item.folderId) || '' : null,
+					ruleId:rule?.id,index:index+1,name:rule?.name||'Без названия',folder:folderNames.get(rule?.folderId),folderId:rule?.folderId});
 			}
 			return {matches,pending};
 		};
 		const commit=(matches,delayed)=>{
 			if (!current()) return false;
-			if ((localStorage.getItem(itemKey)||'[]')!==raw || _dialogControlStorageRaw[mode]!==raw) { stale();return false; }
+			const stored=localStorage.getItem(itemKey)||'[]';
+			if (_dialogControlStorageRaw[mode]!==stored) { stale();return false; }
 			const locks=_dialogAutomationLocks(mode), matched=new Set(matches.map(match=>match.id));
 			for (const item of moved) {
 				if (matched.has(item.id)) locks.add(item.id);
 				if (item.folderId || locks.has(item.id)) delete item.awaitingFirstRule;
 				else item.awaitingFirstRule=true;
+			}
+			if (stored!==raw) {
+				// A local refresh can fill in columns and metadata while the dialog
+				// is open. Merge those fields only if the layout is still the same.
+				const base=JSON.parse(raw), updated=JSON.parse(stored);
+				if (!delayed || base.length!==updated.length || base.some((item,i)=>{
+					const next=updated[i];
+					return item.id!==next.id || item.type!==next.type || item.taskId!==next.taskId ||
+						(item.folderId||'')!==(next.folderId||'') || (item.segmentId||'')!==(next.segmentId||'') ||
+						(_isDialogControlFolder(item) && item.title!==next.title);
+				})) { stale();return false; }
+				draft=_mergeDialogControlStorageItems(base,draft,updated);
 			}
 			const next=JSON.stringify(draft), entries=[[itemKey,next]];
 			if (matched.size) entries.push([key+'.locks',JSON.stringify([...locks])]);
@@ -16636,10 +16674,16 @@ if (_presetChannel) {
 				return false;
 			}
 			if (!matches.length) return commit(matches,delayed);
-			const lines=matches.slice().sort((a,b)=>a.index-b.index).map(m=>
-				'«'+m.title+'» — №'+m.index+' «'+m.name+'» → «'+m.folder+'»');
-			const message=(matches.length===1?'Для диалога действует правило с наивысшим приоритетом.':'Для каждого диалога показано правило с наивысшим приоритетом.')+'\n\n'+lines.join('\n')+
-				'\n\nПосле переноса '+(matches.length===1?'этот диалог попадёт':'перечисленные диалоги попадут')+' в исключения. Автосортировку можно вернуть в разделе «Исключения».';
+			const lines=matches.map(m=>{
+				const label=(m.taskId?'№'+m.taskId+' ':'')+m.title;
+				const destination=m.destination===null?'':m.destination?'\nВ папку "'+m.destination+'"':'\nОставить без папки';
+				const rule=m.ruleId?'\nПравило №'+m.index+' "'+m.name+'" предлагает папку "'+m.folder+'".':'';
+				return label+destination+rule;
+			});
+			const already=matches.every(m=>m.locked);
+			const result=matches.length===1 ? (already?'Диалог останется в исключениях.':'Диалог попадёт в исключения.')
+				: (already?'Диалоги останутся в исключениях.':'После переноса все эти диалоги будут в исключениях.');
+			const message=lines.join('\n\n')+'\n\n'+result+' Вернуть автосортировку можно в разделе "Исключения".';
 			_showDialogControlNativeActionConfirm('Перенести вручную?',message,'Перенести','Отмена',()=>{
 				if (!current()) return;
 				const latest=inspect();

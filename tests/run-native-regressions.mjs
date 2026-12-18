@@ -1994,6 +1994,8 @@ try {
 	await rootColorRow.click({ button: 'right' });
 	assert.equal(await page.locator('.dialog-control-context-menu .dialog-control-context-colors').count(), 0, 'Root dialog still exposes color controls');
 	await page.locator('.dialog-control-context-menu .dialog-control-context-folder').filter({ hasText: 'Тестовая папка' }).click();
+	const confirmMove=page.getByRole('alertdialog',{name:'Перенести вручную?'}).getByRole('button',{name:'Перенести',exact:true});
+	await confirmMove.click();
 	await page.waitForFunction(() => JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats') || '[]').find(item => item.id === 'chat5')?.folderId === 'folder:test');
 	const dialogColorPalette = await openMarkerPalette(rootColorRow);
 	const currentDialogTools = await dialogColorPalette.evaluate(palette => ({
@@ -2016,6 +2018,7 @@ try {
 	await page.waitForFunction(() => JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats') || '[]').find(item => item.id === 'chat5')?.color === '#4d9dff');
 	await rootColorRow.click({ button: 'right' });
 	await page.locator('.dialog-control-context-menu .dialog-control-context-folder').filter({ hasText: 'Без папки' }).click();
+	await confirmMove.click();
 	await page.waitForFunction(() => {
 		const item = JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats') || '[]').find(candidate => candidate.id === 'chat5');
 		return item && !item.folderId && item.color === '#4d9dff';
@@ -2134,6 +2137,7 @@ try {
 	await assignedNativeRow.waitFor({ state: 'visible', timeout: 3000 });
 	await page.waitForFunction(() => document.querySelector('.recent-host .pena-native-chat-row[data-id="chat225"]')?.getAttribute('draggable') === 'true');
 	await assignedNativeRow.dragTo(aggregateUnassignTarget);
+	await confirmMove.click();
 	await page.waitForFunction(() => {
 		const item = JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats') || '[]').find(candidate => candidate.id === 'chat225');
 		return item && !item.folderId && item.color === '#22c55e';

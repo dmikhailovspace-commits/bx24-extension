@@ -240,6 +240,7 @@ try {
     await page.goto(`${server.baseUrl}/tests/native-preservation-harness.html?mode=${mode}`);
     await page.waitForFunction(() => window.__PENA_RECENT_SYNC__?.gateReady && document.querySelector('.pena-native-managed-row'));
     await page.evaluate(() => {
+      BX.message = name => name === 'USER_ID' ? '7' : '';
       window.__readWrites = [];
       const original = BX.rest.callMethod;
       BX.rest.callMethod = function(method, params, callback) {
@@ -298,6 +299,10 @@ try {
     const selectedItems = async () => (await items()).filter(item => ['chat1','chat2'].includes(item.id));
     await row.click({ button: 'right' });
     await menu.getByRole('menuitem', { name: 'Marker', exact: true }).click();
+    const confirmMove=page.getByRole('alertdialog',{name:'Перенести вручную?'}).getByRole('button',{name:'Перенести',exact:true});
+    await confirmMove.click();
+    const excluded=()=>page.evaluate(mode=>JSON.parse(localStorage.getItem('pena.automation.v1.'+location.host+'~7.'+mode+'.locks')||'[]'),mode);
+    assert.deepEqual(await excluded(),['chat2'],'Only the row that changed folder is excluded');
     assert.ok((await selectedItems()).every(item => item.folderId === 'folder:marker'));
     await row.click({ button: 'right' });
     await menu.getByRole('menuitem', { name: 'Цветовой маркер', exact: true }).click();
@@ -310,6 +315,8 @@ try {
     await page.evaluate(mode => localStorage.setItem(`pena.dialogControlSegments.v1.${mode}`, JSON.stringify([{ id: 'segment:bulk', title: 'Bulk group' }])), mode);
     await row.click({ button: 'right' });
     await menu.getByRole('menuitem', { name: 'Bulk group', exact: true }).click();
+    await confirmMove.click();
+    assert.deepEqual(new Set(await excluded()),new Set(['chat1','chat2']));
     assert.ok((await selectedItems()).every(item => item.segmentId === 'segment:bulk'));
     await row.click({ button: 'right' });
     await menu.getByRole('menuitem', { name: 'Убрать из группы', exact: true }).click();
@@ -318,10 +325,12 @@ try {
     await menu.getByRole('menuitem', { name: 'Добавить в новую папку', exact: true }).click();
     await page.locator('.pena-native-confirm-input').fill('Bulk folder');
     await page.getByRole('button', { name: 'Создать', exact: true }).click();
+    await confirmMove.click();
     const folder = (await items()).find(item => item.title === 'Bulk folder');
     assert.ok(folder); assert.ok((await selectedItems()).every(item => item.folderId === folder.id));
     await row.click({ button: 'right' });
     await menu.getByRole('menuitem', { name: 'Без папки', exact: true }).click();
+    await confirmMove.click();
     assert.ok((await selectedItems()).every(item => !item.folderId));
     assert.deepEqual(errors, []);
     await page.close();

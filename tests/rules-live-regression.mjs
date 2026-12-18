@@ -77,6 +77,32 @@ async function scenario(name,run){
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{
+ for(const source of ['card','list'])await scenario('Recover an unavailable review via '+source,async page=>{
+  await page.waitForTimeout(400);
+  await page.clock.install();
+  await page.evaluate(source=>{
+   liveConfigure(false);
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   const task={id:'86866',chatId:'99866',title:'Документация',createdBy:'7',status:'5'};
+   liveSeed('chat99866',task.id,'5');
+   liveRules.prime([task],source==='list'?119000:0);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveTaskRecords[task.id]={};
+   if(source==='card')liveEmit(task.id,{STATUS:'5'});
+   if(source==='card')liveRules.open();
+   liveRules.schedule(0);
+  },source);
+  const card=page.locator('.pena-automation-ticket').filter({hasText:'№86866'});
+  await page.clock.runFor(1450);
+  if(source==='list'){await page.evaluate(()=>liveRules.open());await page.clock.runFor(750);}
+  assert.match(await card.innerText({timeout:1500}),/Повторим/);
+  assert.equal(await card.locator('button,input').count(),0);
+  await page.evaluate(()=>{liveTaskRecords['86866']={id:'86866',chatId:'99866',title:'Документация',createdBy:'7',status:'5'};});
+  await page.clock.runFor(6000);
+  assert.equal(await card.getByRole('button',{name:'Подтвердить перенос'}).count(),1);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99866').folderId),'folder:live-a');
+  assert.equal(await page.evaluate(()=>liveListRequests.filter(ids=>ids.includes('86866')).length),source==='card'?1:2);
+ });
  for(const action of ['confirm','skip','auto'])await scenario('First status match after manual filing: '+action,async page=>{
   const folder=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks')).find(x=>x.id==='chat99115').folderId);
   const moved=await page.evaluate(auto=>{
@@ -92,8 +118,26 @@ try{
    liveRules.prime([task],0);
    return liveRules.move(['chat99115'],'folder:live-a');
   },action==='auto');
-  assert.equal(moved,true);
+  assert.equal(moved,false);
+  assert.equal(await folder(),'');
+  const popup=page.getByRole('alertdialog',{name:'Перенести вручную?'});
+  assert.match(await popup.innerText(),/попадёт в исключения/);
+  await popup.getByRole('button',{name:'Перенести',exact:true}).click();
   assert.equal(await folder(),'folder:live-a');
+  await page.evaluate(()=>{
+   const key=liveRules.key('tasks')+'.locks';
+   if(!JSON.parse(localStorage.getItem(key)).includes('chat99115'))throw new Error('Missing manual exclusion');
+   liveTaskRecords['88115'].status='5';
+   liveRules.prime([liveTaskRecords['88115']],0);
+   liveRules.apply('tasks',liveRules.items('tasks'));
+   liveRules.open();
+  });
+  assert.equal(await folder(),'folder:live-a');
+  assert.equal(await page.evaluate(()=>liveRules.tickets('tasks').length),0);
+  await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();
+  await page.getByRole('button',{name:'Исключения',exact:true}).click({timeout:2500});
+  await page.getByRole('button',{name:'Снова предлагать переносы',exact:true}).click();
+  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.evaluate(()=>{liveTaskRecords['88115'].status='5';liveEmit('88115',{STATUS:'5'});});
   await page.waitForFunction(()=>liveRules.items('tasks').find(x=>x.id==='chat99115').folderId==='folder:live-b'||
    liveRules.tickets('tasks').some(([id])=>id==='chat99115'),null,{timeout:5000});
@@ -950,6 +994,7 @@ try{
   const card=page.locator('.pena-automation-ticket').filter({hasText:'№88063'});
   await card.getByText(/Повторим/).waitFor({timeout:2000});
   assert.equal(await card.locator('button,input').count(),0);
+  // The default fixture returns a different chat ID. That conflict must not trigger a fast retry.
   assert.equal(await page.evaluate(()=>liveListRequests.filter(ids=>ids.includes('88063')).length),1);
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99063').folderId),'folder:live-a');
  });
