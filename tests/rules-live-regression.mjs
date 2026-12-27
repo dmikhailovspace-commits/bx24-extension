@@ -169,7 +169,7 @@ try{
    const item=JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks')).find(x=>x.id==='chat99116');
    return [removed,item.folderId||'',item.automationHandled,!!item.awaitingFirstRule,liveRules.tickets('tasks').length];
   });
-  assert.deepEqual(state,[true,'',true,false,0]);
+  assert.deepEqual(state,[true,'',true,false,1]);
  });
  await scenario('Indicator distinguishes a held proposal from a confirmed one',async page=>{
   await page.evaluate(()=>{

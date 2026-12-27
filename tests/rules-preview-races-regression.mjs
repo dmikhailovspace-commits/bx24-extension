@@ -212,19 +212,19 @@ try{
   assert.match(text,auto?/Будут перенесены автоматически: 1\./:/Требуют подтверждения переноса: 1\./);
   assert.doesNotMatch(text,/Впервые подошло правило/);
  });
- await phase('One explicit distribution recovers legacy import flags after a read-only preview',async page=>{
+ await phase('Saving distribution preserves confirmed unfiled placements',async page=>{
   await page.evaluate(()=>{
    const api=previewRace,items=api.items('tasks'),item=items.find(x=>x.taskId);window.rootHandledId=item.id;
    item.folderId='';item.automationHandled=true;api.save('tasks',items);
    localStorage.setItem(api.key('tasks'),JSON.stringify({version:1,rules:[{id:'root',enabled:true,name:'Корень',folderId:'folder:test',match:'all',conditions:[{field:'responsibleId',op:'eq',value:'7'}]}],excludedIds:[]}));
    api.receive(String(item.taskId),{RESPONSIBLE_ID:'7'});api.open();
   });
-  await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();assert.equal(await page.locator('.pena-automation-ticket:not(.pena-automation-locked)').count(),0);
+  await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();assert.equal(await page.locator('.pena-automation-ticket:not(.pena-automation-locked)').count(),1);
   await page.getByRole('tab',{name:'Правила',exact:true}).click();await page.getByLabel('Распределить уже существующие диалоги').check();
-  const text=await check(page);assert.match(text,/Сейчас будут распределены: 1/);assert.doesNotMatch(text,/со старой отметкой|в (старой|прежней) версии/i);assert.doesNotMatch(text,/Требуют подтверждения переноса/);
+  const text=await check(page);assert.match(text,/Сейчас будут распределены: 0/);assert.doesNotMatch(text,/со старой отметкой|в (старой|прежней) версии/i);assert.match(text,/Требуют подтверждения переноса: 1/);
   assert.equal(await page.evaluate(()=>previewRace.items('tasks').find(x=>x.id===rootHandledId).folderId),'');
   await page.getByRole('button',{name:'Сохранить',exact:true}).click();
-  await page.waitForFunction(()=>previewRace.items('tasks').find(x=>x.id===rootHandledId).folderId==='folder:test');
+  assert.equal(await page.evaluate(()=>previewRace.items('tasks').find(x=>x.id===rootHandledId).folderId),'');
  });
  assert.deepEqual(errors,[]);
 }finally{

@@ -1,3 +1,4 @@
+import {report as moduleReport} from '../tests/lib/report-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, cpSync } from 'node:fs';
@@ -64,7 +65,7 @@ body>button{display:none}#test-output{display:none}
 fixture = fixture.replace('</head>', `${demoStyle}</head>`).replace('<body>', `<body>
 <h1 class="demo-heading">Сортировщик чатов Bitrix24</h1><p class="demo-subtitle">Папки, фильтры и учёт времени</p>
 <main class="demo-thread"><h2>Чаты</h2><div class="demo-empty">Выберите чат и начните общение</div></main>`);
-fixture = fixture.replaceAll('<script>', '<script nonce="demo">');
+fixture = fixture.replaceAll('time-1\x27','2001\x27').replaceAll('time-2\x27','2002\x27').replaceAll('<script>', '<script nonce="demo">');
 
 const profile = mkdtempSync(join(tmpdir(),'bx24-store-screenshots-'));
 const report = { version:build.version, liveBitrixTested:false, nativePermissionPromptTested:false, grantedHostFixture:true, mockedPortalSdk:true,
@@ -84,7 +85,7 @@ try {
     const url = new URL(route.request().url());
     if(url.origin===origin && url.pathname==='/services/timecontrol-new/' && route.request().method()==='GET' &&
        url.searchParams.get('user_id[]')==='7' && url.searchParams.get('date_from')===url.searchParams.get('date_to')) {
-      return route.fulfill({contentType:'text/html',body:'<!doctype html><main>Модуль недоступен</main>'});
+      return route.fulfill({contentType:'text/html',body:moduleReport(url.searchParams.get('date_from')).replace('Same &amp; title','Подготовить структуру сайта').replace('Same &amp; title','Проверить макет страницы')});
     }
     if(url.hostname==='cdn.example.test') return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" rx="20" fill="#dcece3"/><path d="M13 15h14M13 21h10M13 27h6" stroke="#568772" stroke-width="2" stroke-linecap="round"/></svg>'});
     if(url.origin!==origin || url.pathname!=='/online/') return route.abort();
@@ -120,7 +121,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('.pena-native-time-total-value')?.textContent==='1 ч 30 мин',null,{timeout:12000});
   await page.evaluate(()=>window.dispatchNativeTaskMessage('chat5'));
   await page.waitForFunction(()=>document.querySelector('.pena-native-time-suggestions .pena-native-time-section-copy strong')?.textContent==='Контакты · 1',null,{timeout:12000});
-  assert.equal(await page.locator('.pena-native-time-entry-row').count(),2);
+  await page.waitForFunction(()=>document.querySelectorAll('.pena-native-time-entry-row').length===2,null,{timeout:5000});
   await capture('screenshot-time.png',{total:'1 ч 30 мин',entries:2,qualifiedContacts:1});
   await page.goto(`${origin}/online/?mode=chats&passThrough=1&nativeCatalog=1&nativeFirst=1&catalogRows=8`);
   await page.waitForFunction(version=>window.__ANITREC_RUNNING__===version,build.version,{timeout:20000});

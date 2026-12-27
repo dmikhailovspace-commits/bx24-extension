@@ -1,3 +1,4 @@
+import {report} from './lib/report-fixture.mjs';
 import {verifyExternalScrollRail} from './lib/popup-scroll-geometry.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync} from 'node:fs';
@@ -6,6 +7,7 @@ import {startHarnessServer,collectPageErrors} from './lib/harness-server.mjs';
 const require=createRequire(import.meta.url),{chromium}=require('playwright');
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true,ignoreDefaultArgs:['--hide-scrollbars']});
 const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=collectPageErrors(page),phases=[];
+await page.route('**/services/timecontrol-new/**',route=>route.fulfill({contentType:'text/html',body:report(new URL(route.request().url()).searchParams.get('date_from'),'7',[['101','1','1 : 00'],['102','2','0 : 30']]).replace('Same &amp; title','Задача 101').replace('Same &amp; title','Задача 102')}));
 await page.addInitScript(()=>{window.timeTaskGroupOverrides={'101':'1','102':'2','303':'0'};});
 const phase=async(name,run)=>{const start=Date.now();try{const detail=await run();phases.push({name,status:'PASS',ms:Date.now()-start,detail});}catch(error){phases.push({name,status:'FAIL',ms:Date.now()-start,error:String(error)});throw error;}};
 const preference=()=>page.evaluate(()=>JSON.parse(localStorage.getItem(`pena.timeProjects.v1.${location.host.toLowerCase()}~7`)||'null'));
@@ -85,20 +87,12 @@ try{
   await project('1').check();await save();
   const workspace=await page.locator('.pena-native-time-panel').boundingBox();assert.equal(workspace.width,960);assert.equal(workspace.height,720);
   await page.waitForFunction(()=>window.initialProjectCatalogHolds.length===1);
-  await page.waitForFunction(()=>document.querySelector('.pena-native-time-panel.--read-blocked .pena-native-time-scroll')?.inert===true);
-  // The first unconfirmed snapshot blocks the entire workspace (v124 onward).
-  // An inert input cannot accept real user selection; do not force fixture clicks.
-  const blocked=await page.locator('.pena-native-time-panel').evaluate(panel=>{
-   const search=panel.querySelector('.pena-native-time-manual-search');search.focus();
-   return{blocked:panel.classList.contains('--read-blocked'),headInert:panel.querySelector('.pena-native-time-panel-head').inert,
-    scrollInert:panel.querySelector('.pena-native-time-scroll').inert,searchFocused:document.activeElement===search,query:search.value};
-  });
-  assert.deepEqual(blocked,{blocked:true,headInert:true,scrollInert:true,searchFocused:false,query:''});
-  for(const selector of ['.pena-native-time-manual-submit','.pena-native-time-start']){
-   assert.equal(await page.locator(selector).evaluate(button=>{button.focus();return !!button.closest('[inert]')&&document.activeElement!==button;}),true,'Time action became interactive before project membership was confirmed');
-  }
+  await settled('1 ч');
+  await page.waitForFunction(()=>window.timeRestCalls.length>0);
+  assert.equal(await page.locator('.pena-native-time-loading-overlay').isVisible(),false);
+  for(const selector of ['.pena-native-time-manual-submit','.pena-native-time-start'])assert.equal(await page.locator(selector).isDisabled(),true);
   const held=await page.evaluate(()=>({catalog:window.initialProjectCatalogHolds.length,elapsed:window.timeRestCalls.length,adds:window.timeAddCalls.length,updates:window.timeUpdateCalls.length,deletes:window.timeDeletedItems.length}));
-  assert.deepEqual(held,{catalog:1,elapsed:0,adds:0,updates:0,deletes:0});
+  assert.deepEqual(held,{catalog:1,elapsed:1,adds:0,updates:0,deletes:0});
   await page.evaluate(()=>{window.releaseInitialProjectCatalog=true;window.initialProjectCatalogHolds.splice(0).forEach(release=>release());});
   await settled('1 ч');
   await page.locator('.pena-native-time-manual-search').fill('Задача 101');
@@ -128,6 +122,7 @@ try{
   const count=(await timeIds()).length;await save();await settled('30 мин');
   assert.deepEqual(await preference(),{version:1,all:false,ids:['2'],includeUnassigned:false});
   assert.equal(await page.locator('.pena-native-time-total-value').innerText(),'30 мин');
+  await page.waitForFunction(()=>window.timeRestCalls.some(p=>String(p[0])==='102'));
   const delta=(await timeIds()).slice(count);assert.ok(delta.includes('102'));assert.ok(!delta.includes('101')&&!delta.includes('303'));
   return{elapsedTaskIds:delta};
  });
@@ -158,7 +153,7 @@ try{
   await project('0').check();await save();await settled('1 ч 30 мин');
   assert.deepEqual(await preference(),{version:1,all:true,ids:[],includeUnassigned:true});
   assert.equal(await page.locator('.pena-native-time-total-value').innerText(),'1 ч 30 мин');
-  assert.ok((await timeIds()).includes('303'),'Selecting unassigned tasks did not read the group-zero task');
+  assert.ok(!(await timeIds()).includes('303'),'A task absent from the module must not trigger an elapsed read');
   await openSettings();assert.equal(await page.locator('.pena-native-time-project-all input').isChecked(),true);assert.equal(await project('0').isChecked(),true);
  });
  await phase('projects and workspace have identical bounds on every open and cancel',async()=>{

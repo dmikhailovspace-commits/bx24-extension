@@ -197,7 +197,6 @@
 		// For an empty day the portal renders only the full filter in the
 		// completed work area. Never infer zero from an arbitrary missing grid.
 		if (!grid) {
-			if (days !== 1) return null;
 			const area = form.parentElement;
 			if (!area?.matches('.page__workarea-content') || area.children.length !== 1 ||
 				!area.nextElementSibling?.matches('.page__sidebar') || form.getAttribute('method')?.toLowerCase() !== 'get' ||
@@ -255,21 +254,21 @@
 		return tasks;
 	}
 
-	function matchesPeriodEntries(tasks, data, from, to) {
-		const dates = Array.from({length:countRangeDays(from,to)}, (_,i) => addDays(from,i));
-		const byTask = new Map(tasks.map(task => [task.taskId, new Map()]));
-		for (const item of data.items) {
-			const days = byTask.get(item.taskId);
-			if (!days || item.dateKey < from || item.dateKey > to) return false;
-			days.set(item.dateKey, (days.get(item.dateKey) || 0) + item.seconds);
-		}
-		return tasks.every(task => {
-			const days = byTask.get(task.taskId);
-			return task.dailySeconds.length === dates.length && task.dailySeconds.every((seconds,i) => {
-				const actual = days.get(dates[i]);
-				return seconds === null ? actual === undefined : Math.abs(actual - seconds) < 60;
+	function reportSummary(rows, range) {
+		const byDay = new Map();
+		let totalSeconds = 0;
+		for (const row of rows) {
+			totalSeconds += row.seconds;
+			(row.dailySeconds || [row.seconds]).forEach((seconds,index) => {
+				if (seconds === null) return;
+				const key = addDays(range.from,index);
+				byDay.set(key,(byDay.get(key) || 0) + seconds);
 			});
-		});
+		}
+		const tasks = rows.map(({taskId,seconds})=>({taskId,seconds})).sort((a,b)=>b.seconds-a.seconds);
+		const days = Array.from(byDay,([dateKey,seconds])=>({dateKey,seconds})).sort((a,b)=>b.dateKey.localeCompare(a.dateKey));
+		return {moduleReport:true,range,tasks,taskCount:tasks.length,totalSeconds,days,items:[],entryCount:tasks.length ? null : 0,
+			detailsPending:range.from===range.to && !!tasks.length,coverage:{checkedTasks:tasks.length,totalTasks:tasks.length,complete:true}};
 	}
 
 	function aggregateElapsedItems(items = []) {
@@ -807,9 +806,6 @@
 		return { ...aggregateElapsedItems(inRange), range, pages, totalAvailable };
 	}
 
-	// tasks/classes/general/elapseditem.php has an explicit taskId === 0 global
-	// branch (observed in 23.675.0). Empty responses need independent evidence:
-	// older portals can silently interpret the sentinel as an ordinary task ID.
 	function isElapsedAccessError(error) {
 		const detail = `${error?.code || ''} ${error?.message || ''} ${error?.description || ''}`;
 		return /access.?denied|not.?found|not.?allowed|(?:^|\W)0x(?:000001|000004|100002)(?:\W|$)/i.test(detail);
@@ -833,93 +829,6 @@
 		else if (/TIMEOUT|NETWORK|CONNECTION/i.test(combined)) { reason='connection'; message='Не удалось дождаться ответа Bitrix24.'; }
 		return {code,serverMessage,reason,message,confirmed:error?.elapsedIndividualConfirmed === true};
 	}
-	async function loadGlobalElapsedItems({ callPage, from, to, userId, utcOffsetMinutes, timeZone, knownItems = [], probeTaskId = '', probeTaskIds = [], supported = false, isCurrent = () => true, maxPages = 2000 } = {}) {
-		if (typeof callPage !== 'function') throw new TypeError('callPage is required');
-		if (!/^[1-9]\d*$/.test(String(userId || ''))) throw new TypeError('Current user ID is required');
-		const range = normalizeRange(from, to);
-		if (countRangeDays(range.from, range.to) > 366) throw new RangeError('Выберите период не больше 366 дней');
-		const select = ['ID','TASK_ID','USER_ID','SECONDS','MINUTES','CREATED_DATE','DATE_START','DATE_STOP','COMMENT_TEXT','SOURCE'];
-		const dateFilter = { USER_ID:Number(userId), '>=CREATED_DATE':calendarDayBoundary(range.from, { utcOffsetMinutes, timeZone }), '<CREATED_DATE':calendarDayBoundary(addDays(range.to, 1), { utcOffsetMinutes, timeZone }) };
-		const invalid = message => Object.assign(new Error(message), { code:'GLOBAL_TIME_RESPONSE_INVALID', globalFallback:true });
-		let pages = 0;
-		const request = async (filter, order = { ID:'ASC' }, size = 50, taskId = 0) => {
-			if (!isCurrent()) throw Object.assign(new Error('Request superseded'), { code:'SUPERSEDED' });
-			const response = await callPage([taskId, order, filter, select, { NAV_PARAMS:{ nPageSize:size, iNumPage:1 } }]);
-			if (!isCurrent()) throw Object.assign(new Error('Request superseded'), { code:'SUPERSEDED' });
-			pages++;
-			if (response?.error || response?.partial || response?.complete === false) throw Object.assign(new Error('Битрикс24 вернул неполный общий журнал'), { code:response?.error?.code || 'GLOBAL_TIME_RESPONSE_INCOMPLETE' });
-			const payload = response?.data ?? response;
-			if (response == null || (!Array.isArray(payload) && !Array.isArray(payload?.result) && !Array.isArray(payload?.items))) throw invalid('Битрикс24 вернул некорректный общий журнал');
-			const rows = extractElapsedItems(payload);
-			if (rows.length > size) throw invalid('Битрикс24 проигнорировал размер страницы журнала');
-			const items = rows.map(raw => {
-				const item = normalizeElapsedItem(raw, { utcOffsetMinutes, timeZone }), seconds = raw?.SECONDS ?? raw?.seconds;
-				const created = raw?.CREATED_DATE ?? raw?.createdDate ?? raw?.createdAt;
-				if (!/^[1-9]\d*$/.test(item.id) || !Number.isSafeInteger(Number(item.id)) || !/^[1-9]\d*$/.test(item.taskId) || !Number.isSafeInteger(Number(item.taskId)) ||
-					item.userId !== String(userId) || !item.dateKey || !created || !Number.isFinite(Date.parse(created)) ||
-					!['number','string'].includes(typeof seconds) || String(seconds).trim() === '' || !Number.isSafeInteger(Number(seconds)) || Number(seconds) < 0) throw invalid('Битрикс24 вернул неполную или чужую запись времени');
-				return item;
-			});
-			return { items, response };
-		};
-		try {
-			const collected = [];
-			let cursor = 0;
-			for (let page = 0; page < Math.max(1, maxPages); page++) {
-				const { items, response } = await request({ ...dateFilter, '>ID':cursor });
-				for (const item of items) {
-					if (Number(item.id) <= cursor || item.dateKey < range.from || item.dateKey > range.to) throw invalid('Битрикс24 проигнорировал курсор или даты общего журнала');
-					cursor = Number(item.id); collected.push(item);
-				}
-				if (!collected.length) {
-					const known = knownItems.find(item => /^[1-9]\d*$/.test(String(item?.id || '')) && String(item.userId) === String(userId));
-					if (!supported || known) {
-						const witness = await request({ USER_ID:Number(userId), ...(known ? { ID:Number(known.id) } : {}) }, { ID:'DESC' }, 1);
-						if (!witness.items.length) return { supported:false, reason:'empty-unverified', pages };
-						const item = witness.items[0];
-						if ((known && (item.id !== String(known.id) || item.taskId !== String(known.taskId))) ||
-							(item.dateKey >= range.from && item.dateKey <= range.to)) throw invalid('Пустой общий журнал противоречит подтверждённой записи');
-					}
-				}
-				const explicitMore = response?.next === true || Number(response?.next) > 0;
-				const totalMore = Number.isFinite(Number(response?.total)) && Number(response.total) > items.length;
-				if (items.length < 50 && !explicitMore && !totalMore) return { ...aggregateElapsedItems(collected), range, pages, totalAvailable:collected.length, supported:true };
-				if (!items.length) throw invalid('Битрикс24 не вернул ожидаемый хвост журнала');
-			}
-			throw invalid('Превышен предел страниц общего журнала');
-		} catch (error) {
-			// Network/quota failures must not fan out into a portal-wide legacy scan.
-			const detail = `${error?.code || ''} ${error?.message || ''} ${error?.description || ''}`.toUpperCase();
-			if (/TIMEOUT|QUERY_LIMIT|OPERATION_TIME_LIMIT|OVERLOAD|429|NETWORK|CONNECTION|INTERNAL_SERVER|SERVICE_UNAVAILABLE|SUPERSEDED|STALE_REQUEST/.test(detail)) throw error;
-			// Some portals reject the undocumented zero task sentinel with the same
-			// numeric/core errors used for real access failures. A successful ordinary
-			// task read distinguishes sentinel incompatibility from a broken method.
-			// This one-page probe never supplies totals or freshness, including []:
-			// the bounded legacy reader must still establish complete task coverage.
-			const ambiguous = /(?:^|[^A-Z0-9_])(?:0X000001|0X000004|0X000100|0X100002|ERROR_CORE|ACTION_NOT_ALLOWED|ACCESS_DENIED)(?:$|[^A-Z0-9_])/.test(detail);
-			if (ambiguous) {
-				if (pages > 0) throw error;
-				const candidates = [...new Set([probeTaskId, ...probeTaskIds].map(String))].filter(id => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))).slice(0,3);
-				for (const candidate of candidates) {
-					const id = Number(candidate);
-					try {
-						const probe = await request(dateFilter, { ID:'ASC' }, 1, id);
-						if (probe.items.some(item => item.taskId !== String(id) || item.dateKey < range.from || item.dateKey > range.to)) throw invalid('Неверная задача или дата в проверке журнала');
-					} catch (probeError) {
-						if (probeError?.code === 'SUPERSEDED' || probeError?.code === 'STALE_REQUEST') throw probeError;
-						if (isElapsedAccessError(probeError)) continue;
-						// Invalid data never authorizes a portal-wide legacy scan.
-						throw error;
-					}
-					return { supported:false, reason:'unsupported-confirmed-by-task', pages };
-				}
-				throw error;
-			}
-			if (/UNKNOWN_METHOD|METHOD_NOT_FOUND|ERROR_METHOD_NOT_FOUND|WRONG_ARGUMENTS|INVALID_PARAMETERS|ERROR_ARGUMENT|TASK_NOT_FOUND/.test(detail)) return { supported:false, reason:'unsupported', pages };
-			throw error;
-		}
-	}
-
 	// Parallel, disjoint ID ranges retain keyset safety without serial network
 	// round trips. The high watermark belongs to this read; later IDs are picked
 	// up by the next delta whose cursor is the start of the full read.
@@ -1042,48 +951,7 @@
 		};
 	}
 
-	// A completed task read is reusable across days, including days with no entries.
-	// Proofs are scoped to the project selection/timezone and revoked by task revisions.
-	function createElapsedWindowCache(limit = 6, clock = () => Date.now()) {
-		const windows = new Map();
-		const rangeFor = range => {
-			const normalized = normalizeRange(range.from, range.to);
-			if (normalized.from.slice(0, 7) !== normalized.to.slice(0, 7)) return normalized;
-			const from = normalized.from.slice(0, 7) + '-01';
-			const next = addDays(from, 32).slice(0, 7) + '-01';
-			return { from, to:addDays(next, -1) };
-		};
-		const select = (data, range) => aggregateElapsedItems((data?.items || []).filter(item => item.dateKey >= range.from && item.dateKey <= range.to));
-		return {
-			rangeFor, select,
-			clear: () => windows.clear(),
-			forgetTask: taskId => { for (const record of windows.values()) delete record.freshness[String(taskId)]; },
-			put(scope, range, data, taskIds, freshness) {
-				const key = `${scope}|${range.from}|${range.to}`;
-				const previous = windows.get(key);
-				const proofs = { ...previous?.freshness };
-				for (const id of taskIds) if (freshness[id] && !freshness[id].unavailable) proofs[id] = { ...freshness[id] };
-				windows.delete(key);
-				windows.set(key, { scope, at:previous?.at ?? clock(), range:{...range}, data:replaceElapsedTasks(previous?.data, data, taskIds), freshness:proofs });
-				while (windows.size > limit) windows.delete(windows.keys().next().value);
-			},
-			get(scope, range, taskIds, revisions) {
-				for (const [key, record] of [...windows].reverse()) {
-					if (clock() < record.at || clock() - record.at >= 120000) { windows.delete(key); continue; }
-					if (record.scope !== scope || record.range.from > range.from || record.range.to < range.to) continue;
-					const accepted = new Set(taskIds.filter(id => record.freshness[id] && record.freshness[id].revision === (revisions.get(id) || 0)));
-					if (!accepted.size && taskIds.length) continue;
-					windows.delete(key); windows.set(key, record);
-					return { data:select({items:record.data.items.filter(item => accepted.has(String(item.taskId)))}, range),
-						freshness:Object.fromEntries([...accepted].map(id => [id, {...record.freshness[id]}])), complete:accepted.size === taskIds.length };
-				}
-				return null;
-			}
-		};
-	}
-
 	return Object.freeze({
-		createElapsedWindowCache,
 		applyQualifiedContact,
 		segmentTimerByPortalDay,
 		createRequestQueue,
@@ -1105,7 +973,7 @@
 		buildElapsedRequestParams,
 		extractElapsedItems,
 		parseDailyReport,
-		matchesPeriodEntries,
+		reportSummary,
 		normalizeElapsedItem,
 		aggregateElapsedItems,
 		replaceElapsedTasks,
@@ -1128,6 +996,5 @@
 		isElapsedAccessError,
 		isTaskNotAccessibleError,
 		describeElapsedError,
-		loadGlobalElapsedItems
 	});
 });

@@ -1,3 +1,4 @@
+import {report as dailyReport} from './lib/report-fixture.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -26,15 +27,13 @@ let browser,server;
 try{
  await phase('user calendar and elapsed journal share midnight boundaries without double counting',async()=>{
   const at=Date.parse('2026-09-08T21:30:00Z');assert.equal(model.calendarDateKey(at,zone),'2026-09-09');
-  const first=await model.loadGlobalElapsedItems({from:'2026-09-08',to:'2026-09-08',userId:'7',...zone,callPage:async params=>read(params)});
-  const second=await model.loadGlobalElapsedItems({from:'2026-09-09',to:'2026-09-09',userId:'7',...zone,callPage:async params=>read(params)});
+  const first=await model.loadElapsedItems({taskIds:['101'],from:'2026-09-08',to:'2026-09-08',userId:'7',...zone,callPage:async params=>read(params)});
+  const second=await model.loadElapsedItems({taskIds:['101'],from:'2026-09-09',to:'2026-09-09',userId:'7',...zone,callPage:async params=>read(params)});
   assert.equal(first.totalSeconds,900);assert.equal(second.totalSeconds,1800);assert.equal(new Set([...first.items,...second.items].map(item=>item.id)).size,3);
   assert.equal(second.items.find(item=>item.id==='1').dateKey,'2026-09-09');assert.equal(Date.parse(second.items.find(item=>item.id==='1').createdAt),at);
   assert.equal(model.aggregateElapsedItems(second.items).totalSeconds,1800);assert.equal(model.aggregateElapsedItems(second.items).days[0].dateKey,'2026-09-09');
-  const legacy=await model.loadElapsedItems({taskIds:['101'],from:'2026-09-09',to:'2026-09-09',userId:'7',...zone,callPage:async params=>read(params)});
-  assert.equal(legacy.totalSeconds,second.totalSeconds);
   const original=model.buildElapsedRequestParams({taskId:'101',from:'2026-09-09',to:'2026-09-09'});assert.equal(original[2]['>=CREATED_DATE'],'2026-09-09T00:00:00');
-  return{day8:first.totalSeconds,day9:second.totalSeconds,firstUserTimestamp:second.items[0].createdAt,legacySeconds:legacy.totalSeconds};
+  return{day8:first.totalSeconds,day9:second.totalSeconds,firstUserTimestamp:second.items[0].createdAt};
  });
  await phase('IANA DST boundaries use the offset for each day and conserve all timer seconds',async()=>{
   const dst={timeZone:'America/New_York',utcOffsetMinutes:-300};
@@ -81,6 +80,14 @@ try{
     },Date.parse(startAt)-Date.now());
     await page.route('**/tests/native-consistency-harness.html?*',route=>route.fulfill({contentType:'text/html',body:fixture}));
     await page.route('**/extension/injected.js*',route=>route.fulfill({contentType:'application/javascript',body:source}));
+    const queries=[];
+    await page.route('**/services/timecontrol-new/**',async route=>{
+     const query=new URL(route.request().url()).searchParams,date=query.get('date_to');
+     const offset=await page.evaluate(()=>window.userCalendarNativeZone?0:180);
+     queries.push({date,offset});
+     const duration=date==='09.09.2026'?(offset?'0 : 30':'0 : 20'):(offset?'0 : 15':'0 : 25');
+     await route.fulfill({contentType:'text/html',body:dailyReport(date,'7',[['101','1',duration]],duration)});
+    });
     await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=chats&passThrough=1&taskCatalogRows=4');
     await page.waitForFunction(()=>userCalendarProbe.snapshot().record?.hasCompleteSnapshot===true,undefined,{timeout:10000});
     if(startAt.includes('20:59')){
@@ -91,14 +98,14 @@ try{
     const state=await page.evaluate(()=>({...userCalendarProbe.snapshot(),calls:userCalendarCalls,toolbar:document.querySelector('.pena-native-time-button-label').textContent}));
     assert.equal(state.today.from,'2026-09-09');assert.equal(state.dayKey,'2026-09-09');assert.equal(state.record.data.totalSeconds,1800);assert.equal(state.contactDay,'2026-09-09');
     assert.equal(state.selected.from,historical?'2026-09-06':'2026-09-09');assert.equal(state.offset,180);assert.match(state.toolbar,/0:30/);
-    assert.ok(state.calls.some(params=>params[2]['>=CREATED_DATE']==='2026-09-09T00:00:00+03:00'));assert.deepEqual(errors,[]);
+    assert.ok(queries.some(q=>q.date==='09.09.2026' && q.offset===180));assert.deepEqual(errors,[]);
     if(name.startsWith('same-day')){
      await page.locator('.pena-native-time-button').click();await page.locator('.pena-native-time-date-input').fill('2026-09-08');await page.locator('.pena-native-time-date-input').dispatchEvent('change');
      await page.waitForFunction(()=>userCalendarProbe.snapshot().selectedRecord?.hasCompleteSnapshot===true);
      await page.evaluate(()=>{window.userCalendarNativeZone={USER_TZ_AUTO:'N',SERVER_TZ_OFFSET:'0',USER_TZ_OFFSET:'0'};window.dispatchEvent(new Event('focus'));});
      await page.waitForFunction(()=>userCalendarProbe.snapshot().record?.hasCompleteSnapshot===true&&userCalendarProbe.snapshot().record.data.totalSeconds===1200&&userCalendarProbe.snapshot().selectedRecord?.hasCompleteSnapshot===true,undefined,{timeout:10000});
      const changed=await page.evaluate(()=>({...userCalendarProbe.snapshot(),calls:userCalendarCalls}));assert.equal(changed.today.from,'2026-09-09');assert.equal(changed.selected.from,'2026-09-08');assert.equal(changed.selectedRecord.data.totalSeconds,1500);assert.equal(changed.offset,0);
-     assert.ok(changed.calls.some(params=>params[2]['>=CREATED_DATE']==='2026-09-09T00:00:00+00:00'));assert.equal(changed.record.data.items.length,1);return{before:1800,after:1200,unchangedDay:changed.today.from,historicalDay:changed.selected.from,historicalSeconds:changed.selectedRecord.data.totalSeconds};
+     assert.ok(queries.some(q=>q.date==='09.09.2026' && q.offset===0));assert.equal(changed.record.data.tasks.length,1);return{before:1800,after:1200,unchangedDay:changed.today.from,historicalDay:changed.selected.from,historicalSeconds:changed.selectedRecord.data.totalSeconds};
     }
     return{today:state.today,selected:state.selected,offset:state.offset,seconds:state.record.data.totalSeconds,calls:state.calls.length};
    }finally{await page.close();}

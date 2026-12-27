@@ -118,10 +118,10 @@ for(const mode of ['tasks','chats']){
    f.config(auto);assert.equal(f.apply(),0);assert.equal(f.tickets().length,0);assert.equal(f.item.folderId,'folder:a');
   }
  });
- check(mode+': an unfiled manual placement still follows its first rule exactly once',()=>{
+ check(mode+': a previously handled unfiled dialog stays protected despite a legacy flag',()=>{
   const f=fixture(mode);Object.assign(f.item,{folderId:'',automationHandled:true,awaitingFirstRule:true});
-  assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
-  assert.equal(f.item.awaitingFirstRule,undefined);assert.equal(f.tickets().length,0);
+  assert.equal(f.apply(),0);assert.equal(f.item.folderId,'');
+  assert.equal(f.tickets().length,1);
   assert.equal(f.apply(),0);
  });
 }
@@ -300,12 +300,16 @@ for(const mode of ['chats','tasks']){
   assert.equal(f.apply(),0);f.apply();f.metas.get('chat1').automationFacts.title='Alpha';
   assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');assert.equal(f.tickets().length,0);assert.equal(f.apply(),0);
  });
- check(`${mode}: snapshot and manually unassigned dialogs never enter resorting`,()=>{
+ check(`${mode}: only confirmed unfiled placements need review`,()=>{
   for(const handled of [false,true]){
    const f=fixture(mode);f.item.folderId='';f.item.automationHandled=handled;
    const config=JSON.parse(f.storage.get(f.key));if(!handled)config.excludedIds=['chat1'];f.storage.set(f.key,JSON.stringify(config));
    f.metas.get('chat1').automationFacts.title='Beta';f.apply();f.metas.get('chat1').automationFacts.title='Alpha';f.apply();
-   assert.equal(f.tickets().length,0);assert.equal(f.item.folderId,'');
+   assert.equal(f.tickets().length,handled?1:0);assert.equal(f.item.folderId,'');
+   if(handled){
+    assert.equal(f.tickets()[0][1].ticket.from,'');delete f.item.folderId;
+    assert.equal(f.tickets().length,1);f.config(true);assert.equal(f.apply(),1);assert.equal(f.item.folderId,'folder:b');
+   }
   }
  });
  check(`${mode}: stale tickets disappear on reads even if storage cannot be repaired`,()=>{

@@ -98,7 +98,6 @@ jobs:
         run: |
           node tests/runtime-performance-safety.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tests/time-project-settings-ui-regression.mjs
           exit $LASTEXITCODE
 
       - name: Verify native list and message scrolling
@@ -113,7 +112,7 @@ jobs:
       - name: Verify elapsed freshness and automatic recovery
         shell: pwsh
         run: |
-          foreach ($suite in @('time-refresh-regression','time-live-cache-regression','time-log-empty-regression','time-global-elapsed-regression','time-startup-cycle-regression','time-snapshot-performance-regression','time-date-navigation-regression','time-day-report-regression')) {
+          foreach ($suite in @('native-time-control','time-day-report-regression','time-user-calendar-regression','time-project-settings-ui-regression','time-catalog-partitions-regression','time-clock-performance-regression','time-candidate-performance-regression','time-contact-journal-regression','time-contact-cutoff-acceptance','time-contact-ack-acceptance')) {
             node "tests/$suite.mjs"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -226,6 +225,22 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.19.0
+
+      - name: Verify time reports and transfer decisions on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@10.17.0
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install chromium
+          mkdir -p tests/artifacts
+          node tests/time-day-report-regression.mjs
+          node tests/rules-resorting-regression.mjs
+          node tests/time-user-calendar-regression.mjs
 
       - name: Verify macOS update migration and consent
         shell: bash
