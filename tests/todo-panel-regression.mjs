@@ -1,3 +1,4 @@
+import {report} from './lib/report-fixture.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import {chromium} from 'playwright';
@@ -14,6 +15,7 @@ mkdirSync('tests/artifacts',{recursive:true});const phases=[];
 try {
  for(const mode of ['chats','tasks']) {
   const page=await browser.newPage({viewport:{width:1100,height:850}}),errors=collectPageErrors(page);
+  await page.route('**/services/timecontrol-new/**',route=>route.fulfill({contentType:'text/html',body:report(new URL(route.request().url()).searchParams.get('date_from'))}));
   await page.route('**/extension/injected.js*',route=>route.fulfill({contentType:'application/javascript',body:source}));
   await page.addInitScript(()=>{window.todoCalls=0;window.__PENA_DIALOG_REPOSITORY__={todoList:()=>{window.todoCalls++;throw new Error('Removed UI must not request todos');}};});
   await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode='+mode);
