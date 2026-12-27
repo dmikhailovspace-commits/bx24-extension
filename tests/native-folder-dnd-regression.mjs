@@ -138,6 +138,10 @@ try {
 	await page.getByRole('tab',{name:'Пересортировка',exact:true}).click();
 	await page.getByRole('button',{name:'Исключения',exact:true}).click();
 	await page.getByRole('button',{name:'Снова предлагать переносы',exact:true}).click();
+	const acceptTransfer = page.getByRole('button',{name:'Подтвердить перенос',exact:true});
+	await acceptTransfer.waitFor({state:'visible',timeout:7500});
+	assert.equal((await storedItems()).find(item=>item.id==='chat225').folderId,undefined);
+	await acceptTransfer.click();
 	await page.waitForFunction(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.chats')).find(x=>x.id==='chat225')?.folderId==='folder:test');
 	assert.ok(!(await storedItems()).find(x=>x.id==='chat225').awaitingFirstRule);
 	assert.deepEqual(pageErrors, []);
