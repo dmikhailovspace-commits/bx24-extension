@@ -70,12 +70,12 @@ try{
    };
   })();
  </script><script src="../extension/injected.js"></script>`);
- for(const [name,startAt,historical] of [['UTC8 becomes user9','2026-09-08T21:30:00Z',false],['open today follows midnight','2026-09-08T20:59:56Z',false],['historical date survives midnight','2026-09-08T20:59:56Z',true],['same-day profile timezone change rechecks its own journal','2026-09-09T12:30:00Z',false]]){
+ for(const [name,startAt,historical] of [['focus after midnight','2026-09-08T19:30:00Z',false],['UTC8 becomes user9','2026-09-08T21:30:00Z',false],['open today follows midnight','2026-09-08T20:59:56Z',false],['historical date survives midnight','2026-09-08T20:59:56Z',true],['same-day profile timezone change rechecks its own journal','2026-09-09T12:30:00Z',false]]){
   await phase(name,async()=>{
    const page=await browser.newPage({viewport:{width:1100,height:800},timezoneId:'Europe/Moscow'}),errors=collectPageErrors(page);
    try{
     await page.addInitScript(offset=>{
-     const Native=Date;function Shifted(...args){if(!new.target)return new Native(Native.now()+offset).toString();return Reflect.construct(Native,args.length?args:[Native.now()+offset],new.target);}
+     window.advanceCalendar=ms=>{offset+=ms;};const Native=Date;function Shifted(...args){if(!new.target)return new Native(Native.now()+offset).toString();return Reflect.construct(Native,args.length?args:[Native.now()+offset],new.target);}
      Object.setPrototypeOf(Shifted,Native);Shifted.prototype=Native.prototype;Shifted.now=()=>Native.now()+offset;window.Date=Shifted;
     },Date.parse(startAt)-Date.now());
     await page.route('**/tests/native-consistency-harness.html?*',route=>route.fulfill({contentType:'text/html',body:fixture}));
@@ -90,6 +90,15 @@ try{
     });
     await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=chats&passThrough=1&taskCatalogRows=4');
     await page.waitForFunction(()=>userCalendarProbe.snapshot().record?.hasCompleteSnapshot===true,undefined,{timeout:10000});
+    if (name==='focus after midnight') {
+     await page.locator('.pena-native-time-button').click();
+     await page.waitForFunction(()=>userCalendarProbe.snapshot().selectedRecord?.hasCompleteSnapshot===true);
+     const before=queries.length;
+     await page.evaluate(()=>{advanceCalendar(7200000);window.dispatchEvent(new Event('pageshow'));window.dispatchEvent(new Event('focus'));});
+     await page.waitForFunction(()=>userCalendarProbe.snapshot().dayKey==='2026-09-09'&&userCalendarProbe.snapshot().record?.hasCompleteSnapshot===true);
+     await page.waitForTimeout(350);
+     assert.deepEqual(queries.slice(before).map(q=>q.date),['09.09.2026']);
+    }
     if(startAt.includes('20:59')){
      await page.locator('.pena-native-time-button').click();
      if(historical){await page.locator('.pena-native-time-date-input').fill('2026-09-06');await page.locator('.pena-native-time-date-input').dispatchEvent('change');}

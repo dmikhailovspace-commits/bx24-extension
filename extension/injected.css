@@ -1130,6 +1130,7 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-automation-info h4{margin:0;font-size:13px;font-weight:650}
 .pena-automation-info p{margin:0;color:#526480;overflow-wrap:anywhere}
 .pena-automation-tickets{display:grid;gap:16px}
+.pena-automation-tickets.--many>.pena-automation-ticket{content-visibility:auto;contain-intrinsic-block-size:auto 190px}
 .pena-automation-ticket,.pena-automation-notice{display:grid;gap:8px;padding:16px;border:1px solid #d7dfeb;border-radius:8px;background:#fff;overflow-wrap:anywhere}
 .pena-automation-notice button{justify-self:start;margin-top:4px}
 .pena-automation-ticket-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
@@ -1144,7 +1145,7 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-review-progress progress{min-width:0}
 .pena-automation-tickets .pena-review-collection{display:grid;gap:10px;padding:18px;border:1px solid #d5dfef;border-radius:10px;background:#fff;color:#526480}
 .pena-review-collection>div{font-size:14px;font-weight:650}
-.pena-automation-tickets .pena-review-remaining{padding:9px 14px;border:1px solid #c7d7fc;border-radius:8px;background:#eff5ff;color:#214ec2;font-weight:600}
+.pena-automation-tickets .pena-review-remaining,.pena-automation-tickets .pena-review-background{padding:9px 14px;border:1px solid #c7d7fc;border-radius:8px;background:#eff5ff;color:#214ec2;font-weight:600}
 .pena-automation-ticket.--selected{border-color:#7293f3;background:#f3f6ff}
 .pena-automation-auto-accept{display:grid;gap:8px;padding:12px 16px;border:1px solid #d7dfeb;border-radius:8px;background:#fff}
 .pena-automation-auto-status:empty{display:none}

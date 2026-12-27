@@ -14,7 +14,14 @@ for(const name of ['_applyDialogAutomation','_hydrateAllDialogControlModesFromRe
  assert.ok(pattern.test(source),name);source=source.replace(pattern,'$1\n window.perfCounts && (window.perfCounts["'+name+'"]=(window.perfCounts["'+name+'"]||0)+1);');
 }
 source=source.replace('\tasync function boot() {',`\tasync function boot() {
- window.perfApi={isLazy:_isDialogNativeLazyMode,seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),save:_saveDialogControlItemsForMode,items:_getDialogControlItemsForMode,
+ window.perfApi={renew:()=>{
+  const scope=_getDialogTimeIdentityScopeKey();
+  for(const id of perfRecords.keys()){
+   const proof=_dialogAutomationVerifiedTasks.get(scope+':'+id);
+   if(proof) proof.at-=30000;
+  }
+  _scheduleDialogAutomationRefresh(scope,0);
+ },isLazy:_isDialogNativeLazyMode,seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),save:_saveDialogControlItemsForMode,items:_getDialogControlItemsForMode,
  key:_dialogAutomationKey,schedule:_scheduleDialogAutomation,get:_getDialogRecentMeta,merge:_mergeDialogTaskCatalogRows,render:()=>_renderDialogControlNativeSwitcher(findContainer(),_getDialogControlItems()),tickets:_dialogAutomationTickets};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),page=await browser.newPage({viewport:{width:1100,height:800}});
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -28,13 +35,13 @@ const metrics=async()=>Object.fromEntries((await cdp.send('Performance.getMetric
 const phases=[];
 const profiling=process.env.PENA_PERF_PROFILE==='1';
 async function phase(name,action){
- await page.evaluate(()=>{window.perfCounts={};window.perfLong=[];window.perfLag=[];window.perfApiCalls=0;window.perfBytes=0;});
+ await page.evaluate(()=>{window.perfCounts={};window.perfLong=[];window.perfLag=[];window.perfApiCalls=0;window.perfPackets=0;window.perfIds=new Set();window.perfBytes=0;});
  const cpuBefore=await rendererCpu();const before=await metrics();if(profiling)await cdp.send('Profiler.start');const at=performance.now();await action();
  const elapsed=performance.now()-at,after=await metrics(),{profile}=profiling?await cdp.send('Profiler.stop'):{profile:{nodes:[]}};
  const cpuAfter=await rendererCpu();
  assert.deepEqual([...cpuAfter.keys()].sort(),[...cpuBefore.keys()].sort(),'Renderer population must stay stable during measurement');
  const rendererCpuMs=[...cpuAfter].reduce((ms,[id,seconds])=>ms+(seconds-cpuBefore.get(id))*1000,0);
- const sample=await page.evaluate(()=>({counts:perfCounts,long:perfLong,lag:perfLag,apiCalls:perfApiCalls,storageBytes:perfBytes,heap:performance.memory?.usedJSHeapSize}));
+ const sample=await page.evaluate(()=>({counts:perfCounts,long:perfLong,lag:perfLag,apiCalls:perfApiCalls,packets:perfPackets,distinct:perfIds.size,storageBytes:perfBytes,heap:performance.memory?.usedJSHeapSize}));
  const top=new Map(),nodes=new Map(profile.nodes.map(n=>[n.id,n]));
  for(let i=0;i<(profile.samples||[]).length;i++){
   const node=nodes.get(profile.samples[i]),name=node?.callFrame.functionName||(node?.callFrame.url+':'+node?.callFrame.lineNumber)||'(anonymous)';
@@ -62,14 +69,23 @@ try{
  await page.waitForFunction(()=>window.perfApi&&window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
  assert.equal(await page.evaluate(()=>perfApi.isLazy()),true,'Benchmark uses the shipping native list');
  await page.evaluate(count=>{
-  window.perfRecords=new Map();window.perfApiCalls=0;window.perfBytes=0;window.perfCounts={};window.perfLong=[];window.perfLag=[];
+  window.perfRecords=new Map();window.perfApiCalls=0;window.perfPackets=0;window.perfIds=new Set();window.perfBytes=0;window.perfCounts={};window.perfLong=[];window.perfLag=[];
   new PerformanceObserver(list=>perfLong.push(...list.getEntries().map(x=>x.duration))).observe({type:'longtask'});
   let expected=performance.now()+25;setInterval(()=>{perfLag.push(Math.max(0,performance.now()-expected));expected=performance.now()+25;},25);
   const write=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){perfBytes+=String(value).length*2;return write.call(this,key,value);};
-  const original=BX.rest.callMethod;
+  const original=BX.rest.callMethod,originalBatch=BX24.callBatch;
+  BX24.callBatch=function(calls,callback,...args){
+   const entries=Object.entries(calls);
+   if(!entries.every(([,job])=>job.method==='tasks.task.list'&&Array.isArray(job.params.filter?.ID)))return originalBatch.call(this,calls,callback,...args);
+   const results={};perfPackets++;
+   for(const [key,{method,params}] of entries)BX.rest.callMethod(method,params,response=>{
+    results[key]=response;if(Object.keys(results).length===entries.length)callback(results);
+   });
+  };
   BX.rest.callMethod=function(method,params,callback){
    if(method==='tasks.task.list'&&Array.isArray(params.filter?.ID)){
     perfApiCalls++;const tasks=params.filter.ID.map(id=>perfRecords.get(String(id))).filter(Boolean);
+    tasks.forEach(task=>perfIds.add(task.id));
     setTimeout(()=>callback({error:()=>null,data:()=>({tasks:structuredClone(tasks)})}),15);return;
    }
    if(method==='im.dialog.get'){
@@ -99,10 +115,19 @@ try{
   await page.evaluate(()=>{localStorage.setItem(perfApi.key('tasks'),JSON.stringify(perfConfig));perfApi.schedule();});
   await page.waitForTimeout(14000);
  });
- await phase('unchanged-refresh',async()=>{await page.waitForTimeout(12000);});
+ // An efficient first pass finishes before second 14. Make the same
+ // records due again during the quiet window, without expiring any facts.
+ if(!process.env.PENA_PERF_SOURCE)assert.equal(phases.at(-1).distinct,count,'All IDs covered before the quiet window');
+ await phase('unchanged-refresh',async()=>{
+  if(!process.env.PENA_PERF_SOURCE)await page.evaluate(()=>perfApi.renew());
+  await page.waitForTimeout(12000);
+ });
  if(!process.env.PENA_PERF_SOURCE){
   const quiet=phases.at(-1);
-  assert.ok(quiet.apiCalls>=8,'Freshness audit remains active');
+  assert.ok(quiet.apiCalls>=Math.ceil(count/50),'Freshness audit remains active');
+  assert.equal(quiet.distinct,count,'Unchanged audit covers the whole catalog once');
+  assert.ok(quiet.apiCalls<=Math.ceil(count/50)+2,'No repeated page sweep');
+  assert.ok(quiet.packets<=Math.ceil(count/350)+2,'Bounded HTTP traffic');
   assert.equal(quiet.counts._hydrateAllDialogControlModesFromRecent||0,0,'Unchanged data never rebuilds the catalog');
   assert.equal(quiet.counts._applyDialogAutomation||0,0,'Unchanged data never reruns rules');
   assert.equal(quiet.counts._renderDialogControlNativeSwitcher||0,0,'Unchanged data never redraws folders');

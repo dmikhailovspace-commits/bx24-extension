@@ -3,14 +3,18 @@ import vm from 'node:vm';
 import {createRequire} from 'node:module';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 const source=readFileSync(new URL('../extension/injected.js',import.meta.url),'utf8');
-const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+const section=(start,end)=>{
+ const from=source.indexOf(start),to=source.indexOf(end,from);
+ assert.ok(from>=0&&to>from,'Missing test boundary for '+start);
+ return source.slice(from,to);
+};
 const runtime=[
  section('\tfunction _createBxRestError(', '\n\tlet _dialogRestQueue'),
  section('\tfunction _normalizeBxRestPageResult(', '\n\tfunction _callBxRestPageWithTimeout'),
  section('\tfunction _isBxRestReadRetryable(', '\n\tasync function _callBxRestReadPage'),
  section('\tfunction _isBxRestBatchPressureError(', '\n\tfunction _extractDialogRecentItems'),
  section('\tasync function _runDialogRecentJobs(', '\n\tfunction _normalizeDialogRecentAuthorProfile'),
- section('\tasync function _callDialogTimeElapsedPages(', '\n\tconst _dialogTimeForcedRefreshes')
+ section('\tasync function _callDialogTimeElapsedPages(', '\n\tasync function _fetchDialogDayReport')
 ].join('\n');
 const phases=[];
 const phase=async(name,fn)=>{const start=Date.now();const evidence=await fn();phases.push({name,status:'PASS',ms:Date.now()-start,evidence});};
@@ -39,6 +43,14 @@ try {
   assert.equal(model.describeElapsedError({code:'ERROR_CORE'}).reason,'unknown');
   const sanitized=model.describeElapsedError({code:'ERROR_CORE',message:'auth=secret https://portal.test/rest/token'});
   assert.doesNotMatch(JSON.stringify(sanitized),/secret|portal\.test|\/rest\/token/);
+ });
+ await phase('read-only task card batches work while task edits remain blocked',async()=>{
+  const {context,calls}=setup((batch,callback)=>callback(Object.fromEntries(Object.entries(batch).map(([key,job])=>[key,success({task:{id:job.params.taskId}})]))));
+  const cards=['10','11','12'].map(taskId=>({method:'tasks.task.get',params:{taskId}}));
+  const pages=await context._callBxRestPagesFast(cards);
+  assert.deepEqual(Array.from(pages,p=>p.data.task.id),['10','11','12']);
+  await assert.rejects(context._callBxRestPagesFast([...cards,{method:'tasks.task.update',params:{taskId:'10'}}]),e=>e.code==='BATCH_READ_ONLY');
+  assert.equal(calls.batch.length,1);assert.equal(calls.single.length,0);
  });
  for(const code of ['QUERY_LIMIT_EXCEEDED','OPERATION_TIME_LIMIT','NETWORK_ERROR'])await phase(`50-read ${code} does not fan out or retry`,async()=>{
   const {context,calls}=setup((_jobs,callback)=>callback({error:()=>code}));

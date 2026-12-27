@@ -240,6 +240,7 @@ jobs:
           mkdir -p tests/artifacts
           node tests/time-day-report-regression.mjs
           node tests/rules-resorting-regression.mjs
+          PENA_RULES_SCENARIO='Stable progress during|Bounded warm audit|Independent card queue|Change feed rejects|Grouped edit cannot|Review reuses|Packet limits on' node tests/rules-live-regression.mjs
           node tests/time-user-calendar-regression.mjs
 
       - name: Verify macOS update migration and consent

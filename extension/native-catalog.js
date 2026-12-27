@@ -793,7 +793,42 @@
 		};
 	}
 
+	function automationChangedAt(task) {
+		const raw = task?.CHANGED_DATE ?? task?.changedDate;
+		if (typeof raw!=='string' || !/^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:?\d\d)$/i.test(raw)) return 0;
+		return Date.parse(raw) || 0;
+	}
+	function automationDeltaRows(page,since) {
+		const root = page?.data?.result || page?.data;
+		const rows = Array.isArray(root) ? root : root?.tasks ?? root?.items;
+		if (!Array.isArray(rows) || rows.length>=50 || page.next>0 || page.total>rows.length ||
+			root.hasMore===true || root.hasMorePages===true) return null;
+		const byTask = new Map(), chats = new Set();
+		for (const task of rows) {
+			const raw = String(task?.ID ?? task?.id ?? '');
+			const chat = String(task?.CHAT_ID ?? task?.chatId ?? task?.chat?.id ?? '').replace(/^chat/i,'');
+			if (!raw || normalizeAutomationId(raw)!==raw || byTask.has(raw) || automationChangedAt(task)<since ||
+				(chat && chats.has(chat))) return null;
+			if (chat) chats.add(chat);
+			byTask.set(raw,task);
+		}
+		return byTask;
+	}
+
+	// A percentage is meaningful only while the original set stays fixed.
+	// Late arrivals switch the panel to a cumulative count for this pass.
+	// A timeout, exclusion or disappearance is never a completed check.
+	function automationProgress(previous, remaining, resolved) {
+		const done = previous?.done || new Set();
+		for (const id of resolved) if (!remaining.has(id)) done.add(id);
+		const total = previous ? previous.total : remaining.size;
+		const fixed = total && done.size + remaining.size === total &&
+			(!previous || [...remaining].every(id => previous.remaining.has(id)));
+		return {remaining, done, completed:done.size, total:fixed ? total : 0};
+	}
+
 	return Object.freeze({
+		automationProgress, automationDeltaRows, automationChangedAt,
 		sortingTransfer, sortingTransferAsync, mergeSortingTransfer,
 		automationFields, taskAutomationFacts, taskAutomationSnapshot, taskParticipation, isCompletedTask, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
 		createPlacementIndex, parseNativeRank,

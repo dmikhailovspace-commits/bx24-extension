@@ -5,7 +5,7 @@ import {startHarnessServer} from './lib/harness-server.mjs';
 
 const source=readFileSync(process.env.PENA_RULES_SOURCE || 'extension/injected.js','utf8');
 const injected=source.replace('\tasync function boot() {',`\tasync function boot() {
- window.liveRules={items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,
+ window.liveRules={clock:at=>{_ensureDialogTimePortalDate.clock={at,receivedAt:Date.now()};},items:_getDialogControlItemsForMode,save:_saveDialogControlItemsForMode,key:_dialogAutomationKey,
  move:_moveDialogControlItemsToFolder,removeFolder:_removeDialogControlFolder,
  seed:meta=>_setDialogRecentMeta(_dialogRecentMeta,meta),get:_getDialogRecentMeta,
  apply:_applyDialogAutomation,open:_openDialogAutomation,read:id=>_callBxRestMethod('tasks.task.get',{taskId:id}),
@@ -13,8 +13,9 @@ const injected=source.replace('\tasync function boot() {',`\tasync function boot
  mountButton:button=>_setDialogRulesButtonState(button,_dialogRulesButtonState()),
  sync:_syncDialogRulesButtons,schedule:_scheduleDialogAutomation,tickets:_dialogAutomationTickets,select:_setDialogControlNativeActiveFolderId};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true}),results=[];
+const focus=(process.env.PENA_RULES_SCENARIO||'').split('|').filter(Boolean);
 async function scenario(name,run){
- if(process.env.PENA_RULES_SCENARIO&&!name.includes(process.env.PENA_RULES_SCENARIO))return;
+ if(focus.length&&!focus.some(part=>name.includes(part)))return;
  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  try{
   await page.route('**/extension/injected.js*',route=>route.fulfill({contentType:'application/javascript',body:injected}));
@@ -242,6 +243,368 @@ try{
   if(issue==='busy detail')await page.evaluate(()=>liveHeld.shift()());
   assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(x=>x.id==='chat99075').folderId),'folder:live-a');
  });
+
+for(const growth of ['arrival','expiry'])await scenario('Stable progress during '+growth,async page=>{
+  await page.waitForTimeout(350);
+  await page.clock.install();
+  await page.evaluate(growth=>{
+   liveConfigure(false);
+   localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+   window.packets=[];window.next=960000;
+   window.appendTasks=(n,age=0)=>{
+    const items=liveRules.items('tasks'),rows=[];
+    for(let i=0;i<n;i++){
+     const id=String(next++);
+     rows.push(liveTaskRecords[id]={id,chatId:id,title:'Задача',createdBy:'7',status:i===0?'5':'3'});
+     items.push({id:'chat'+id,taskId:id,title:'Задача',folderId:'folder:live-a',automationHandled:true});
+    }
+    liveRules.save('tasks',items);
+    if(age)liveRules.prime(rows,age);
+    liveRules.apply('tasks',items);liveRules.schedule(0);
+   };
+   BX.rest.callBatch=(calls,callback)=>{
+    const results={};
+    for(const [key,{params}] of Object.entries(calls)){
+     const ids=params.filter.ID,tasks=ids.map(id=>structuredClone(liveTaskRecords[id]));
+     liveListRequests.push(ids);
+     results[key]={data:()=>({tasks}),error:()=>null};
+    }
+    packets.push(()=>callback(results));
+   };
+   appendTasks(1,1);
+   appendTasks(400,growth==='expiry'?121000:0);
+   if(growth==='expiry'){appendTasks(150,118700);appendTasks(300,118250);}
+   liveRules.open();
+  },growth);
+  await page.getByRole('tab',{name:'Пересортировка'}).click();
+  const panel=page.locator('.pena-automation-tickets'),text=()=>panel.locator('.pena-review-remaining,.pena-review-background').innerText({timeout:1600});
+  await page.clock.runFor(950);
+  assert.equal(await page.evaluate(()=>packets.length),2);
+  assert.doesNotMatch(await text(),/Задач на проверке|Проверили/);
+  await page.evaluate(()=>packets.shift()());
+  await page.clock.runFor(200);
+  const done=await text();
+  assert.match(done,/Проверили [1-9]\d* задач/);
+  for(const n of [150,300]){
+   await page.clock.runFor(390);
+   await page.evaluate(([n,growth])=>{
+    if(growth==='arrival')appendTasks(n);
+    else liveRules.schedule(0);
+    liveRules.save('tasks',liveRules.items('tasks').map(x=>({...x})));
+    liveRules.schedule(0);
+   },[n,growth]);
+   await page.clock.runFor(130);
+   assert.equal(await text(),done,'New arrivals and aging rows must not reduce the verified count');
+  }
+  // The final arrival has its own three seconds in the foreground.
+  await page.clock.runFor(3300);
+  assert.match(await text(),/в фоне/);
+  assert.equal((await text()).split('.')[0],done.split('.')[0]);
+  assert.ok(await page.evaluate(()=>packets.length>=2),'An outstanding packet cannot block the next one');
+  for(let i=0;i<6;i++){
+   await page.evaluate(()=>packets.pop()?.());
+   await page.clock.runFor(230);
+  }
+  assert.equal(await panel.locator('.pena-review-remaining,.pena-review-background').count(),0);
+  assert.equal(await panel.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),4);
+  assert.deepEqual(await page.evaluate(()=>[liveListRequests.flat().length,new Set(liveListRequests.flat()).size,liveRequests.length]),[850,850,0]);
+});
+for(const channel of ['batch','single','delta','overflow','wrong date','malformed','quota','denied','later edit'])await scenario('Bounded warm audit: '+channel,async page=>{
+ await page.waitForTimeout(350);
+ await page.clock.install();
+ await page.evaluate(channel=>{
+  liveConfigure(false);
+  const items=liveRules.items('tasks');
+  localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.map(i=>i.id)));
+  const supportsDate=!['batch','single'].includes(channel);
+  if(channel==='single')BX24.callBatch=BX.rest.callBatch=undefined;
+  const now=Date.now(),old=new Date(now-600000).toISOString();
+  const rows=[];
+  for(let i=0;i<850;i++){
+   const id=String(970000+i);
+   rows.push(liveTaskRecords[id]={id,chatId:id,title:'Задача',createdBy:'7',status:'3',...(supportsDate?{changedDate:old}:{})});
+   items.push({id:'chat'+id,taskId:id,title:'Задача',folderId:'folder:live-a',automationHandled:true});
+  }
+  liveRules.save('tasks',items);
+  liveRules.clock(now+300000);
+  liveRules.prime(rows,30500);
+  liveRules.apply('tasks',items);
+  const updated=liveTaskRecords['970849'];updated.status='5';updated.changedDate=new Date(now+295000).toISOString();
+  window.dates=[];window.starts=[];
+  const previous=BX.rest.callMethod;
+  BX.rest.callMethod=function(method,params,cb){
+   if(method==='tasks.task.list'&&params.filter?.['>=CHANGED_DATE']){
+    dates.push({date:Date.parse(params.filter['>=CHANGED_DATE'])-now,start:params.start,fields:params.select});
+    const tasks=[structuredClone(updated)];
+    if(channel==='overflow') for(let i=0;i<49;i++)tasks.push({...rows[i],changedDate:updated.changedDate});
+    if(channel==='wrong date')tasks[0].changedDate=old;
+    const error=({quota:'QUERY_LIMIT_EXCEEDED',denied:'ACCESS_DENIED'})[channel];
+    const send=()=>cb({error:()=>error?{error}:null,data:()=>channel==='malformed'?{}:{tasks}});
+    if(channel==='later edit')liveHeld.push(send);else send();
+    return;
+   }
+   if(method==='tasks.task.list'&&params.filter?.ID) starts.push(params.start);
+   return previous.apply(this,arguments);
+  };
+  liveRules.schedule(0);
+ },channel);
+ await page.clock.runFor(360);
+ if(channel==='later edit'){
+  await page.evaluate(()=>{liveTaskRecords['970849'].status='3';liveEmit('970849',{STATUS:'3'});});
+  await page.clock.runFor(240);
+  await page.evaluate(()=>liveHeld.shift()());
+ }
+ await page.clock.runFor(channel==='single'?3000:1000);
+ const info=await page.evaluate(()=>({dates,starts,reads:liveListRequests.flat(),details:liveRequests,batches:window.liveBatchCount||0,
+  tickets:liveRules.tickets('tasks').map(([id])=>id),folder:liveRules.items('tasks').find(i=>i.taskId==='970849').folderId,
+  age:Date.now()-liveRules.get('chat970000').taskCatalogFetchedAt}));
+ const direct=['batch','single','overflow','wrong date','malformed'].includes(channel);
+ if(!['batch','single'].includes(channel)){
+  assert.equal(info.dates.length,1);assert.equal(info.dates[0].start,-1);assert.ok(info.dates[0].fields.includes('CHANGED_DATE'));
+  assert.ok(Math.abs(info.dates[0].date-209500)<1000,'server clock and overlap');
+ }else assert.equal(info.dates.length,0);
+ if(direct){
+  assert.equal(info.reads.length,850);assert.equal(new Set(info.reads).size,850);
+  assert.equal(info.starts.length,17);assert.ok(info.starts.every(start=>start===-1));
+  if(channel!=='single')assert.ok(info.batches>=2&&info.batches<=4);
+ }else{
+  assert.equal(info.reads.length,0);
+  assert.ok(info.age>30000,'absence from changes is not proof');
+ }
+ assert.deepEqual(info.tickets,['quota','denied','later edit'].includes(channel)?[]:['chat970849']);
+ assert.equal(info.folder,'folder:live-a');
+ assert.deepEqual(info.details,channel==='later edit'?['970849']:[]);
+ if(channel==='delta'){
+  await page.clock.fastForward(61000);
+  await page.clock.runFor(1300);
+  assert.ok(await page.evaluate(()=>liveListRequests.flat().includes('970000')),'periodic direct renewal is not skipped');
+ }
+});
+
+for(const issue of ['partial','pressure','stale','one slow','lost packet','thirty omitted'])await scenario('Independent card queue: '+issue, async page=>{
+ await page.waitForTimeout(350);
+ await page.clock.install();
+ await page.evaluate(issue=>{
+  liveConfigure(false);
+  const items=liveRules.items('tasks');
+  localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.map(i=>i.id)));
+  for(let i=0;i<850;i++){
+   const id=String(950000+i);
+   liveTaskRecords[id]={id,chatId:id,title:'Задача',status:'5',createdBy:'7'};
+   if(i>4&&i<849)liveTaskRecords[id].status='3';
+   items.push({id:'chat'+id,taskId:id,title:'Задача',folderId:'folder:live-a',automationHandled:true});
+  }
+  window.cardPackets=[];
+  window.cards=[];
+  window.lost=[];
+  const old=BX.rest.callMethod;
+  BX.rest.callMethod=function(method,params,cb){
+   if(method==='tasks.task.get'&&issue==='one slow'&&params.taskId==='950000'){
+    liveRequests.push(params.taskId);cards.push(()=>cb({error:()=>null,data:()=>({task:structuredClone(liveTaskRecords[params.taskId])})}));return;
+   }
+   return old.apply(this,arguments);
+  };
+  BX.rest.callBatch=(calls,callback)=>{
+   const result={};
+   let card=false,first=false;
+   for(const [key,{method,params}] of Object.entries(calls)){
+    if(method==='tasks.task.get'){
+     const task=structuredClone(liveTaskRecords[params.taskId]);
+     card=true;cardPackets.push(params.taskId);
+     if(issue==='partial'&&params.taskId==='950001')continue;
+     result[key]={error:()=>issue==='pressure'&&params.taskId==='950002'?{error:'QUERY_LIMIT_EXCEEDED'}:null,data:()=>({task})};
+    }else{
+     const ids=params.filter.ID;
+     liveListRequests.push(ids);
+     if(ids.includes('950000'))first=true;
+     const tasks=ids.filter(id=>+id>=950000+(issue==='one slow'?1:issue==='lost packet'?0:issue==='thirty omitted'?30:5)).map(id=>structuredClone(liveTaskRecords[id]));
+     result[key]={error:()=>null,data:()=>({tasks})};
+    }
+   }
+   if(card)cards.push(()=>callback(result));
+   else if(first&&issue==='lost packet'&&!lost.length)lost.push(()=>callback(result));
+   else callback(result);
+  };
+  liveRules.save('tasks',items);
+  liveRules.open();liveRules.schedule(0);
+ },issue);
+ await page.clock.runFor(1100);
+ const state=()=>page.evaluate(()=>[liveListRequests.flat().length,liveRules.tickets('tasks').map(([id])=>id).sort(),liveRequests,cardPackets]);
+ const [read,visible,requests,cards]=await state();
+ assert.equal(read,850,'Neither a slow packet nor inaccessible cards may stall the rest of the catalog');
+ assert.ok(visible.includes('chat950849'));
+ if(issue==='lost packet'){
+  assert.equal(visible.length,1);
+  await page.clock.runFor(14000);
+  assert.equal((await state())[1].length,6,'Local timeout gets one bounded retry');
+  await page.evaluate(()=>lost.shift()());
+  await page.clock.runFor(300);
+  assert.equal((await state())[0],1200);return;
+ }
+ assert.deepEqual(cards,Array.from({length:issue==='one slow'?0:issue==='thirty omitted'?30:5},(_,i)=>String(950000+i)));
+ assert.deepEqual(requests,issue==='one slow'?['950000']:[]);
+ if(issue==='stale'){
+  await page.evaluate(()=>{liveTaskRecords['950003'].status='3';liveEmit('950003',{STATUS:'3'});});
+  await page.clock.runFor(200);
+ }
+ await page.evaluate(()=>window.cards.shift()());
+ await page.clock.runFor(750);
+ const [,tickets,reads]=await state();
+ const omit=issue==='stale'?'chat950003':issue==='pressure'?'chat950002':null;
+ assert.deepEqual(tickets,['chat950000','chat950001','chat950002','chat950003','chat950004','chat950849'].filter(id=>id!==omit));
+ assert.deepEqual(reads,issue==='partial'?['950001']:issue==='one slow'?['950000']:issue==='stale'?['950003']:[]);
+ assert.equal(await page.evaluate(()=>liveRules.items('tasks').filter(i=>i.taskId&&i.folderId==='folder:live-b').length),0);
+});
+
+for(const auto of [false,true])await scenario('Change feed rejects stale, incomplete and conflicting versions, auto='+auto,async page=>{
+ await page.waitForTimeout(350);
+ await page.clock.install();
+ await page.evaluate(auto=>{
+  liveConfigure(auto);
+  const items=liveRules.items('tasks');
+  localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.map(i=>i.id)));
+  const now=Date.now(),date=age=>new Date(now-age).toISOString();
+  const rows=[];
+  for(let i=0;i<210;i++){
+   const id=String(974000+i),chatId=String(975000+i);
+   rows.push(liveTaskRecords[id]={id,chatId,title:'Тест',createdBy:'7',status:'3',changedDate:date(40000)});
+   items.push({id:'chat'+chatId,taskId:id,title:'Тест',folderId:'folder:live-a',automationHandled:true});
+  }
+  liveRules.save('tasks',items);liveRules.clock(now);liveRules.prime(rows,30500);liveRules.apply('tasks',items);
+  const delta=rows.slice(0,6).map(row=>({...row,status:'5',changedDate:date(500)}));
+  delta[0].changedDate=date(60000);        // Older than the confirmed status.
+  delta[1].changedDate=date(-300000);      // Future date.
+  delta[2].changedDate=date(40000);        // Conflicting same-second update.
+  delete delta[3].chatId;
+  delta[4].chatId='888888';
+  liveTaskRecords[delta[0].id]=delta[0];    // ID lookup can itself be stale.
+  liveTaskRecords[delta[5].id]=delta[5];    // Only this change is valid.
+  window.changeCount=0;
+  const old=BX.rest.callMethod;
+  BX.rest.callMethod=function(method,params,callback){
+   if(method==='tasks.task.list'&&params.filter?.['>=CHANGED_DATE']){
+    changeCount++;callback({error:()=>null,data:()=>({tasks:delta})});return;
+   }
+   return old.apply(this,arguments);
+  };
+  window.wrongMoves=[];
+  document.addEventListener('pena-automation-review-changed',()=>{
+   const items=liveRules.items('tasks');
+   for(const row of items)if(row.taskId>='974000'&&row.taskId<'974005'&&row.folderId!=='folder:live-a')wrongMoves.push(row.taskId);
+   for(const [id] of liveRules.tickets('tasks'))if(/^chat97500[0-4]$/.test(id))wrongMoves.push(id);
+  });
+  liveRules.schedule(0);
+ },auto);
+ await page.clock.runFor(1400);
+ const info=await page.evaluate(()=>[changeCount,wrongMoves,liveListRequests.flat().sort(),liveRequests,
+  liveRules.tickets('tasks').map(([id])=>id),
+  liveRules.items('tasks').filter(i=>i.folderId==='folder:live-b').map(i=>i.id),
+  liveRules.get('chat975000').automationFacts.status]);
+ assert.deepEqual(info,[1,[],['974000','974001','974002','974003','974004'],[],auto?[]:['chat975005'],auto?['chat975005']:[],'3']);
+});
+await scenario('Review reuses unchanged controls and selects later arrivals',async page=>{
+ await page.waitForTimeout(350);
+ await page.clock.install();
+ await page.evaluate(()=>{
+  liveConfigure(false);
+  const items=liveRules.items('tasks');
+  localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.map(i=>i.id)));
+  for(let i=0;i<450;i++){
+   const id=String(977000+i);
+   liveTaskRecords[id]={id,chatId:id,title:'Одинаковая задача',createdBy:'7',status:'5'};
+   items.push({id:'chat'+id,taskId:id,title:'Одинаковая задача',folderId:'folder:live-a',automationHandled:true});
+  }
+  window.liveListHold=true;
+  liveRules.save('tasks',items);liveRules.open();liveRules.schedule(0);
+ });
+ await page.clock.runFor(950);
+ await page.evaluate(()=>liveHeld.splice(0,5).forEach(cb=>cb()));
+ await page.clock.runFor(200);
+ const cards=page.locator('.pena-automation-tickets>.pena-automation-ticket');
+ assert.equal(await cards.count(),250);
+ const selected=cards.first().locator('.pena-automation-ticket-heading input');
+ await selected.check();
+ await selected.evaluate(el=>{window.control=el;el.focus();});
+ await page.evaluate(()=>liveHeld.splice(0).forEach(cb=>cb()));
+ await page.clock.runFor(300);
+ assert.equal(await cards.count(),450);
+ assert.ok(await selected.evaluate(el=>el===control&&el.checked&&document.activeElement===el));
+ await cards.first().getByRole('button',{name:'Выбрать похожие'}).click();
+ assert.equal(await page.locator('.pena-automation-ticket-heading input:checked').count(),450);
+ await cards.first().getByRole('button',{name:'Пропустить',exact:true}).click();
+ assert.equal(await cards.count(),449);
+ assert.equal(await page.locator('.pena-automation-ticket-heading input:checked').count(),449);
+ await cards.last().getByRole('button',{name:'Подтвердить перенос',exact:true}).click();
+ assert.equal(await cards.count(),448);
+ assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(item=>item.taskId==='977449').folderId),'folder:live-b');
+});
+
+await scenario('Grouped edit cannot clear another task pending a current revision',async page=>{
+ await page.waitForTimeout(350);await page.clock.install();
+ await page.evaluate(()=>{
+  liveConfigure(true);
+  localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(liveRules.items('tasks').map(i=>i.id)));
+  const now=Date.now();
+  liveRules.clock(now);
+  for(const id of ['973001','973002','973003']){
+   liveSeed('chat'+id,id,'3');
+   const row=liveTaskRecords[id]={id,chatId:id,title:'Тест',createdBy:'7',status:'3',changedDate:new Date(now-40000).toISOString()};
+   liveRules.prime([row],100);
+   row.status='5';row.changedDate=new Date(now-(id==='973002'?60000:50)).toISOString();
+  }
+  liveRules.apply('tasks',liveRules.items('tasks'));
+  for (const id of ['973001','973002','973003'])liveEmit(id,{STATUS:'5'});
+ });
+ const placed=()=>page.evaluate(()=>liveRules.items('tasks').filter(i=>i.folderId==='folder:live-b').map(i=>i.taskId).sort());
+ await page.clock.runFor(1000);
+ assert.deepEqual(await placed(),['973001','973003']);
+ assert.deepEqual(await page.evaluate(()=>[liveRules.get('chat973002').automationFacts.status,liveRequests]),['3',['973002']]);
+ await page.evaluate(()=>{liveTaskRecords['973002'].changedDate=new Date(Date.now()-20).toISOString();});
+ await page.clock.runFor(2000);
+ assert.deepEqual(await placed(),['973001','973002','973003']);
+});
+
+for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limits on a '+cadence+' connection',async page=>{
+ await page.waitForTimeout(350);
+ await page.clock.install();
+ await page.evaluate(cadence=>{
+  liveConfigure(false);
+  const items=liveRules.items('tasks');
+  localStorage.setItem(liveRules.key('tasks')+'.locks',JSON.stringify(items.map(i=>i.id)));
+  for(let i=0;i<2400;i++){
+   const id=String(940000+i);
+   liveTaskRecords[id]={id,chatId:id,title:'Тест',status:i===2399?'5':'3',createdBy:'7'};
+   items.push({id:'chat'+id,taskId:id,title:'Тест',folderId:'folder:live-a',automationHandled:true});
+  }
+  const original=BX24.callBatch;
+  window.packetSizes=[];window.inFlight=0;window.peak=0;
+  if(cadence==='no batch'){
+   BX.rest.callBatch=BX24.callBatch=undefined;
+   const single=BX.rest.callMethod;
+   BX.rest.callMethod=function(m,p,cb){
+    if(m==='tasks.task.list'&&p.filter?.ID){
+     peak=Math.max(peak,++inFlight);
+     return single.call(this,m,p,result=>setTimeout(()=>{inFlight--;cb(result);},900));
+    }
+    return single.apply(this,arguments);
+   };
+  }else BX24.callBatch=(calls,cb,...args)=>{
+   if(!Object.values(calls).every(c=>c.method==='tasks.task.list'&&c.params.filter?.ID))return original(calls,cb,...args);
+   peak=Math.max(peak,++inFlight);packetSizes.push(Object.keys(calls).length);
+   original(calls,result=>setTimeout(()=>{inFlight--;cb(result);},cadence==='healthy'?700:2100));
+  };
+  liveRules.save('tasks',items);liveRules.apply('tasks',items);liveRules.schedule(0);
+ },cadence);
+ await page.clock.runFor(cadence==='healthy'?3900:cadence==='slow'?9800:22900);
+ const stats=await page.evaluate(()=>({peak,packetSizes,n:liveListRequests.flat().length,distinct:new Set(liveListRequests.flat()).size,
+  cards:liveRequests.length,proposals:liveRules.tickets('tasks').map(([id])=>id)}));
+ assert.deepEqual([stats.peak,stats.n,stats.distinct,stats.cards,stats.proposals],[2,2400,2400,0,['chat942399']]);
+ if(cadence==='no batch')assert.deepEqual(stats.packetSizes,[]);
+ else{
+  assert.deepEqual(stats.packetSizes.slice(0,2),[7,7]);
+  assert.equal(Math.max(...stats.packetSizes),cadence==='healthy'?12:7);
+ }
+});
  for(const issue of ['missing page','unsupported','denied','quota','edit'])await scenario('Large review batch: '+issue,async page=>{
   await page.evaluate(issue=>{
    liveConfigure(false);
@@ -1450,4 +1813,4 @@ try{
  await browser.close();await server.close();mkdirSync('tests/artifacts',{recursive:true});
  writeFileSync(process.env.PENA_RULES_REPORT||'tests/artifacts/rules-live.json',JSON.stringify(results,null,2));
 }
-assert.ok(results.every(x=>x.passed));
+assert.ok(results.length>0&&results.every(x=>x.passed));
