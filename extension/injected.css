@@ -1159,8 +1159,18 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-automation-ticket,.pena-automation-notice{display:grid;gap:8px;padding:16px;border:1px solid #d7dfeb;border-radius:8px;background:#fff;overflow-wrap:anywhere}
 .pena-automation-notice button{justify-self:start;margin-top:4px}
 .pena-automation-ticket-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
-.pena-automation-bulk{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 16px;border:1px solid #d7dfeb;border-radius:8px;background:#fff}
-.pena-automation-bulk>span{margin-right:auto;color:#526480;font-variant-numeric:tabular-nums}
+.pena-automation-bulk{display:grid;grid-template-columns:max-content minmax(0,1fr) 14.5em max-content;align-items:center;gap:12px;padding:12px 16px;border:1px solid #d7dfeb;border-radius:8px;background:#fff}
+.pena-automation-bulk>span{color:#526480;font-variant-numeric:tabular-nums}
+@media(max-width:735px){
+ .pena-automation-bulk{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .pena-automation-bulk>span{text-align:right}
+}
+@media(max-width:470px){
+ .pena-automation-bulk{grid-template-columns:max-content minmax(0,1fr);gap:8px}
+ .pena-automation-bulk>button{grid-column:1/-1}
+}
+@media(max-width:365px){.pena-automation-bulk{padding:10px 8px;font-size:11px}}
+@media(max-width:319px){.pena-automation-bulk{grid-template-columns:minmax(0,1fr)}.pena-automation-bulk>span{text-align:left}}
 .pena-automation-ticket-heading{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
 .pena-automation-ticket-heading input{flex:0 0 auto}
 .pena-automation-ticket-heading:not(:has(input)){cursor:default}

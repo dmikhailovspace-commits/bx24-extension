@@ -13525,6 +13525,10 @@ if (_presetChannel) {
 		if(!meta?.automationFacts || String(meta.taskId)!==taskId || proof.at!==meta.taskCatalogFetchedAt)return null;
 		return {taskId,id:proof.id,at:proof.at,changedAt:proof.changedAt,facts:meta.automationFacts};
 	}
+	function _reviewPlaceholder(meta) {
+		return meta?.availability==='checking' && !meta.availabilityReason &&
+			!meta.availabilityCheckedAt && !meta.detailBlockedUntil;
+	}
 	function _applyReviewReplica(scope,batch) {
 		if(_getDialogTimeIdentityScopeKey()!==scope || !_isPenaExtensionEnabled())return;
 		const now=Date.now();
@@ -13548,8 +13552,7 @@ if (_presetChannel) {
 			if(before?.taskId && String(before.taskId)!==row.taskId)continue;
 			const dirty=_dialogAutomationDirtyTasks.has(key);
 			if(dirty && !_matchesDialogAutomationEdit(key,row.facts))continue;
-			const placeholder=before?.availability==='checking' && !before?.availabilityReason &&
-				!before?.availabilityCheckedAt && !before?.detailBlockedUntil;
+			const placeholder=_reviewPlaceholder(before);
 			if(!placeholder && !dirty && prior?.at===row.at && prior.id===row.id && before?.taskCatalogFetchedAt===row.at)continue;
 			const title=row.facts.title || before?.displayTitle || '';
 			_setDialogRecentMeta(_dialogRecentMeta,{...before,id:row.id,taskId:row.taskId,isTask:true,entityKind:'chat',
@@ -14491,15 +14494,22 @@ if (_presetChannel) {
 		const waiting = new Map(), background = new Set();
 		// Progress belongs to the rules and account, not to the panel or a
 		// particular array of dialogs. Only a resolved, verified task counts.
-		const pass = sameRules && last.pass;
+		const pass = sameRules ? last.pass : null;
+		// A late replica may see a verified packet before its first render.
+		// Include those proofs once, in the same denominator as the owner.
+		const joining = following && !pass && !last?.settled;
 		const remainingIds = new Set(), resolved = [];
 		const verified = item => {
 			const id = String(item.taskId);
-			if (pass?.remaining.has(id) && _dialogAutomationVerifiedTasks.get(scope+':'+id)?.id === item.id) resolved.push(id);
+			if ((pass?.remaining.has(id) || (joining && _dialogHasPlacement(item))) &&
+				_dialogAutomationVerifiedTasks.get(scope+':'+id)?.id === item.id) resolved.push(id);
 		};
 		let nextBackground = Infinity;
-		const inBackground = item => {
-			const since = (sameRules && last.waiting?.get(item.id)) || now;
+		const inBackground = (item,list = false) => {
+			// A first list can take many packets. Measure inactivity since its
+			// last verified page, independently of detail reads and panel opens.
+			const advanced = list && sameRules && last.initial && last.collecting ? last.advancedAt : 0;
+			const since = Math.max((sameRules && last.waiting?.get(item.id)) || now,advanced || 0);
 			waiting.set(item.id,since);
 			const limit = since + _DIALOG_AUTOMATION_BACKGROUND_MS;
 			if (limit <= now) { background.add(item.id); return true; }
@@ -14512,7 +14522,7 @@ if (_presetChannel) {
 			const retry = detail ? _dialogAutomationRetryAt(key) : _dialogAutomationRefreshAttempts.get(key);
 			const active = (detail ? _dialogAutomationDetailSteps : _dialogAutomationListSteps).has(key);
 			remainingIds.add(String(item.taskId));
-			const slow = inBackground(item);
+			const slow = inBackground(item,!detail);
 			if (retry > now && !active) { unavailable++; return; }
 			if (!detail) {
 				if (!active && _dialogAutomationDue(key,true) > now) { unavailable++; return; }
@@ -14568,7 +14578,10 @@ if (_presetChannel) {
 					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId)) {
 					unresolved.push({id:'',taskId:String(item.taskId)});
 				}
-				if (!previewRules && !meta && mode === 'tasks' && !locked.has(item.id) && _dialogHasPlacement(item) && item.taskId) {
+				// A replica initially knows the placement but only has a placeholder
+				// for the source. Count it as pending until the owner's proof arrives.
+				if (!previewRules && mode === 'tasks' && !locked.has(item.id) && _dialogHasPlacement(item) && item.taskId &&
+					(!meta || (following && _reviewPlaceholder(meta) && !_dialogAutomationVerifiedTasks.has(scope+':'+item.taskId)))) {
 					collect(item,_dialogAutomationDirtyTasks.has(scope+':'+item.taskId));
 				} else if (reviews[item.id]) reviews[item.id].ticket = null;
 				continue;
@@ -14581,6 +14594,14 @@ if (_presetChannel) {
 			if (dirty) {
 				unresolved?.push(item);
 				if (!previewRules) { hold(item); collect(item,true); }
+				continue;
+			}
+			// Stored metadata can arrive before the live owner's snapshot.
+			// Do not expose its proposals or subtract them from the new pass.
+			if (following && _dialogHasPlacement(item) && /^[1-9]\d*$/.test(item.taskId) &&
+				!_dialogAutomationVerifiedTasks.has(scope+':'+item.taskId)) {
+				hold(item);
+				collect(item);
 				continue;
 			}
 			if (!previewRules && _dialogAutomationNeedsRefresh(item,mode,now,meta)) {
@@ -14625,7 +14646,7 @@ if (_presetChannel) {
 					}
 				}
 				if (member === false) {
-					if (pass) verified(item);
+					if (pass || joining) verified(item);
 					if (record) record.ticket = null;
 					if (record?.participation?.notice) {
 						const title = meta.automationFacts.title || meta.displayTitle || item.title || item.id;
@@ -14653,7 +14674,7 @@ if (_presetChannel) {
 					}
 					continue;
 				}
-				if (pass) verified(item);
+				if (pass || joining) verified(item);
 				const record = _dialogAutomationReview(previous,factsSig,decision,item,facts.title || item.title || item.id,rules);
 				reviews[item.id] = record;
 				// Older versions also marked manually filed dialogs as awaiting a first rule.
@@ -14719,15 +14740,16 @@ if (_presetChannel) {
 				_dialogAutomationStorageErrors.set(_dialogAutomationKey(mode),'Не удалось сохранить размещение. Проверьте свободное место в хранилище браузера.');
 				return 0;
 			}
-			const other = mode === 'tasks' && _dialogAutomationReviewed.get('chats');
-			const ready = visible.size || notices.size || (other?.scope === scope && other.visible.size);
+			const ready = visible.size || notices.size;
 			const progress = remainingIds.size ? model.automationProgress(pass, remainingIds, resolved) : null;
 			const total = progress?.total || 0;
-			// A slow detail read or the last few rows must not hold the whole panel.
-			// Keep a first-load bar between complete 100-row batches only.
-			// A partial page must never cover controls already ready for use.
-			const betweenBatches = sameRules && last.collecting && total<=150 && total-outstanding>=100 && outstanding>1;
-			const collecting = listCount && total && outstanding * 50 > total && (!ready || betweenBatches) ? outstanding : 0;
+			// Do not publish a first packet as the final list. Cards already
+			// available before collection, missing rows and isolated checks stay
+			// independent. Only verified progress renews the inactivity deadline.
+			const betweenBatches = (joining || sameRules && last.collecting) && listCount>1 && progress?.completed>0;
+			const collecting = listCount && total && outstanding && (!ready || betweenBatches) ? outstanding : 0;
+			const advancedAt = collecting && progress.completed>(pass?.completed || 0) ? now :
+				(sameRules && last.advancedAt) || now;
 			for (const id of checking) {
 				const item = visibleItems.get(id), key = _dialogAutomationRequestKey(scope,item);
 				if (inBackground(item)) continue;
@@ -14754,9 +14776,12 @@ if (_presetChannel) {
 					const left=new Set();
 					for(const id of previous.left) if(batch.has(id))left.add(id);
 					meter={left,total:previous.total,done:previous.total-left.size};
-				} else meter={left:batch,total:batch.size,done:0};
+				} else {
+					const done = progress?.completed || 0;
+					meter={left:batch,total:batch.size+done,done};
+				}
 			}
-			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,pass:progress,meter,collecting,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,background,confirmedProposals});
+			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,pass:progress,meter,collecting,advancedAt,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,background,confirmedProposals});
 			if(!fields.includes('deadline') && !waiting.size && !changed && !config.baselinePending) {
 				const prefix=_dialogAutomationKey(mode);
 				_dialogAutomationReviewed.get(mode).snapshot={
@@ -16423,7 +16448,7 @@ if (_presetChannel) {
 			return entry;
 		}
 		const progressDelay = _DIALOG_AUTOMATION_PROGRESS_MS;
-		let lastRender = '', collectionBar = null, inlineBar = null, stalled = false;
+		let lastRender = '', collectionBar = null, inlineBar = null, stalled = false, presentedTasks = false;
 		function makeMeter(full) {
 			const box=node('div');
 			box.className='pena-transfer-progress pena-review-progress '+(full ? 'pena-review-collection' : 'pena-review-meter');
@@ -16448,11 +16473,8 @@ if (_presetChannel) {
 			meter.advanced=Date.now();
 		}
 		function showCollection(review) {
-			if (!collectionBar) {
-				collectionBar=makeMeter(true);
-				presentMeter(collectionBar);
-				tickets.setAttribute('aria-busy','true');
-			}
+			collectionBar ||= makeMeter(true);
+			presentMeter(collectionBar);
 			paintMeter(collectionBar,review.pass.completed,review.total);
 		}
 		const drawTickets=(alreadyApplied=false,live=false)=>{
@@ -16495,29 +16517,32 @@ if (_presetChannel) {
 				if(overlay.isConnected && !tickets.hidden && key===_dialogAutomationKey(mode))drawTickets(true,true);
 			},wait);
 			if (!collection?.collecting) stalled=false;
-			const collecting = !!(collection?.initial && collection.collecting && (collectionBar || !collection.visible.size) &&
-				!stalled && navigator.onLine!==false);
+			const collecting = !!(collection?.initial && collection.collecting && !stalled && navigator.onLine!==false);
+			// A short final page in the two-reader path is coalesced with the
+			// first pair. Never cover actions already available to the user.
+			const holdTail = collecting && !presentedTasks && collection.total<=150 && collection.listCount<50;
+			if(holdTail)activeSections[0].rows=[];
+			if(reviewMode==='tasks' && activeSections[0].rows.length)presentedTasks=true;
 			if (collecting && !wait) {
 				inlineBar=null;
 				showCollection(collection);
+				if (activeSections[0].rows.length) tickets.removeAttribute('aria-busy');
+				else tickets.setAttribute('aria-busy','true');
 				progressTimer=setTimeout(()=>{
 					if(!overlay.isConnected || tickets.hidden || key!==_dialogAutomationKey(mode))return;
 					stalled=true;
 					drawTickets();
-				},Math.max(0,collectionBar.advanced+3000-Date.now()));
+				},Math.max(0,collectionBar.advanced+_DIALOG_AUTOMATION_BACKGROUND_MS-Date.now()));
 			} else {
 				collectionBar?.box.remove();
 				collectionBar=null;
 				tickets.removeAttribute('aria-busy');
 			}
-			// Keep settings and exclusions mounted throughout initial collection.
-			// Do not paint partial pages as an actionable result.
-			if(collecting)activeSections[0].rows=[];
 			// Compare only content drawn by the panel. A newer fetchedAt, unrelated
 			// task edit or a duplicate Pull event should not remount the controls.
 			const completed = collection?.pass?.completed || 0;
 			const checked = completed ? 'Проверили '+completed+' '+_ruPlural(completed,'задачу','задачи','задач')+'. ' : '';
-			const remaining = collecting || !collection || wait || !(collection.outstanding || collection.unavailable) ? ''
+			const remaining = (collecting && !activeSections[0].rows.length) || !collection || wait || !(collection.outstanding || collection.unavailable) ? ''
 				: navigator.onLine===false ? 'Нет связи с Битрикс24. Продолжим проверку после подключения.'
 				: !collection.outstanding ? checked+(collection.background.size ? 'Проверка продолжается в фоне.' : 'Часть задач недоступна. Повторим проверку автоматически.')
 				: collection.outstanding===1 && !collection.unavailable ? checked+'Ещё проверяем задачу №'+collection.lastTask
@@ -16535,7 +16560,14 @@ if (_presetChannel) {
 				inlineBar=null;
 			}
 			const stamp=[!!(collection?.unavailable || collection?.outstanding),!!(wait && (collection.initial || collection.checking.size)),Array.from(_dialogAutomationNotices() || [])];
-			stamp.push(reviewMode,offerSwitch,navigator.onLine,collecting);
+			// Checked cards are actionable while another packet is in flight.
+			// Its arrival, removal or timeout cannot turn a partial count into
+			// a final total, including when the original set has grown.
+			// The owner's proof and its durable journal travel independently.
+			// A replica must have both before announcing a final selection size.
+			const behindJournal = rows=>reviewMode==='tasks' && _dialogAutomationReviewed.get('tasks')?.visible.size>rows.length;
+			const incomplete = !!collection?.pass?.remaining.size || behindJournal(activeSections[0].rows);
+			stamp.push(reviewMode,offerSwitch,navigator.onLine,collecting,incomplete,holdTail);
 			for(const section of activeSections){
 				const {ticketMode,items}=section;
 				const prefix=_dialogAutomationKey(ticketMode);
@@ -16618,7 +16650,12 @@ if (_presetChannel) {
 			}
 			const autoSection=node('section',null,controls);autoSection.className='pena-automation-auto-accept';
 			const autoLabel=node('label',null,autoSection);autoLabel.className='pena-automation-existing';
-			const autoAccept=node('input',null,autoLabel);autoAccept.type='checkbox';autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;autoAccept.disabled=saving || (reviewMode==='tasks' && !autoAccept.checked && navigator.onLine===false);
+			const autoAccept=node('input',null,autoLabel);
+			autoAccept.type='checkbox';
+			autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;
+			const waitingForTasks=()=>reviewMode==='tasks' && (navigator.onLine===false || !!_dialogAutomationCollection());
+			autoAccept.disabled=saving || (!autoAccept.checked && (incomplete || waitingForTasks()));
+			if(!autoAccept.checked && collection)autoLabel.title='Включить можно после проверки задач';
 			autoLabel.append(document.createTextNode('Автоматически подтверждать переносы'));
 			node('p',`Для режима «${modeTitle(reviewMode)}»: текущие и новые предложения будут переноситься автоматически. Исключения сохраняются.`,autoSection).className='pena-automation-hint';
 			autoStatus.textContent='';
@@ -16627,26 +16664,42 @@ if (_presetChannel) {
 				if(saving){autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;return;}
 				if(configStale()){autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;autoStatus.textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
 				const enabled=autoAccept.checked;
-				if(enabled && reviewMode==='tasks' && navigator.onLine===false){autoAccept.checked=false;return;}
 				autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;
+				// The confirmation can outlive both a packet and the controls
+				// that opened it. Never interpret hidden cards as an empty list.
+				const choices=displayed.slice();
+				const declined=()=>{
+					if(!overlay.isConnected || key!==_dialogAutomationKey(mode) || activeKey!==_dialogAutomationKey(reviewMode))return;
+					drawTickets();
+					autoStatus.textContent='Список изменился или ещё проверяется. Автоматический перенос выключен.';
+				};
+				const unchanged=()=>{
+					if(!overlay.isConnected || key!==_dialogAutomationKey(mode) || saving || bulkBusy ||
+						activeKey!==_dialogAutomationKey(reviewMode) || configStale())return false;
+					if(!enabled || reviewMode!=='tasks')return true;
+					if(waitingForTasks() || _dialogAutomationStorageErrors.has(activeKey))return false;
+					const current=_dialogAutomationTickets('tasks',true);
+					return !behindJournal(current) && current.length===choices.length && current.every(([id,record],i)=>
+						choices[i].mode==='tasks' && id===choices[i].id && record.ticket.signature===choices[i].ticket.signature);
+				};
 				const commit=()=>{
-				if(!overlay.isConnected||key!==_dialogAutomationKey(mode))return;
-				if(saving||bulkBusy||activeKey!==_dialogAutomationKey(reviewMode)||(enabled && reviewMode==='tasks' && navigator.onLine===false))return;
-				if(configStale()){drawTickets();autoStatus.textContent='Правила изменились в другом окне. Закройте и откройте настройки заново.';return;}
-				try {
-					const config=_readDialogAutomationConfig(reviewMode),next=JSON.stringify({...config,autoAcceptTransfers:enabled});
-					localStorage.setItem(activeKey,next);if(reviewMode===mode)base=next;
-					_scheduleDialogAutomation();drawTickets();
-					if(!tickets.hidden)tickets.querySelector('.pena-automation-auto-accept input')?.focus({preventScroll:true});
-					return true;
-				}catch{autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;autoStatus.textContent='Не удалось сохранить настройку. Повторите попытку.';}
+					if(!unchanged()) { if(enabled)declined(); return false; }
+					try {
+						const config=_readDialogAutomationConfig(reviewMode),next=JSON.stringify({...config,autoAcceptTransfers:enabled});
+						localStorage.setItem(activeKey,next);if(reviewMode===mode)base=next;
+						_scheduleDialogAutomation();drawTickets();
+						if(!tickets.hidden)tickets.querySelector('.pena-automation-auto-accept input')?.focus({preventScroll:true});
+						return true;
+					}catch{autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;autoStatus.textContent='Не удалось сохранить настройку. Повторите попытку.';}
 				};
 				if(!enabled)return commit();
+				if(!unchanged())return declined();
 				const verifyAndEnable=async()=>{
-					if (reviewMode!=='tasks' || !displayed.length)return commit();
-					if (!overlay.isConnected || bulkBusy || saving || navigator.onLine===false || configStale() ||
-						activeKey!==_dialogAutomationKey(reviewMode))return commit();
-					const choices=displayed.slice();
+					if(!unchanged())return declined();
+					if(reviewMode!=='tasks')return commit();
+					_applyDialogAutomation('tasks',_getDialogControlItemsForMode('tasks'),null,null,true);
+					if(!unchanged())return declined();
+					if(!choices.length)return commit();
 					bulkBusy=true;
 					tickets.setAttribute('aria-busy','true');
 					autoAccept.disabled=true;
@@ -16654,9 +16707,6 @@ if (_presetChannel) {
 					try {
 						await verifyTickets(reviewMode,choices,()=>{
 							_applyDialogAutomation('tasks',_getDialogControlItemsForMode('tasks'),null,null,true);
-							const now=_dialogAutomationTickets('tasks');
-							if (now.length!==choices.length || !now.every(([id,record],i)=>
-								id===choices[i].id && record.ticket.signature===choices[i].ticket.signature))return 0;
 							bulkBusy=false;
 							saved=commit();
 							// Changing the setting does not itself resolve any tickets.
@@ -16680,6 +16730,7 @@ if (_presetChannel) {
 			const toolbar=node('section',null,controls);toolbar.className='pena-automation-bulk';toolbar.setAttribute('aria-label','Действия с выбранными переносами');
 			const allLabel=node('label',null,toolbar);allLabel.className='pena-automation-existing';
 			const selectAll=node('input',null,allLabel);selectAll.type='checkbox';allLabel.append(document.createTextNode('Выбрать всё'));
+			if(incomplete)allLabel.title='Выбрать только уже проверенные переносы';
 			const selectionStatus=node('span','',toolbar);selectionStatus.setAttribute('role','status');
 			const entries=[], validSelection=new Map();
 			displayed=entries;
@@ -16691,9 +16742,9 @@ if (_presetChannel) {
 				selectAll.checked=!!entries.length&&selected.length===entries.length;
 				selectAll.indeterminate=!!selected.length&&!selectAll.checked;
 				selectAll.disabled=!entries.length;
-				const count=`Выбрано: ${selected.length} из ${entries.length}`;
+				const count='Выбрано: '+selected.length+(incomplete ? '' : ' из '+entries.length);
 				if (selectionStatus.textContent!==count) selectionStatus.textContent=count;
-				const label=selectAll.checked?'Подтвердить всё':'Подтвердить выбранные';
+				const label=selectAll.checked && !incomplete ? 'Подтвердить всё':'Подтвердить выбранные';
 				if (confirmSelected.firstChild.textContent!==label) confirmSelected.firstChild.textContent=label;
 				confirmSelected.disabled=blocked || selected.some(entry => entry.lock?.checked);
 				excludeSelected.disabled=blocked;
@@ -16788,7 +16839,7 @@ if (_presetChannel) {
 				stale.remove();
 			}
 			tickets.classList.toggle('--many',ticketCount>100);
-			if(!collection?.unavailable && !ticketCount&&(!collection?.outstanding || (wait && !collection.initial)))node('p','Нет переносов для подтверждения',tickets);
+			if(!incomplete && !collection?.unavailable && !ticketCount&&(!collection?.outstanding || (wait && !collection.initial)))node('p','Нет переносов для подтверждения',tickets);
 			for(const [id,identity] of selectedTickets)if(validSelection.get(id)!==identity){
 				selectedTickets.delete(id);
 				selectionChanged=true;

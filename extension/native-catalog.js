@@ -821,7 +821,7 @@
 	function automationProgress(previous, remaining, resolved) {
 		const done = previous?.done || new Set();
 		for (const id of resolved) if (!remaining.has(id)) done.add(id);
-		const total = previous ? previous.total : remaining.size;
+		const total = previous ? previous.total : done.size + remaining.size;
 		const fixed = total && done.size + remaining.size === total &&
 			(!previous || [...remaining].every(id => previous.remaining.has(id)));
 		return {remaining, done, completed:done.size, total:fixed ? total : 0};

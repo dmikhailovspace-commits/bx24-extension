@@ -16,9 +16,13 @@ const fixture = readFileSync(new URL('native-consistency-harness.html', import.m
 
 // Only the first fixture may seed the profile. Production scripts are loaded
 // by the MV3 worker and never instrumented or rewritten by the harness.
-function portal({ seed, userId, count, changed, work, done, hold }) {
+function portal({ seed, userId, count, changed, work, done, hold, packets }) {
   window.currentBitrixUserId = userId;
-  const rows = taskCatalogEntries.slice(0, count);
+  // Keep delayed task pages separate from the general recent-task catalog.
+  const rows = packets ? Array.from({length: count}, (_, i) =>
+    ({ID: String(940000 + i), CHAT_ID: String(940000 + i), TITLE: 'Задача ' + (i + 1)}))
+    : taskCatalogEntries.slice(0, count);
+  const batches = [];
   const byId = new Map(rows.map(row => [row.ID, row]));
   for (const row of rows) {
     Object.assign(row, { STATUS: '5', CREATED_BY: '7', RESPONSIBLE_ID: '7', ACCOMPLICES: [], AUDITORS: [],
@@ -93,7 +97,10 @@ function portal({ seed, userId, count, changed, work, done, hold }) {
     const records = Object.entries(jobs).map(([k, job]) => [k, query(job.method, job.params)]);
     if (records.some(([,value]) => !value)) return batch(jobs, callback, ...args);
     const pages = Object.fromEntries(records.map(([k, value]) => [k, answer(value)]));
-    deliver(() => callback(pages));
+    if (packets) {
+      const size = records.reduce((n, [, value]) => n + (value.tasks?.length || 1), 0);
+      batches.push({size, reply: () => callback(pages)});
+    } else deliver(() => callback(pages));
   };
   const moves = [], failures = [];
   new MutationObserver(entries => {
@@ -108,7 +115,7 @@ function portal({ seed, userId, count, changed, work, done, hold }) {
       if (prior.get(id) && prior.get(id) !== folderId) moves.push([id, prior.get(id), folderId]);
     }
   });
-  window.testPortal = { rows, calls, catalogStarts, moves, failures, releaseResponses, change(id, status, date, notify) {
+  window.testPortal = { rows, calls, batches, catalogStarts, moves, failures, releaseResponses, change(id, status, date, notify) {
     Object.assign(byId.get(id), { STATUS: status, CHANGED_DATE: date });
     if (!notify) return;
     for (const handler of nativeCustomEventHandlers.get('onPullEvent-tasks') || []) {
@@ -118,12 +125,12 @@ function portal({ seed, userId, count, changed, work, done, hold }) {
 }
 
 const errors = [];
-async function openPortal(context, {seed = false, userId = user, hold = false} = {}) {
+async function openPortal(context, {seed = false, userId = user, hold = false, packets = false} = {}) {
   const bx = await context.newPage();
   bx.setDefaultTimeout(15_000);
   bx.on('pageerror', e => errors.push(e.message));
   const template = seed ? fixture : fixture.replaceAll('localStorage.setItem(', 'void (').replaceAll('localStorage.removeItem(', 'void (');
-  const args = JSON.stringify({seed, userId, count, changed, work, done, hold});
+  const args = JSON.stringify({seed, userId, count: packets ? 650 : count, changed, work, done, hold, packets});
   const html = template.replace('</body>', () => '<script>(' + portal.toString() + ')(' + args + ')</script></body>');
   await bx.route(/^https?:/, route => {
     const url = new URL(route.request().url());
@@ -137,7 +144,8 @@ async function openPortal(context, {seed = false, userId = user, hold = false} =
     errors.push('Unexpected request: ' + url.href);
     return route.abort();
   });
-  await bx.goto(origin + '/online/?mode=tasks&nativeCatalog=1&lazyNative=1&passThrough=1&taskCatalogRows=' + count);
+  const catalog = packets ? 'nativeFirst=1' : 'taskCatalogRows=' + count;
+  await bx.goto(origin + '/online/?mode=tasks&nativeCatalog=1&lazyNative=1&passThrough=1&' + catalog);
   await bx.waitForFunction(() => window.__ANITREC_RUNNING__ && window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
   assert.equal(await bx.evaluate(() => window.__ANITREC_RUNNING__), manifest.version);
   assert.equal(await bx.evaluate(() => BX.message('USER_ID')), userId);
@@ -339,6 +347,80 @@ async function coldStart(context) {
   }
 }
 
+// Record every visible denominator, including the frame between a replica
+// update and the storage event that commits the matching approval journal.
+async function observeSelection(bx) {
+  await bx.evaluate(() => {
+    const states = [];
+    const sample = () => {
+      const label = document.querySelector('.pena-automation-bulk [role=status]');
+      if (!label || label.textContent === states.at(-1) || !label.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return;
+      const rect = label.getBoundingClientRect();
+      if (rect.width && rect.height && rect.top < innerHeight && rect.bottom > 0) states.push(label.textContent);
+    };
+    new MutationObserver(sample).observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden']});
+    const frame = () => { sample(); requestAnimationFrame(frame); };
+    frame();
+    testPortal.states = states;
+  });
+  await review(bx);
+}
+
+async function largePackets(context, size, late) {
+  const first = await openPortal(context, {seed: true, packets: true});
+  await observeSelection(first);
+  await first.waitForFunction(() => testPortal.batches.length === 2);
+  const release = n => first.evaluate(n => testPortal.batches.find(batch => batch.size === n).reply(), n);
+  if (late) {
+    await release(size);
+    await first.waitForFunction(n => document.querySelectorAll('.pena-automation-ticket-heading input:enabled').length === n, size);
+  }
+  const second = await openPortal(context, {packets: true});
+  await observeSelection(second);
+  if (late) {
+    const progress = second.locator('.pena-review-toast progress:visible');
+    await progress.waitFor({timeout: 4500});
+    assert.deepEqual(await progress.evaluate(el => [el.value, el.max]), [size, 650],
+      'Joining a review must include the packet that the first tab already verified');
+  } else await release(size);
+
+  const tabs = [first, second];
+  const bulk = bx => bx.locator('.pena-automation-bulk');
+  const status = bx => bulk(bx).locator('[role=status]');
+  const selected = bx => bx.locator('.pena-automation-ticket-heading input:checked')
+    .evaluateAll(boxes => boxes.map(box => box.closest('.pena-automation-ticket-heading').textContent.split(' ')[0]).sort());
+  const widths = bx => bx.evaluate(() => ['.pena-automation-panel', '.pena-automation-bulk', '.pena-automation-ticket-heading']
+    .map(selector => Math.round(document.querySelector(selector).getBoundingClientRect().width)));
+  const choices = [], layout = [];
+  for (const [i, bx] of tabs.entries()) {
+    await bx.bringToFront();
+    await status(bx).filter({hasText: /^Выбрано: 0$/}).waitFor();
+    layout.push(await widths(bx));
+    const box = i ? bulk(bx).locator('input') : bx.locator('.pena-automation-ticket-heading input:enabled').first();
+    await box.check();
+    const ids = await selected(bx);
+    assert.equal(ids.length, i ? size : 1);
+    choices.push(ids);
+    assert.equal(await status(bx).innerText(), 'Выбрано: ' + ids.length);
+    assert.deepEqual(await widths(bx), layout[i], 'Selection changed the panel width');
+  }
+  await release(650 - size);
+  for (const [i, bx] of tabs.entries()) {
+    const final = 'Выбрано: ' + choices[i].length + ' из 650';
+    await status(bx).filter({hasText: final}).waitFor();
+    assert.equal(await bx.locator('.pena-automation-ticket-heading input:enabled').count(), 650);
+    assert.deepEqual(await selected(bx), choices[i], 'The last packet changed the selected tasks');
+    assert.deepEqual(await widths(bx), layout[i], 'The last packet changed the panel width');
+    const states = await bx.evaluate(() => testPortal.states);
+    console.log(JSON.stringify({size, late, tab: i + 1, states}));
+    assert.deepEqual(states, ['Выбрано: 0', 'Выбрано: ' + choices[i].length, final], 'A partial packet was shown as a final result');
+  }
+  const calls = await readLog(first);
+  assert.equal(calls.length, 13);
+  assert.equal(new Set(reads(calls)).size, 650);
+  assert.deepEqual(await readLog(second), []);
+}
+
 async function launchProfile() {
   context = await chromium.launchPersistentContext('', {channel: 'chromium', headless: true,
     args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir]});
@@ -358,6 +440,11 @@ try {
     const path = join(dir, name);
     mkdirSync(dirname(path), {recursive: true});
     writeFileSync(path, bytes);
+  }
+  for (const [size, late] of [[350, false], [300, true]]) {
+    await launchProfile();
+    await largePackets(context, size, late);
+    await context.close();
   }
   await launchProfile();
   await coldStart(context);
