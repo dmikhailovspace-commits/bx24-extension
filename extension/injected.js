@@ -11,9 +11,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '10.0.9';
+	window.__ANITREC_RUNNING__ = '10.0.10';
 
-	const VER = '10.0.9';
+	const VER = '10.0.10';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -19967,6 +19967,7 @@ if (_presetChannel) {
 	function _getDialogTimeFriendlyError(error, fallback = 'Не удалось получить затраченное время') {
 		const message = `${error?.code || ''} ${error?.message || error || ''} ${error?.description || ''}`.trim();
 		if (error?.code === 'REPORT_HTTP_403' || error?.code === 'REPORT_HTTP_401') return 'Нет доступа к отчёту Битрикс24';
+		if (error?.code === 'REPORT_TIMEOUT') return 'Битрикс24 не успел вернуть отчёт';
 		if (error?.code === 'REPORT_INVALID') return 'Не удалось проверить отчёт Битрикс24. Обновите данные';
 		if (String(error?.code).startsWith('REPORT_')) return 'Не удалось получить отчёт Битрикс24. Повторите попытку';
 		if (/^Не удалось проверить задачи:/.test(String(error?.message || ''))) return error.message;
@@ -23417,12 +23418,16 @@ if (_presetChannel) {
 		throw new Error('Не удалось получить записи времени');
 	}
 
-	async function _fetchDialogDayReport(day, userId, from = day, wholePeriod = false) {
+	async function _fetchDialogDayReport(day, userId, from = day, wholePeriod = false, recovering = false) {
 		const url = new URL('/services/timecontrol-new/', location.origin);
 		const format = key => key.split('-').reverse().join('.');
 		url.search = new URLSearchParams({date_from:format(from), date_to:format(day), 'user_id[]':userId});
 		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), wholePeriod ? 6000 : 3500);
+		// Keep one slow response for the full time previously spent cancelling it
+		// and starting the same query again. A timed-out range gets one longer
+		// window on recovery. Neither path gates a successful response.
+		const deadline = from === day ? 7350 : 12350;
+		const timer = setTimeout(() => controller.abort(), recovering ? deadline * 2 : deadline);
 		try {
 			const response = await fetch(url.href, {credentials:'same-origin',mode:'same-origin',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:controller.signal});
 			if (response.status !== 200) return {error:'REPORT_HTTP_'+response.status, retry:response.status >= 500 || response.status === 408};
@@ -23434,7 +23439,7 @@ if (_presetChannel) {
 			const rows = _PENA_TIME_CONTROL.parseDailyReport(html,day,String(userId),from,{wholePeriod});
 			return rows ? {rows} : {error:'REPORT_INVALID',retry:html.includes('timecontrol_rs_table__wrapper')};
 		} catch {
-			return {error:controller.signal.aborted ? 'REPORT_TIMEOUT' : 'REPORT_NETWORK',retry:true};
+			return controller.signal.aborted ? {error:'REPORT_TIMEOUT'} : {error:'REPORT_NETWORK',retry:true};
 		} finally { clearTimeout(timer); }
 	}
 
@@ -23483,6 +23488,7 @@ if (_presetChannel) {
 		owner.promise = (async () => {
 			const early = _dialogTimeBootstrapToken?.earlyReport;
 			const reuse = early && early.key === key && early.version === version && early.userId === userId && !force;
+			const recovering = cached?.errorCode === 'REPORT_TIMEOUT';
 			if (reuse) _dialogTimeBootstrapToken.earlyReport = null;
 			let data, tasks, requestedAt;
 			for (let round=0; round<2; round++) {
@@ -23491,7 +23497,7 @@ if (_presetChannel) {
 					diagnostics.attempts++;
 					const preloaded = !round && !attempt && reuse;
 					requestedAt = preloaded ? early.requestedAt || start : Date.now();
-					result = await (preloaded ? early.promise : _fetchDialogDayReport(range.to,userId,range.from,period));
+					result = await (preloaded ? early.promise : _fetchDialogDayReport(range.to,userId,range.from,period,recovering));
 					if (!owner.current()) return null;
 					if (!result.retry || attempt) break;
 					await _sleepDialogControl(350);
@@ -23502,7 +23508,7 @@ if (_presetChannel) {
 				if (!rows.length && !period) {
 					// A blank filter form has no grid. Ask the same module for an
 					// overlapping period to catch a missing row on the selected day.
-					const wider = await _fetchDialogDayReport(range.to,userId,_PENA_TIME_CONTROL.addDays(range.to,-3));
+					const wider = await _fetchDialogDayReport(range.to,userId,_PENA_TIME_CONTROL.addDays(range.to,-3),false,recovering);
 					if (!owner.current()) return null;
 					if (wider.error) throw Object.assign(new Error(),{code:wider.error});
 					rows = wider.rows;
@@ -23531,8 +23537,18 @@ if (_presetChannel) {
 			Object.assign(diagnostics,{state:'error',errorCode:code,durationMs:Date.now()-start});
 			_readDialogDayReport.diagnostics = diagnostics;
 			const previous = cached?.dayReportVersion != null ? cached : {};
-			_setDialogTimeCacheRecord(key,{...previous,range,status:'error',error:_getDialogTimeFriendlyError(error),
-				errorCode:code,failedAt:Date.now(),diagnostics});
+			const failed = {...previous,range,status:'error',error:_getDialogTimeFriendlyError(error),
+				errorCode:code,failedAt:Date.now(),diagnostics};
+			_setDialogTimeCacheRecord(key,failed);
+			// The toolbar retries today's bootstrap separately. A visible past
+			// date, week or month also needs a retry without a second click.
+			if (code === 'REPORT_TIMEOUT' && cached?.errorCode !== code && _dialogControlNativeWorkspaceTab === 'time') {
+				setTimeout(() => {
+					if (_dialogTimeCache.get(key) !== failed || pending.has(key) || !current() ||
+						_dialogControlNativeWorkspaceTab !== 'time' || version !== _dialogTimeTaskRevisions.version) return;
+					_loadDialogTimeRange(range).catch(() => {});
+				},1500);
+			}
 			throw error;
 		}).finally(() => {
 			if (pending.get(key) === owner) pending.delete(key);
@@ -23638,7 +23654,7 @@ if (_presetChannel) {
 				if (current()) token.phase = data && _getDialogTimeRecord(range)?.hasCompleteSnapshot ? 'ready' : 'paused';
 				return data;
 			} catch (error) {
-				if (current()) { token.phase = 'error'; token.error = _getDialogTimeFriendlyError(error); }
+				if (current()) { token.phase = 'error'; token.error = _getDialogTimeFriendlyError(error); token.timedOut = error?.code === 'REPORT_TIMEOUT'; }
 				return null;
 			} finally {
 				token.earlyReport = null;
@@ -23646,7 +23662,8 @@ if (_presetChannel) {
 				if (token.phase === 'elapsed' || token.phase === 'catalog') token.phase = 'paused';
 				token.finishedAt = Date.now();
 				if (token.phase !== 'ready') {
-					const retryDelay = Math.min(60000, (_dialogTimePortalDateKey ? 15000 : 1500) * 2 ** token.retryCount);
+					const retrySoon = !_dialogTimePortalDateKey || (token.timedOut && !token.retryCount);
+					const retryDelay = Math.min(60000, (retrySoon ? 1500 : 15000) * 2 ** token.retryCount);
 					token.retryAt = token.finishedAt + retryDelay;
 					// One bounded continuation, independent of the 60-second contact lease
 					// heartbeat. Ready snapshots never arm a timer or start another audit.

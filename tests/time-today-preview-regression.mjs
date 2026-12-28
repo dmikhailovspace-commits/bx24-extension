@@ -26,7 +26,7 @@ function fixture(storage=new Map()){
    getItem(key){state.reads++;if(state.readError)throw Error('storage read');return storage.get(key)??null;},
    setItem(key,value){state.attempts++;if(state.writeError)throw Error('storage write');state.writes.push({key,value});storage.set(key,value);}
   },
-  setTimeout(fn,ms){if(ms===3500)return 'report';assert.equal(ms,250);const id=++state.sequence;state.timers.set(id,fn);return id;},
+  setTimeout(fn,ms){if([7350,12350,14700,24700].includes(ms))return 'report';assert.equal(ms,250);const id=++state.sequence;state.timers.set(id,fn);return id;},
   clearTimeout:id=>state.timers.delete(id),
   fetch:async(url,options)=>{
    state.reports.push([url,options.credentials,options.cache]);

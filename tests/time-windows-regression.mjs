@@ -1,6 +1,9 @@
+import {installDateClock,timeFixtureAsset} from './lib/time-harness.mjs';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { collectPageErrors, startHarnessServer } from './lib/harness-server.mjs';
+import { collectPageErrors } from './lib/harness-server.mjs';
 import { report } from './lib/report-fixture.mjs';
 
 // Start on a third task so both accidentally shown and accidentally saved old results are observable.
@@ -22,10 +25,13 @@ function reportHtml(id, from, to) {
 }
 const at = key => '.pena-native-time-' + key;
 const preview = 'pena.timeToday.v1.';
-const fixture = '/tests/native-consistency-harness.html?mode=chats&passThrough=1&taskCatalogRows=100';
+const html = readFileSync(resolve(import.meta.dirname,'native-consistency-harness.html'),'utf8');
+const extension = resolve(process.env.PENA_EXTENSION_DIR || resolve(import.meta.dirname,'../extension'));
+const fixture = '/tests/native-consistency-harness.html?mode=chats&passThrough=1&taskCatalogRows=100&skipTestOutput=1';
 
 async function prepare(bx, origin, after = 0) {
   await bx.goto(origin + fixture);
+  assert.equal(await bx.evaluate(()=>typeof window.__PENA_NATIVE_CATALOG__?.parseNativeRank),'function');
   await bx.waitForFunction(() => document.querySelector('.pena-native-time-button-label')?.textContent === 'Сегодня 0:30');
   // Extra journal records are deliberate. Only module rows are eligible for the day.
   await bx.evaluate(() => {
@@ -138,7 +144,7 @@ async function queuedWriters(bx,count) {
 async function scenario(browser,origin,name,latest,lateWrite=false) {
   const context = await browser.newContext({timezoneId:'Europe/Moscow',viewport:{width:1250,height:850}});
   context.setDefaultTimeout(12000);
-  await context.clock.install({time:new Date('2026-10-05T10:00:00Z')});
+  await installDateClock(context,'2026-10-05T10:00:00Z');
   const [a,b] = await Promise.all([context.newPage(),context.newPage()]);
   const errors = [collectPageErrors(a),collectPageErrors(b)];
   const gate = Promise.withResolvers(), calls = [[],[]];
@@ -147,7 +153,9 @@ async function scenario(browser,origin,name,latest,lateWrite=false) {
     await context.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
-      if (url.pathname !== '/services/timecontrol-new/') return route.continue();
+      if (url.pathname !== '/services/timecontrol-new/') {
+        return timeFixtureAsset(route,url.pathname,{html,extension}) || route.fulfill({status:404});
+      }
       const first = route.request().frame().page() === a;
       const query = url.searchParams;
       const from = query.get('date_from'), to = query.get('date_to');
@@ -226,15 +234,14 @@ async function scenario(browser,origin,name,latest,lateWrite=false) {
   }
 }
 
-const server = await startHarnessServer();
+const origin = 'https://time.windows.test';
 let browser;
 try {
   browser = await chromium.launch({headless:true});
-  await scenario(browser, server.baseUrl, 'deleted last entry', null);
-  await scenario(browser, server.baseUrl, 'older response arrives before the newer tab saves', null, true);
-  await scenario(browser, server.baseUrl, 'same total, different task', '102');
-  await scenario(browser, server.baseUrl, 'identical reports need no reread', stale);
+  await scenario(browser, origin, 'deleted last entry', null);
+  await scenario(browser, origin, 'older response arrives before the newer tab saves', null, true);
+  await scenario(browser, origin, 'same total, different task', '102');
+  await scenario(browser, origin, 'identical reports need no reread', stale);
 } finally {
   await browser?.close();
-  await server.close();
 }

@@ -1,3 +1,4 @@
+import {installDateClock,timeFixtureAsset} from './lib/time-harness.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -86,11 +87,8 @@ async function createPage(iso){
      report(params.date_to,id,[['101','1',hours+' : 00'],['102','2','0 : 30']],hours+' : 30');
     return route.fulfill({contentType:'text/html',body});
    }
-   if(path==='/tests/native-consistency-harness.html')return route.fulfill({contentType:'text/html',body:html});
-   if(path==='/extension/injected.css')return route.fulfill({contentType:'text/css',body:readFileSync(resolve(extension,'injected.css'))});
-   if(/^\/extension\/fonts\/[\w-]+\.ttf$/.test(path))return route.fulfill({contentType:'font/ttf',body:readFileSync(resolve(extension,path.slice(11)))});
-   if(/^\/extension\/[\w-]+\.js$/.test(path))return route.fulfill({contentType:'application/javascript',
-    body:path==='/extension/injected.js'?source:readFileSync(resolve(extension,path.slice(11)))});
+   const asset=timeFixtureAsset(route,path,{html,source,extension});
+   if(asset)return asset;
   }
   unexpected.push(request.url());
   return route.abort();
@@ -150,17 +148,6 @@ async function ignorePull(page,events){
  return s;
 }
 const phase=async(name,fn)=>{const began=performance.now();try{const detail=await fn();phases.push({name,status:'PASS',ms:performance.now()-began,detail});}catch(error){phases.push({name,status:'FAIL',error:String(error)});throw error;}};
-// Shift only wall-clock dates. Native timers and RAF retain their real cadence;
-// the fixed offset also preserves clock continuity across page reloads.
-const installDateClock=(page,iso)=>page.addInitScript(offset=>{
- const NativeDate=Date;
- function ShiftedDate(...args){
-  if(!new.target)return new NativeDate(NativeDate.now()+offset).toString();
-  return Reflect.construct(NativeDate,args.length?args:[NativeDate.now()+offset],new.target);
- }
- Object.setPrototypeOf(ShiftedDate,NativeDate);ShiftedDate.prototype=NativeDate.prototype;
- ShiftedDate.now=()=>NativeDate.now()+offset;window.Date=ShiftedDate;
-},Date.parse(iso)-Date.now());
 const page=await createPage('2026-09-08T10:00:00Z');
 const service=services.get(page);
 let initialSaved;

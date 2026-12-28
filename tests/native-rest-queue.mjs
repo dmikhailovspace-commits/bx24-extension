@@ -6,6 +6,40 @@ const require = createRequire(import.meta.url);
 const { createRequestQueue } = require('../extension/native-time-control.js');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 {
+ const queue = createRequestQueue({batchConcurrency:3,spacingMs:0,timeoutMs:4000});
+ const pending = Promise.withResolvers(), order = [];
+ const chats = ['im.counters.get','im.recent.list'].map(method=>queue.run(method,method,()=>pending.promise));
+ const pages = queue.run('tasks.task.list','pages',()=>order.push('pages'));
+ const edit = queue.run('tasks.task.get','edit',()=>order.push('edit'),{liveEdit:true});
+ const clock = () => queue.run('server.time','portal-clock',()=>order.push('clock'));
+ const first=clock(),second=clock();
+ assert.equal(first,second);
+ await first;
+ assert.deepEqual(order,['clock']);
+ assert.equal(queue.snapshot().peak,3);
+ assert.equal(queue.snapshot().active,2);
+ assert.equal(queue.snapshot().queued,2);
+ pending.resolve();await Promise.all([...chats,edit,pages]);
+ assert.deepEqual(order,['clock','edit','pages']);
+}
+{
+ const queue=createRequestQueue({batchConcurrency:3,spacingMs:0,cooldownMs:25,timeoutMs:4000});
+ await assert.rejects(queue.run('im.recent.list','limit',()=>{throw Object.assign(Error('quota'),{code:'QUERY_LIMIT_EXCEEDED'});}));
+ const start=Date.now(),pending=Promise.withResolvers();
+ const active=['a','b'].map(id=>queue.run('im.recent.list',id,()=>pending.promise));
+ while(queue.snapshot().active<2)await sleep(5);
+ let sent=false;
+ const clock=queue.run('server.time','clock',()=>{sent=true;});
+ await sleep(10);
+ assert.equal(sent,false);
+ assert.ok(Date.now()-start>=24);
+ assert.equal(queue.snapshot().batchConcurrency,2);
+ pending.resolve();await Promise.all([...active,clock]);
+ assert.equal(sent,true);
+ assert.equal(queue.snapshot().peak,2);
+}
+console.log('PASS portal clock shares available capacity and respects reduced limits');
+{
  const live=createRequestQueue({batchConcurrency:3,spacingMs:1,timeoutMs:1000});
  const done=[];
  const lists=[1,2].map(n=>live.run('tasks.task.list','review'+n,()=>new Promise(resolve=>done.push(resolve)),{reviewList:true}));

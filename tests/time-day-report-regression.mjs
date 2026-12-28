@@ -1,3 +1,4 @@
+import {installDateClock,timeFixtureAsset} from './lib/time-harness.mjs';
 import {report} from './lib/report-fixture.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
@@ -87,7 +88,7 @@ async function scenario(name,query,respond,run,runtime=source) {
   const page=await browser.newPage({viewport:{width:1250,height:850},timezoneId:'Europe/Moscow'});
   // Only the four-column fixture depends on specific calendar dates. Keep
   // the real REST queue timers across reloads and during fallback pagination.
-  if(name.startsWith('Report before catalog'))await page.clock.install({time:new Date('2026-10-01T10:00:00Z')});
+  if(name.startsWith('Report before catalog'))await installDateClock(page,'2026-10-01T10:00:00Z');
   const errors=collectPageErrors(page), requests=[], extra=[];
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url()),path=url.pathname;
@@ -98,14 +99,10 @@ async function scenario(name,query,respond,run,runtime=source) {
       const response=await respond(params.date_from,requests.length,params.date_to);
       return route.fulfill(typeof response==='string'?{contentType:'text/html',body:response}:response).catch(()=>{});
     }
-    if(path==='/tests/native-consistency-harness.html')return route.fulfill({contentType:'text/html',body:fixture});
-    if(path==='/extension/injected.css')return route.fulfill({contentType:'text/css',body:file('extension/injected.css')});
-    if(/^\/extension\/fonts\/[\w-]+\.ttf$/.test(path))return route.fulfill({contentType:'font/ttf',body:readFileSync('.'+path)});
-    if(/^\/extension\/[\w-]+\.js$/.test(path))return route.fulfill({contentType:'application/javascript',body:path==='/extension/injected.js'?runtime:file(path.slice(1))});
-    return route.fulfill({status:404});
+    return timeFixtureAsset(route,path,{html:fixture,source:runtime}) || route.fulfill({status:404});
   });
   try {
-    await page.goto(origin+'/tests/native-consistency-harness.html?mode=chats&passThrough=1&taskCatalogRows=300'+query);
+    await page.goto(origin+'/tests/native-consistency-harness.html?mode=chats&passThrough=1&taskCatalogRows=300&skipTestOutput=1'+query);
     await run(page,requests);
     assert.equal(await page.evaluate(()=>window.injectedReport),undefined);
     assert.deepEqual(extra,[]);assert.deepEqual(errors,[]);
@@ -187,6 +184,58 @@ try {
     assert.deepEqual((await state(p)).detail,empty?[]:['101','102']);
     await p.evaluate(()=>openGate('catalog'));
   },runtime);
+  // A healthy portal can consistently take longer than 3.5 seconds. Keep
+  // the first response even if the editor opens before the report arrives.
+  for (const runtime of [source,chromeSource]) await scenario(
+    'slow day report stays in flight, chrome='+(runtime===chromeSource),'&hold&nativeCatalog=1&lazyNative=1&nativeFirst=1',async date=>{
+      await new Promise(resolve=>setTimeout(resolve,4400));
+      return report(date);
+    },async(p,calls)=>{
+      await p.waitForFunction(()=>window.__PENA_TIME_LOAD_DIAGNOSTICS__?.snapshot()?.phase==='elapsed');
+      await p.locator('.pena-native-time-button').click();
+      await ready(p,5400);
+      await p.locator('.pena-native-time-total-value').getByText('1 ч 30 мин').waitFor({timeout:2000});
+      assert.equal(calls.length,1);
+      assert.equal((await state(p)).error,undefined);
+      await p.evaluate(()=>{openGate('details');openGate('catalog');});
+    },runtime);
+  const stalled = Promise.withResolvers();
+  await scenario('a stalled day retries once and the toolbar recovers by itself',
+    '&hold&nativeCatalog=1&lazyNative=1&nativeFirst=1',async(date,n)=>{
+      // The first response never arrives. The next complete report must
+      // update the closed toolbar without a click or another window.
+      if(n===1)await stalled.promise;
+      return report(date);
+    },async(p,calls)=>{
+      await p.waitForFunction(()=>dailyTest.state().error==='REPORT_TIMEOUT',null,{timeout:12000});
+      assert.equal((await state(p)).seconds,undefined);
+      stalled.resolve();
+      await ready(p,5400);
+      await p.waitForFunction(()=>dailyTest.state().toolbar==='Сегодня 1:30',null,{timeout:2000});
+      assert.equal(calls.length,2);
+      assert.deepEqual(calls[0],calls[1]);
+      assert.deepEqual((await state(p)).detail,[]);
+      await p.evaluate(()=>openGate('catalog'));
+    });
+  const slowWeek = Promise.withResolvers();
+  await scenario('stalled visible week gets one automatic retry without a second click',
+    '&hold&nativeCatalog=1&lazyNative=1&nativeFirst=1',async(from,n,to)=>{
+      if(n===2)await slowWeek.promise;
+      return periodReport(from,to);
+    },async(p,calls)=>{
+      await ready(p,5400);
+      await p.locator('.pena-native-time-button').click();
+      await p.locator('.pena-native-time-view-tab[data-view="stats"]').click();
+      await p.waitForFunction(()=>window.__PENA_TIME_LOAD_DIAGNOSTICS__.snapshot().read?.errorCode==='REPORT_TIMEOUT',null,{timeout:17000});
+      assert.equal(calls.length,2);
+      slowWeek.resolve();
+      await p.waitForFunction(()=>dailyTest.stats().ready,null,{timeout:6000});
+      await p.locator('.pena-native-time-loading-overlay').waitFor({state:'hidden',timeout:2500});
+      assert.equal((await p.evaluate(()=>dailyTest.stats())).seconds,6300);
+      assert.equal(calls.length,3);
+      assert.deepEqual(calls[1],calls[2]);
+      await p.evaluate(()=>{openGate('details');openGate('catalog');});
+    });
   await scenario('desktop toolbar updates keep the open popover connected','',date=>report(date),async p=>{
     await ready(p,5400);
     await p.locator('.pena-native-time-button').click();

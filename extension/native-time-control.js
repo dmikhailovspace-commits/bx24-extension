@@ -888,10 +888,13 @@
 			// searches. Give task changes first choice of the spare slot.
 			// Normal work stays FIFO, with the same rate and pressure limits.
 			const spare = reviewLists >= concurrency && active < batchLimit;
-			let index = liveQueued && (urgentStarts < 3 || spare) ? queue.findIndex(job=>job.liveEdit) : -1;
-			if (index < 0 && spare) index = queue.findIndex(job=>job.interactiveRead);
+			// An edit waiting for an ordinary slot must not prevent a clock
+			// read from using idle capacity while chat requests are in flight.
+			const canRunEdit = active < concurrency || spare;
+			let index = liveQueued && canRunEdit && (urgentStarts < 3 || spare) ? queue.findIndex(job=>job.liveEdit) : -1;
+			if (index < 0 && spare && queue[0].method !== 'server.time') index = queue.findIndex(job=>job.interactiveRead);
 			const next = queue[Math.max(index,0)];
-			const extra = isElapsedBatch(next.method) || (spare && (next.liveEdit || next.interactiveRead));
+			const extra = next.method === 'server.time' || isElapsedBatch(next.method) || (spare && (next.liveEdit || next.interactiveRead));
 			if (active >= (extra ? batchLimit : concurrency)) return;
 			const now = Date.now();
 			tokens = Math.min(burst, tokens + Math.max(0, now - replenishedAt) / refillMs);
@@ -960,7 +963,14 @@
 					return shared;
 				}
 				if (options.liveEdit) liveQueued++;
-				const promise = new Promise((resolve, reject) => queue.push({ method, key, run, resolve, reject, queuedAt: Date.now(), ...options }));
+				const promise = new Promise((resolve, reject) => {
+					const job = { method, key, run, resolve, reject, queuedAt: Date.now(), ...options };
+					// The module can already have returned today's report while the
+					// portal date waits behind chat paging. Use the existing spare
+					// slot, subject to the same rate, cooldown and account checks.
+					if (method === 'server.time') queue.unshift(job);
+					else queue.push(job);
+				});
 				if (key) pending.set(key, promise);
 				pump(); return promise;
 			},
