@@ -22763,7 +22763,7 @@ if (_presetChannel) {
 		if (_dialogTimeTodayPreviewTimer) clearTimeout(_dialogTimeTodayPreviewTimer);
 		_dialogTimeTodayPreviewPendingKey = readKey;
 		const retry = () => { _dialogTimeTodayPreviewRetry = { key:readKey, at:Date.now() + 15000 }; };
-		const persist = () => {
+		const persist = () => _PENA_TIME_CONTROL.persistDayPreview(storageKey, committedAt => {
 			if (readKey !== _getDialogTimeCacheKey(today) || today.from !== _getDialogTimeTodayKey()) return;
 			const latest = _getDialogTimeRecord(today);
 			if (!canSave(latest) || identity !== _getDialogTimeIdentityScopeKey() ||
@@ -22775,8 +22775,10 @@ if (_presetChannel) {
 			// zero minutes) was saved in another tab. Compare under the lock.
 			const saved = readSaved();
 			const savedAt = latest.requestedAt || latest.updatedAt;
-			if (saved?.version === 2 && saved.userId === userId && saved.day === today.from && saved.zone === zoneKey &&
-				Number.isFinite(saved.savedAt) && saved.savedAt > savedAt && saved.savedAt <= Date.now()) {
+			const now = Date.now();
+			const newer = at => Number.isFinite(at) && at > savedAt && at <= now;
+			if (newer(committedAt) || (saved?.version === 2 && saved.userId === userId &&
+				saved.day === today.from && saved.zone === zoneKey && newer(saved.savedAt))) {
 				_dialogTimeTodayPreviewWriteKey = keyFor(latest);
 				return;
 			}
@@ -22788,11 +22790,12 @@ if (_presetChannel) {
 			localStorage.setItem(storageKey, payload);
 			_dialogTimeTodayPreviewWriteKey = keyFor(latest);
 			_dialogTimeTodayPreviewRetry = null;
-		};
+			return savedAt;
+		});
 		const timer = _dialogTimeTodayPreviewTimer = setTimeout(async () => {
 			try {
 				if (typeof navigator !== 'undefined' && navigator.locks?.request) await navigator.locks.request(storageKey, persist);
-				else persist();
+				else await persist();
 			} catch { retry(); }
 			finally {
 				if (_dialogTimeTodayPreviewTimer === timer) {

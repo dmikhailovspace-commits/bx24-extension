@@ -24,7 +24,7 @@ const at = key => '.pena-native-time-' + key;
 const preview = 'pena.timeToday.v1.';
 const fixture = '/tests/native-consistency-harness.html?mode=chats&passThrough=1&taskCatalogRows=100';
 
-async function prepare(bx, origin) {
+async function prepare(bx, origin, after = 0) {
   await bx.goto(origin + fixture);
   await bx.waitForFunction(() => document.querySelector('.pena-native-time-button-label')?.textContent === 'Сегодня 0:30');
   // Extra journal records are deliberate. Only module rows are eligible for the day.
@@ -38,7 +38,7 @@ async function prepare(bx, origin) {
   const toggle = bx.locator(at('tracked-toggle'));
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
   await bx.locator('[data-pena-entry="103:20103"]').waitFor({state:'visible'});
-  await waitSaved(bx, warm);
+  await waitSaved(bx, warm, after);
   await bx.evaluate(prefix => {
     const key = prefix + location.host + '~7';
     window.timeRestCalls.length = 0;
@@ -56,12 +56,12 @@ async function prepare(bx, origin) {
     observe();
   }, preview);
 }
-async function waitSaved(bx, id) {
-  await bx.waitForFunction(({key,tasks}) => {
+async function waitSaved(bx, id, after = 0) {
+  await bx.waitForFunction(({key,tasks,after}) => {
     const saved = JSON.parse(localStorage.getItem(key + location.host + '~7') || 'null');
-    return saved?.version === 2 && saved.tasks.length === tasks.length && tasks.every(({taskId,seconds},i) =>
+    return saved?.version === 2 && saved.savedAt > after && saved.tasks.length === tasks.length && tasks.every(({taskId,seconds},i) =>
       saved.tasks[i].taskId === taskId && saved.tasks[i].seconds === seconds);
-  }, {key:preview,tasks:dayRows(id)});
+  }, {key:preview,tasks:dayRows(id),after});
 }
 const inspect = bx => bx.evaluate(prefix => {
   const text = key => document.querySelector('.pena-native-time-' + key)?.textContent;
@@ -75,7 +75,7 @@ const inspect = bx => bx.evaluate(prefix => {
 // Hold the real origin's preview lock in the fixture to order writes without
 // guessing how quickly two CI browser processes can deliver their responses.
 async function holdWrites(bx) {
-  await bx.evaluate(async prefix => {
+  return bx.evaluate(async prefix => {
     const gate = Promise.withResolvers(), acquired = Promise.withResolvers();
     window.releasePreview = gate.resolve;
     navigator.locks.request(prefix + location.host + '~7', async () => {
@@ -83,7 +83,56 @@ async function holdWrites(bx) {
       await gate.promise;
     });
     await acquired.promise;
+    return (await navigator.locks.query()).held.find(lock => lock.name === prefix + location.host + '~7').clientId;
   }, preview);
+}
+
+// Delayed cross-process delivery is observable in Chrome. Suspend only A's
+// read of this preview and the matching event until both real writers ran.
+// The actual Web Locks, writes, and B's view of storage are untouched.
+function simulateSlowStorage(prefix) {
+  const key = prefix + location.host + '~7';
+  const original = Storage.prototype.getItem;
+  const events = [];
+  const lag = window.previewLag = { paused:false, drained:false, received:false };
+  const delay = event => {
+    if (!lag.paused || event.key !== key || event.storageArea !== localStorage) return;
+    event.stopImmediatePropagation();
+    events.push(event);
+    lag.received = true;
+  };
+  window.addEventListener('storage',delay,true);
+  lag.releaseWriters = () => {
+    const old = localStorage.getItem(key);
+    lag.paused = true;
+    Storage.prototype.getItem = function(name) {
+      return this === localStorage && name === key ? old : original.call(this,name);
+    };
+    // The third request is a barrier behind both production writers.
+    navigator.locks.request(key, () => { lag.drained = true; });
+    window.releasePreview();
+  };
+  lag.resume = () => {
+    lag.paused = false;
+    Storage.prototype.getItem = original;
+    window.removeEventListener('storage',delay,true);
+    for (const event of events) window.dispatchEvent(new StorageEvent('storage',event));
+    return events.map(event => JSON.parse(event.newValue).tasks);
+  };
+}
+
+async function queuedWriters(bx,count) {
+  // Wait for each asynchronous query to finish before testing the condition.
+  const deadline = Date.now() + 4000;
+  let ids = [];
+  do {
+    ids = await bx.evaluate(async prefix => (await navigator.locks.query()).pending
+      .filter(lock => lock.name === prefix + location.host + '~7').map(lock => lock.clientId),preview);
+    if (ids.length >= count) break;
+    await bx.waitForTimeout(10);
+  } while (Date.now() < deadline);
+  assert.equal(ids.length,count,'Unexpected number of queued preview writes');
+  return ids;
 }
 
 async function scenario(browser,origin,name,latest,lateWrite=false) {
@@ -108,18 +157,23 @@ async function scenario(browser,origin,name,latest,lateWrite=false) {
       if (hold) await gate.promise;
       await route.fulfill({contentType:'text/html',body});
     });
+    if (lateWrite) await a.addInitScript(simulateSlowStorage,preview);
     await prepare(a,origin);
-    await prepare(b,origin);
-    if (lateWrite) await holdWrites(a);
+    // B must write its own initial report, even though A has the same rows.
+    const savedAt = await a.evaluate(prefix => JSON.parse(localStorage.getItem(prefix + location.host + '~7')).savedAt,preview);
+    await prepare(b,origin,savedAt);
+    if (lateWrite) await a.waitForFunction(id => historyOfReports.saved.some(rows => rows[0]?.taskId === id),warm);
+    const clientA = lateWrite && await holdWrites(a);
+    let clientB;
     running = true;
     // A's report was generated earlier. Let B finish its independent
     // refresh before delivering A's bytes. Vary when the new result is saved.
     await Promise.all([a.waitForRequest('**/services/timecontrol-new/**'),a.locator(at('refresh')).click()]);
     await b.locator(at('refresh')).click();
     if (lateWrite) {
-      await b.waitForFunction(async prefix =>
-        document.querySelector('.pena-native-time-button-label')?.textContent === 'Сегодня 0:00' &&
-        (await navigator.locks.query()).pending.some(lock => lock.name === prefix + location.host + '~7'), preview);
+      await b.waitForFunction(() => document.querySelector('.pena-native-time-button-label')?.textContent === 'Сегодня 0:00');
+      [clientB] = await queuedWriters(b,1);
+      assert.notEqual(clientB,clientA);
     } else {
       await waitSaved(b,latest);
     }
@@ -133,7 +187,10 @@ async function scenario(browser,origin,name,latest,lateWrite=false) {
       const previous = await inspect(a);
       assert.deepEqual(previous.saved,dayRows(warm));
       assert.equal(previous.toolbar,'Сегодня 1:00');
-      await a.evaluate(() => releasePreview());
+      assert.deepEqual(await queuedWriters(a,2),[clientB,clientA]);
+      await a.evaluate(() => previewLag.releaseWriters());
+      await a.waitForFunction(() => previewLag.drained && previewLag.received);
+      assert.deepEqual(await a.evaluate(() => previewLag.resume()),[dayRows(latest)]);
       await waitSaved(b,latest);
       await a.waitForFunction(() => document.querySelector('.pena-native-time-button-label')?.textContent === 'Сегодня 0:00');
     }

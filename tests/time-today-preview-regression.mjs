@@ -234,6 +234,89 @@ await phase('storage failure backs off for 15 seconds without losing a retry',as
  assert.equal(f.state.attempts,2);
  return {failedWrites:1,laterSuccessfulWrites:1};
 });
+function previewStore() {
+ const request={}, io={}, saved=[], closed=[];
+ let timeout;
+ const db={
+  close:()=>closed.push('close'),
+  transaction(name,mode){
+   assert.equal(name,'reads');assert.equal(mode,'readwrite');
+   return io.tx={
+    objectStore:()=>({
+     get:key=>{io.key=key;return io.read={};},
+     put:(value,key)=>saved.push({value,key})
+    })
+   };
+  }
+ };
+ const persist=vm.runInNewContext('('+model.persistDayPreview.toString()+')',{
+  indexedDB:{open:()=>request},
+  setTimeout:fn=>{timeout=fn;return 1;},clearTimeout:()=>{timeout=null;}
+ });
+ return {request,io,saved,closed,persist,
+  timeout:()=>timeout(),open:()=>{request.result=db;request.onsuccess();},
+  reply:stamp=>{io.read.result=stamp;io.read.onsuccess();}
+ };
+}
+
+await phase('commit the report timestamp only after a verified write and wait for transaction completion',async()=>{
+ const f=fixture(),db=previewStore();
+ f.c._PENA_TIME_CONTROL.persistDayPreview=db.persist;
+ f.seed();f.sync();
+ let finished=false;
+ const work=f.flush().then(()=>{finished=true;});
+ db.open();assert.equal(f.state.attempts,0);
+ assert.equal(db.io.key,'pena.timeToday.v1.portal.test~7');
+ db.reply();
+ assert.equal(f.state.writes.length,1);
+ assert.deepEqual(db.saved,[{key:db.io.key,value:f.state.now}]);
+ await Promise.resolve();assert.equal(finished,false);
+ db.io.tx.oncomplete();await work;
+ assert.equal(finished,true);assert.deepEqual(db.closed,['close']);
+ return {writes:1,metadata:'timestamp only'};
+});
+
+await phase('a newer preview wins before its storage event, and a changed account cancels the write',async()=>{
+ for(const reason of ['newer','different user','different day','different project','failed report','quota']){
+  const f=fixture(),db=previewStore();
+  f.c._PENA_TIME_CONTROL.persistDayPreview=db.persist;
+  f.seed([task('101',3600)],{requestedAt:f.state.now-300});f.sync();
+  const work=f.flush();
+  db.open();
+  if(reason==='different user')f.state.identity='portal.test~8';
+  if(reason==='different day')f.state.day='2026-09-09';
+  if(reason==='different project')f.state.selection='20';
+  if(reason==='failed report')f.record().status='error';
+  if(reason==='quota')f.state.writeError=true;
+  db.reply(reason==='newer'?f.state.now-100:undefined);
+  db.io.tx.oncomplete();await work;
+  assert.equal(f.state.attempts,reason==='quota'?1:0,reason);
+  assert.equal(f.state.writes.length,0,reason);
+  assert.deepEqual(db.saved,[],reason);
+ }
+});
+
+await phase('blocked or slow IndexedDB does not lose the local comparison or write twice',async()=>{
+ for(const path of ['blocked','denied','open timeout','read timeout','abort','abort after write']){
+  const db=previewStore(),f=fixture();
+  f.c._PENA_TIME_CONTROL.persistDayPreview=db.persist;
+  f.seed();f.sync();
+  const work=f.flush();
+  if(path==='blocked')db.request.onblocked();
+  if(path==='denied')db.request.onerror();
+  if(path==='open timeout')db.timeout();
+  if(path!=='denied')db.open();
+  if(path==='read timeout'){db.timeout();db.reply();db.io.tx.oncomplete();}
+  if(path==='abort after write')db.reply();
+  if(path.startsWith('abort'))db.io.tx.onabort();
+  await work;
+  assert.equal(f.state.writes.length,1,path);
+  assert.equal(f.state.attempts,1,path);
+  assert.equal(db.closed.length,path==='denied'?0:1,path);
+  if(path!=='abort after write')assert.equal(db.saved.length,0,path);
+ }
+});
+
 mkdirSync('tests/artifacts',{recursive:true});
 const json=JSON.stringify(report,null,2);
 writeFileSync(process.env.PENA_TIME_TODAY_REPORT||'tests/artifacts/time-today-preview-report.json',json);

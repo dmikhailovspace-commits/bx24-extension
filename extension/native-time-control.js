@@ -968,7 +968,51 @@
 		};
 	}
 
+	// Different renderer processes may still see different localStorage
+	// values when a Web Lock changes hands. Serialize the timestamp with
+	// the write. No report data goes into this store or onto the read path.
+	function persistDayPreview(key, write) {
+		let open;
+		try { open = indexedDB.open('pena-time-previews', 1); }
+		catch { return write(); }
+		return new Promise((resolve, reject) => {
+			let db, finished = false, attempted = false;
+			const timeout = setTimeout(() => finish(), 2000);
+			function finish(error) {
+				if (finished) return;
+				finished = true;
+				clearTimeout(timeout);
+				db?.close();
+				if (error) return reject(error);
+				// Private or blocked storage can still use the ordinary
+				// preview comparison. Never retry an already attempted write.
+				try { if (!attempted) write(); resolve(); } catch (err) { reject(err); }
+			}
+			open.onupgradeneeded = () => open.result.createObjectStore('reads');
+			open.onerror = open.onblocked = () => finish();
+			open.onsuccess = () => {
+				db = open.result;
+				if (finished) return db.close();
+				try {
+					const tx = db.transaction('reads', 'readwrite');
+					tx.onabort = tx.oncomplete = () => finish();
+					const store = tx.objectStore('reads');
+					const read = store.get(key);
+					read.onsuccess = () => {
+						if (finished) return;
+						attempted = true;
+						try {
+							const at = write(read.result);
+							if (Number.isFinite(at)) store.put(at, key);
+						} catch (err) { finish(err); }
+					};
+				} catch { finish(); }
+			};
+		});
+	}
+
 	return Object.freeze({
+		persistDayPreview,
 		applyQualifiedContact,
 		segmentTimerByPortalDay,
 		createRequestQueue,
