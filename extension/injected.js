@@ -11,9 +11,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '10.0.7';
+	window.__ANITREC_RUNNING__ = '10.0.8';
 
-	const VER = '10.0.7';
+	const VER = '10.0.8';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -1512,12 +1512,15 @@
 		const isCurrent = () => scope === (_getDialogNativeSharedAuditScopeKey() || location.host + ':self') &&
 			(!options.isCurrent || options.isCurrent());
 		if (!_dialogRestQueue) return run();
-		const enqueue = () => _dialogRestQueue.run(method, key, run, { ...options, isCurrent });
+		const interactiveRead = options.interactiveRead === true &&
+			['im.search.user.list', 'user.search', 'sonet_group.get', 'tasks.task.get', 'tasks.task.list'].includes(method);
+		const enqueue = () => _dialogRestQueue.run(method, key, run, { ...options, isCurrent, interactiveRead });
 		const request = enqueue();
-		// Identical monthly reads may share a queued request whose original day
-		// owner was cancelled. Re-admit the current reader once with its own fence.
+		// A new search for the same text or a different day in the same
+		// month can join a queued read whose first caller has gone away.
+		// Recover once on cancellation, never replay a write or a failed request.
 		const elapsedRead = method === 'task.elapseditem.getlist' || method === 'batch:task.elapseditem.getlist';
-		return elapsedRead ? request.catch(error => {
+		return (elapsedRead || interactiveRead) ? request.catch(error => {
 			if (error?.code === 'SUPERSEDED' && isCurrent()) return enqueue();
 			throw error;
 		}) : request;
@@ -1595,7 +1598,7 @@
 		let lastError = null;
 		for (let attempt = 0; attempt < attempts; attempt += 1) {
 			try {
-				return await _callBxRestPage(method, params, { timeoutMs: baseTimeoutMs + attempt * 8000, isCurrent: options.isCurrent });
+				return await _callBxRestPage(method, params, { timeoutMs: baseTimeoutMs + attempt * 8000, isCurrent: options.isCurrent, interactiveRead: options.interactiveRead === true });
 			} catch (error) {
 				lastError = error;
 				if (attempt + 1 >= attempts || !_isBxRestReadRetryable(error)) throw error;
@@ -5651,7 +5654,7 @@
 			const projects = new Map();
 			let start = 0;
 			while (current()) {
-				const page = await _callBxRestPageWithTimeout('sonet_group.get', { ORDER:{ID:'ASC'}, start }, 12000, {isCurrent:current});
+				const page = await _callBxRestPageWithTimeout('sonet_group.get', { ORDER:{ID:'ASC'}, start }, 12000, {isCurrent:current, interactiveRead:true});
 				if (!current()) return [];
 				const data = page.data?.result ?? page.data;
 				if (!Array.isArray(data)) throw new Error('Битрикс24 не вернул список проектов');
@@ -11945,7 +11948,7 @@ if (_presetChannel) {
 		_renderPenaEmployeeSearch(state);
 		try {
 			const page = await _callBxRestReadPage('im.search.user.list', { FIND: state.query, OFFSET: offset, LIMIT: 20 },
-				{ attempts: 1, timeoutMs: 12000, isCurrent: () => _isPenaEmployeeSearchCurrent(state) });
+				{ attempts: 1, timeoutMs: 12000, interactiveRead: true, isCurrent: () => _isPenaEmployeeSearchCurrent(state) });
 			if (!_isPenaEmployeeSearchCurrent(state)) return;
 			const rows = _normalizePenaDirectoryUsers(page.data);
 			const users = new Map(state.users.map(user => [user.id, user]));
@@ -13550,15 +13553,15 @@ if (_presetChannel) {
 		return true;
 	}
 	const _reviewCatalogWaits=new WeakSet();
-	function _reviewAwaitingCatalog(scope,key,id) {
+	function _reviewAwaitingCatalog(scope,key,id,restored=false) {
 		const source=_reviewSource(key,id);
-		if (source==='deferred') return true;
+		if (source==='deferred' && !restored) return true;
 		if (source==='queued' || _isDialogNativeLazyMode()) return false;
 		// Reuse a catalog request already in flight. If there is none,
 		// a newly added placement still needs its normal bounded ID lookup.
 		const flight=_dialogRecentSyncPromise ||
 			(_dialogTaskCatalogSyncScopeKey.startsWith(scope+':') && _dialogTaskCatalogSyncPromise);
-		if (!flight) return _dialogDeferredTaskHead===scope;
+		if (!flight) return !restored && _dialogDeferredTaskHead===scope;
 		if (!_reviewCatalogWaits.has(flight)) {
 			_reviewCatalogWaits.add(flight);
 			const resume=()=>{
@@ -13605,6 +13608,15 @@ if (_presetChannel) {
 		return _reviewPlaceholder(meta) && _dialogHasPlacement(item) &&
 			/^chat[1-9]\d*$/.test(item.id) && /^[1-9]\d*$/.test(item.taskId) &&
 			(!meta.taskId || String(meta.taskId)===String(item.taskId)) && !_dialogAutomationVerifiedTasks.has(key);
+	}
+	// In a windowed messenger the previous process can close after the
+	// rules journal was saved but before IndexedDB wrote the recent rows.
+	// Such a placeholder may request the live pair, never authorize a move.
+	function _reviewCanReadPlaceholder(item,meta,key,following=false) {
+		if (!_reviewWaitingSource(item,meta,key)) return false;
+		const source=_reviewSource(key,item.id);
+		if (source==='deferred') return false;
+		return following || source==='queued' || (!item.importAwaitingSource && _isDialogNativeLazyMode());
 	}
 	function _applyReviewReplica(scope,batch) {
 		if(_getDialogTimeIdentityScopeKey()!==scope || !_isPenaExtensionEnabled())return;
@@ -14681,21 +14693,20 @@ if (_presetChannel) {
 					if (unresolved && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId) && !locked.has(item.id)) unresolved.push(item);
 					continue;
 				}
+				const key=scope+':'+item.taskId;
+				const placeholder=mode==='tasks' && _reviewCanReadPlaceholder(item,meta,key,following);
 				// Pull can arrive before the catalog. Require Bitrix to supply the chat ID.
-				if (unresolved && !locked.has(item.id) && !_isDialogControlItemUnavailable(item,meta) &&
-					(meta || !_dialogHasPlacement(item) || !_reviewAwaitingCatalog(scope,scope+':'+item.taskId,item.id)) &&
-					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId)) {
-					unresolved.push({id:'',taskId:String(item.taskId)});
+				if (unresolved && !locked.has(item.id) && (placeholder || !_isDialogControlItemUnavailable(item,meta)) &&
+					(meta || !_dialogHasPlacement(item) || !_reviewAwaitingCatalog(scope,key,item.id)) &&
+					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(key)) {
+					unresolved.push(placeholder ? item : {id:'',taskId:String(item.taskId)});
 				}
-				// A replica initially knows the placement but only has a placeholder
-				// for the source. Count it as pending until the owner's proof arrives.
+				// Count the row as pending until the owner's proof arrives.
 				if (!previewRules && mode === 'tasks' && !locked.has(item.id) && _dialogHasPlacement(item) && item.taskId &&
-					(!meta || ((following || _reviewSource(scope+':'+item.taskId,item.id)==='queued') &&
-						_reviewWaitingSource(item,meta,scope+':'+item.taskId)))) {
-					collect(item,_dialogAutomationDirtyTasks.has(scope+':'+item.taskId));
+					(!meta || placeholder)) {
+					collect(item,_dialogAutomationDirtyTasks.has(key));
 				} else {
 					if (reviews[item.id]) reviews[item.id].ticket=null;
-					const key=scope+':'+item.taskId;
 					if (coordinator?.own() && !locked.has(item.id) && _reviewWaitingSource(item,meta,key) &&
 						!_dialogAutomationListSteps.has(key) && !_dialogAutomationDetailSteps.has(key)) {
 						_setReviewSource(scope,String(item.taskId),item.id,now,'deferred');
@@ -15083,10 +15094,11 @@ if (_presetChannel) {
 			// Full catalog clients have an authoritative list of chat sources.
 			// Let it settle before checking saved IDs. A windowed client can
 			// discover an offscreen chat by its exact live task/chat pair.
-			if (!meta && _reviewAwaitingCatalog(scope,key,item.id)) return;
+			const restored = !!meta && _reviewRestoredChats.has(item.id) && _dialogAutomationVerifiedTasks.get(key)?.id !== item.id;
+			if ((!meta || restored) && _reviewAwaitingCatalog(scope,key,item.id,restored)) return;
 			const inherited = _isDialogControlItemUnavailable(item,meta);
-			if (inherited && !(review?.scope===scope && (_reviewSource(key,item.id)==='queued' || _reviewDenied.has(key)) &&
-				_reviewWaitingSource(item,meta,key))) return;
+			if (inherited && !(review?.scope===scope && (_reviewCanReadPlaceholder(item,meta,key) ||
+				(_reviewDenied.has(key) && _reviewWaitingSource(item,meta,key))))) return;
 			if (nextDueOnly) {
 				earliest = Math.min(earliest, due);
 			} else {
@@ -17258,7 +17270,7 @@ if (_presetChannel) {
 							const progress=node('span',project?'Загружаем проекты…':'Поиск…',results);progress.className='pena-automation-lookup-status';
 							try{
 								const response=project?{data:(await _loadDialogTimeProjects()).filter(item=>!query||item.name.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru'))||item.id===query)}:
-									await _searchPenaRulePeople(query,offset,{attempts:1,timeoutMs:12000,isCurrent:current},lookupProvider);
+									await _searchPenaRulePeople(query,offset,{attempts:1,timeoutMs:12000,interactiveRead:true,isCurrent:current},lookupProvider);
 								if(!current())return;progress.remove();
 								lookupProvider=response.provider||'';
 								const users=project?response.data:_normalizePenaDirectoryUsers(response.data);
@@ -21249,7 +21261,7 @@ if (_presetChannel) {
 					const exactData = await _callBxRestMethod('tasks.task.get', {
 						taskId: normalizedQuery,
 						select: ['ID', 'TITLE', 'CHAT_ID', 'GROUP_ID', 'ALLOW_TIME_TRACKING']
-					});
+					}, { isCurrent, interactiveRead: true });
 					if (!isCurrent()) return [];
 					collectTask(_extractTaskRecordFromData(exactData));
 					publishResults();
@@ -21265,7 +21277,7 @@ if (_presetChannel) {
 					select: ['ID', 'TITLE', 'CHAT_ID', 'GROUP_ID', 'ALLOW_TIME_TRACKING', 'ACTIVITY_DATE'],
 					order: { ACTIVITY_DATE: 'desc' },
 					start
-				}, { timeoutMs: 12000, attempts: 2, isCurrent });
+				}, { timeoutMs: 12000, attempts: 2, isCurrent, interactiveRead: true });
 				if (!isCurrent() || normalizedQuery !== currentQuery()) return [];
 				const batch = _extractDialogTaskCatalogRows(page?.data);
 				batch.forEach(collectTask);
@@ -21288,7 +21300,7 @@ if (_presetChannel) {
 			const workers = Array.from({ length: Math.min(2, unknown.length) }, async () => {
 				while (cursor < unknown.length && isCurrent()) {
 					const entry = unknown[cursor++];
-					if (await _ensureDialogTimeTaskEligibility(entry.candidate.taskId, { isCurrent }) === true) verified.push(entry);
+					if (await _ensureDialogTimeTaskEligibility(entry.candidate.taskId, { isCurrent, interactiveRead: true }) === true) verified.push(entry);
 				}
 			});
 			await Promise.allSettled(workers);

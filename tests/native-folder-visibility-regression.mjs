@@ -152,6 +152,9 @@ try {
    assert.deepEqual(await pending(),['chat225']);
    for (const [messageCount,later,mention] of [[0,false,false],[0,true,false],[0,false,true],[3,true,true]]) {
     await page.evaluate(([count,later,mention])=>{
+     // A background im.counters.get can complete between selection and skip.
+     // Keep the fixture's server count in sync with the unread count being tested.
+     recentEntries.find(row=>row.dialog_id==='chat225').counter=count;
      folderProbe.seed({id:'chat225',hasUnread:count>0,unreadCount:count,hasLater:later,hasMention:mention,counterConfirmedAt:Date.now()});
      folderProbe.counters();
     },[messageCount,later,mention]);

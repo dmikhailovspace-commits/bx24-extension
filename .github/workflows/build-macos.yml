@@ -84,6 +84,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/rules-resorting-regression.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/native-rest-queue.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/resorting-coordinator-regression.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/resorting-selection-regression.mjs
@@ -260,6 +262,7 @@ jobs:
           node tests/rules-resorting-regression.mjs
           PENA_RULES_SCENARIO='Stable progress during|Bounded warm audit|Independent card queue|Change feed rejects|Grouped edit cannot|Review reuses|Packet limits on' node tests/rules-live-regression.mjs
           node tests/time-user-calendar-regression.mjs
+          node tests/native-rest-queue.mjs
           node tests/resorting-coordinator-regression.mjs
           node tests/resorting-selection-regression.mjs
           node tests/resorting-modes-regression.mjs

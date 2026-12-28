@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
 
+// This Playwright build considers the Promise returned by an async
+// waitForFunction predicate truthy even if it resolves to false.
+export async function waitForReviewState(bx, predicate, arg, interval = 25) {
+ const deadline = performance.now() + 15_000;
+ do {
+  if (await bx.evaluate(predicate, arg)) return;
+  await bx.waitForTimeout(interval);
+ } while (performance.now() < deadline);
+ assert.fail('Timed out waiting for review state: ' + predicate);
+}
+
 export function waitForReviewTicket(page,mode,id,destination) {
  return page.waitForFunction(({mode,id,destination})=>{
   const key=Object.keys(localStorage).find(key=>key.startsWith('pena.automation.v1.')&&key.endsWith('.'+mode+'.review'));

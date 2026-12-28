@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
+import { waitForReviewState } from './lib/resorting-confirmations.mjs';
 import { chromeFiles } from '../tools/build-chrome.mjs';
 import { report } from './lib/report-fixture.mjs';
 import { openTransferSettings } from './lib/settings-transfer-ui.mjs';
@@ -159,6 +160,7 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
     }
   });
   window.testPortal = { rows, calls, stored, answered, batches, catalogStarts, catalogIds, moves, failures, releaseResponses,
+    releasePage() { waiting.shift()(); },
     async restore(id) {
       const chat = absent.get(id);
       recentEntries.unshift(chat);
@@ -177,7 +179,7 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
 }
 
 const errors = [];
-async function openPortal(context, {seed = false, userId = user, hold = false, packets = false, missing = false, restart = ''} = {}) {
+async function openPortal(context, {seed = false, userId = user, hold = false, packets = false, missing = false, restart = '', native = false} = {}) {
   const bx = await context.newPage();
   bx.setDefaultTimeout(15_000);
   bx.on('pageerror', e => errors.push(e.message));
@@ -197,7 +199,7 @@ async function openPortal(context, {seed = false, userId = user, hold = false, p
     errors.push('Unexpected request: ' + url.href);
     return route.abort();
   });
-  const catalog = packets ? 'nativeFirst=1' : 'taskCatalogRows=' + size;
+  const catalog = packets ? 'nativeFirst=1' : 'taskCatalogRows=' + size + (native ? '&nativeFirst=1' : '');
   await bx.goto(origin + '/online/?mode=tasks&nativeCatalog=1&lazyNative=1&passThrough=1&' + catalog);
   await bx.waitForFunction(() => window.__ANITREC_RUNNING__ && window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
   assert.equal(await bx.evaluate(() => window.__ANITREC_RUNNING__), manifest.version);
@@ -320,10 +322,10 @@ async function confirmTwice(tabs, id, order, remaining) {
     for (const [index, bx] of order.entries()) {
       await bx.bringToFront();
       await accept(bx, id).click();
-      await first.waitForFunction(async ({name, n}) => {
+      await waitForReviewState(first, async ({name, n}) => {
         const {pending} = await navigator.locks.query();
         return pending.filter(lock => lock.name === name).length === n;
-      }, {name, n: index + 1}, {polling: 25});
+      }, {name, n: index + 1});
     }
   } finally {
     await first.evaluate(async name => {
@@ -386,11 +388,11 @@ async function restartWithoutPagehide(context, restart = '') {
   await first.waitForFunction(k => JSON.parse(localStorage.getItem(k))?.guarded === true, key);
   if (restart) {
     // Wait for actual persistence, independently of machine speed.
-    await first.waitForFunction(async userId => {
+    await waitForReviewState(first, async userId => {
       const snapshot = await window.__PENA_DIALOG_REPOSITORY__.get({portalHost: location.host, userId});
       return ['50006', '50007', '50060'].every(id => snapshot.records?.some(row =>
         row.id === 'chat' + id && row.state?.automationFacts?.status === '5'));
-    }, user, {polling: 100});
+    }, user, 100);
   }
   const lease = await first.evaluate(k => JSON.parse(localStorage.getItem(k)), key);
   const lock = 'pena-review-reader:' + lease.token;
@@ -459,6 +461,94 @@ async function restartWithoutPagehide(context, restart = '') {
     .filter(item => item.folderId === done).map(item => item.taskId), done), ['50008']);
   assert.deepEqual(errors, []);
   console.log('PASS restart with interrupted reader, stale and current first clicks');
+}
+
+// The review journal is synchronous. A process may close before the
+// corresponding delayed IndexedDB commit, with zero or only one page saved.
+async function interruptedCache(context, saved, restart) {
+  const first = await openPortal(context, {seed: true, native: true, hold: true});
+  await review(first);
+  await first.waitForFunction(n => testPortal.calls.flatMap(c => c.ids).length === n, count);
+  if (saved) await first.evaluate(() => testPortal.releasePage());
+  const persisted = async ({userId,saved}) => {
+    const data = await window.__PENA_DIALOG_REPOSITORY__.get({portalHost:location.host,userId});
+    return !!data.records?.length && data.records.filter(r => r.state?.automationFacts?.status === '5').length === saved;
+  };
+  await waitForReviewState(first, persisted, {userId:user, saved}, 100);
+  await first.evaluate(() => {
+    document.addEventListener('pena-dialog-repository-request', event => {
+      if (['catalog.commit','catalog.patch'].includes(JSON.parse(event.detail).command)) event.stopImmediatePropagation();
+    }, true);
+    testPortal.releaseResponses();
+  });
+  await expectCount(first, '50007', true);
+  assert.equal(await first.evaluate(persisted, {userId:user, saved}), true);
+  await first.close();
+
+  const bx = await openPortal(context, {native: true, hold: true, restart});
+  const panel = await review(bx);
+  await bx.waitForFunction(n => testPortal.calls.flatMap(c => c.ids).length === n, count);
+  assert.equal(await panel.locator('.pena-automation-ticket-heading').count(), 0);
+  assert.doesNotMatch(await panel.locator('.pena-automation-bulk [role=status]').innerText(), /из 0$/);
+  assert.deepEqual(await bx.evaluate(() => testPortal.stored.flat()), []);
+  if (restart === 'pull') await bx.evaluate(() => testPortal.change('50006','5',new Date(Date.now()-200).toISOString(),true));
+  await bx.evaluate(() => testPortal.releaseResponses());
+  if (restart === 'manual') {
+    await expectCount(bx, '50007', false);
+    assert.deepEqual(await bx.evaluate(() => testPortal.stored.flat()), []);
+  } else {
+    await bx.waitForFunction(n => testPortal.stored.at(-1)?.length === n, count - 2);
+    await bx.waitForFunction(() => testPortal.answered.includes('50006'));
+    const history = await bx.evaluate(() => testPortal.stored);
+    assert.ok(history.every(ids => !ids.includes('50007') && !ids.includes('50006')));
+  }
+  const lists = (await readLog(bx)).filter(call => call.kind === 'list');
+  assert.deepEqual(reads(lists).sort(), await bx.evaluate(() => testPortal.rows.map(t=>t.ID).sort()));
+  assert.deepEqual(errors, []);
+  console.log('PASS interrupted cache, saved=' + saved + ', ' + restart);
+}
+
+async function searchWhileRestoring(context) {
+  const first = await openPortal(context, {seed: true, native: true});
+  await watch(first, true);
+  await waitForReviewState(first, async userId => {
+    const scope = {portalHost: location.host, userId};
+    const snapshot = await window.__PENA_DIALOG_REPOSITORY__.get(scope);
+    return snapshot.records?.filter(r => r.state?.automationFacts?.status === '5').length === testPortal.rows.length;
+  }, user, 100);
+  await first.close();
+
+  // Keep both task pages pending. A typed query must not depend on
+  // either of them returning, and must not trigger another review.
+  const bx = await openPortal(context, {native: true, hold: true});
+  await bx.waitForFunction(n => testPortal.calls.flatMap(r => r.ids).length >= n &&
+    window.__PENA_REST_DIAGNOSTICS__.snapshot().active === 2, count);
+  await bx.evaluate(() => {
+    const original = BX.rest.callMethod.bind(BX.rest);
+    testPortal.searches = [];
+    BX.rest.callMethod = (method, params, callback, ...args) => {
+      if (method !== 'im.search.user.list') return original(method, params, callback, ...args);
+      testPortal.searches.push(params.FIND);
+      callback({error: () => null, data: () => ({42: {id: 42, name: 'Тестовый участник'}})});
+    };
+  });
+  await bx.getByRole('button', {name:'Правила', exact:true}).click();
+  const panel = bx.getByRole('dialog', {name:'Автосортировка'});
+  await panel.getByRole('tab', {name:'Правила', exact:true}).click();
+  await panel.getByRole('button', {name:'Добавить правило', exact:true}).click();
+  await panel.getByLabel('Поле условия').last().selectOption('responsibleId');
+  await panel.getByLabel('Значение условия').last().fill('Тест');
+  await bx.getByRole('button', {name:/Тестовый участник/}).waitFor({timeout:4000});
+  const result = await bx.evaluate(() => {
+    const state = window.__PENA_REST_DIAGNOSTICS__.snapshot();
+    return {active:state.active, peak:state.peak, searches:testPortal.searches, moved:testPortal.moves};
+  });
+  assert.deepEqual(result, {active:2, peak:3, searches:['Тест'], moved:[]});
+  assert.deepEqual(reads(await readLog(bx)).sort(), await bx.evaluate(() => testPortal.rows.map(t=>t.ID).sort()));
+  await bx.evaluate(() => testPortal.releaseResponses());
+  await bx.waitForFunction(() => window.__PENA_REST_DIAGNOSTICS__.snapshot().active === 0);
+  assert.deepEqual(errors, []);
+  console.log('PASS employee search during two held review pages, no duplicate reads');
 }
 
 async function coldStart(context) {
@@ -674,6 +764,14 @@ try {
     await restartWithoutPagehide(context, restart);
     await context.close();
   }
+  for (const [saved, restart] of [[0, 'manual'], [50, 'pull']]) {
+    await launchProfile();
+    await interruptedCache(context, saved, restart);
+    await context.close();
+  }
+  await launchProfile();
+  await searchWhileRestoring(context);
+  await context.close();
   await launchProfile();
   await coldStart(context);
   await context.close();

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { waitForReviewState } from './lib/resorting-confirmations.mjs';
 import { collectPageErrors, startHarnessServer } from './lib/harness-server.mjs';
 
 const extension = process.env.PENA_EXTENSION_DIR || fileURLToPath(new URL('../extension/', import.meta.url));
@@ -300,7 +301,7 @@ try {
         await all.check();
         await bx.evaluate(() => modes.hold());
         await bulk.getByRole('button',{name:'Подтвердить всё',exact:true}).click();
-        await bx.waitForFunction(async () => (await navigator.locks.query()).pending.some(lock => lock.name.startsWith('pena-sorting-transfer:')));
+        await waitForReviewState(bx, async () => (await navigator.locks.query()).pending.some(lock => lock.name.startsWith('pena-sorting-transfer:')));
         if (race === 'close') await panel.getByRole('button',{name:'Закрыть',exact:true}).click();
         else await bx.evaluate(section => modes.changeRule(section),other);
         await bx.evaluate(() => modes.release());

@@ -15,6 +15,50 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
  assert.equal(live.snapshot().queued,1);
  done.forEach(resolve=>resolve());await Promise.all([...lists,ordinary]);
 }
+{
+ const queue = createRequestQueue({batchConcurrency:3,spacingMs:0,timeoutMs:5000});
+ const release = Promise.withResolvers(), search = Promise.withResolvers();
+ const order = [];
+ const reviews = [1,2].map(id => queue.run('tasks.task.list','review-' + id,()=>release.promise,{reviewList:true}));
+ const run = (id,opts) => queue.run('im.search.user.list',id,()=>{order.push(id);return id;},opts);
+ const background = run('background',{});
+ const initial = queue.run('im.search.user.list','held',()=>search.promise,{interactiveRead:true});
+ const obsolete = assert.rejects(run('obsolete',{interactiveRead:true,isCurrent:()=>false}),{code:'SUPERSEDED'});
+ const next = run('current',{interactiveRead:true});
+ const edit = queue.run('tasks.task.get','edit',()=>order.push('edit'),{liveEdit:true});
+ assert.equal(queue.snapshot().active,3);
+ search.resolve();
+ await Promise.all([initial,edit,obsolete,next]);
+ assert.deepEqual(order,['edit','current']);
+ assert.equal(queue.snapshot().active,2);
+ assert.equal(queue.snapshot().queued,1);
+ release.resolve();
+ await Promise.all([...reviews,background]);
+ assert.deepEqual(order,['edit','current','background']);
+ assert.equal(queue.snapshot().peak,3);
+}
+{
+ const reduced=createRequestQueue({batchConcurrency:3,spacingMs:0,cooldownMs:25,timeoutMs:5000});
+ const failed=Date.now();
+ await assert.rejects(reduced.run('tasks.task.list','pressure',()=>{throw Object.assign(Error('quota'),{code:'QUERY_LIMIT_EXCEEDED'});},{reviewList:true}));
+ const ready=Promise.withResolvers(),release=Promise.withResolvers();
+ let active=0,search=false;
+ const lists=[1,2].map(id=>reduced.run('tasks.task.list','list'+id,()=>{
+  if(++active===2)ready.resolve();
+  return release.promise;
+ },{reviewList:true}));
+ await ready.promise;
+ assert.ok(Date.now()-failed>=23);
+ const next=reduced.run('user.search','lookup',()=>{search=true;},{interactiveRead:true});
+ await Promise.resolve();
+ assert.equal(search,false);
+ assert.equal(reduced.snapshot().batchConcurrency,2);
+ release.resolve();
+ await Promise.all([...lists,next]);
+ assert.equal(search,true);
+ assert.equal(reduced.snapshot().peak,2);
+}
+console.log('PASS interactive search during two pending reviews, Pull first, stale input dropped, reduced limit respected');
 const queue = createRequestQueue({ spacingMs: 5, timeoutMs: 300, cooldownMs: 30 });
 {
  const review=createRequestQueue({spacingMs:1,timeoutMs:25,cooldownMs:2500});
@@ -100,12 +144,23 @@ const duplicate=bridge._scheduleBxRest('batch:task.elapseditem.getlist',{month:'
 release();await blocked;await oldRejected;
 assert.deepEqual(await Promise.all([newer,duplicate]),['current','current']);
 assert.equal(oldCalls,0);assert.equal(newCalls,1,'Current readers must share one replacement dispatch');
+for (const method of ['im.search.user.list','user.search','tasks.task.list','tasks.task.get','sonet_group.get']) {
+ const gate=Promise.withResolvers(), blocker=bridgeQueue.run('occupied','block',()=>gate.promise);
+ let active=true,sent=0;
+ const ask=(current,run)=>bridge._scheduleBxRest(method,{query:'same'},run,{interactiveRead:true,isCurrent:current});
+ const rejected=assert.rejects(ask(()=>active,()=>assert.fail('A cancelled lookup ran')),{code:'SUPERSEDED'});
+ active=false;
+ const second=ask(()=>true,()=>++sent),third=ask(()=>true,()=>++sent);
+ gate.resolve();await blocker;await rejected;
+ assert.deepEqual(await Promise.all([second,third]),[1,1]);
+ assert.equal(sent,1);
+}
 let deniedCalls=0;
 await assert.rejects(bridge._scheduleBxRest('tasks.task.list',{},()=>{deniedCalls++;throw Object.assign(new Error('network'),{code:'NETWORK_ERROR'});},{isCurrent:current}));
 assert.equal(deniedCalls,1,'Transport failures must not be replayed by cancellation recovery');
 for (const method of ['task.elapseditem.add','im.chat.leave']) {
  let writes=0;
- await assert.rejects(bridge._scheduleBxRest(method,{},()=>{writes++;throw Object.assign(new Error('cancelled'),{code:'SUPERSEDED'});},{isCurrent:current}));
+ await assert.rejects(bridge._scheduleBxRest(method,{},()=>{writes++;throw Object.assign(new Error('cancelled'),{code:'SUPERSEDED'});},{isCurrent:current,interactiveRead:true}));
  assert.equal(writes,1,'Never replay a mutation, including verbs outside CRUD');
 }
 console.log('PASS scheduler ownership: stale day cancelled, current week resumes once, duplicate readers coalesce, errors and mutations never replay');

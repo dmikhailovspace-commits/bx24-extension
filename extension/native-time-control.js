@@ -884,11 +884,14 @@
 		const reduce = reason => { if (batchLimit > concurrency) { batchLimit = concurrency; reducedReason = reason; } };
 		const pump = () => {
 			if (wake || !queue.length) return;
-			// A live edit can use the adaptive third slot while both ordinary
-			// slots read the catalog. Keep the same tokens, spacing and cooldown.
-			const index = liveQueued && urgentStarts < 3 ? queue.findIndex(job=>job.liveEdit) : -1;
+			// A slow review must not occupy the whole queue while someone
+			// searches. Give task changes first choice of the spare slot.
+			// Normal work stays FIFO, with the same rate and pressure limits.
+			const spare = reviewLists >= concurrency && active < batchLimit;
+			let index = liveQueued && (urgentStarts < 3 || spare) ? queue.findIndex(job=>job.liveEdit) : -1;
+			if (index < 0 && spare) index = queue.findIndex(job=>job.interactiveRead);
 			const next = queue[Math.max(index,0)];
-			const extra = isElapsedBatch(next.method) || (next.liveEdit && reviewLists >= concurrency);
+			const extra = isElapsedBatch(next.method) || (spare && (next.liveEdit || next.interactiveRead));
 			if (active >= (extra ? batchLimit : concurrency)) return;
 			const now = Date.now();
 			tokens = Math.min(burst, tokens + Math.max(0, now - replenishedAt) / refillMs);
