@@ -11,9 +11,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '10.0.6';
+	window.__ANITREC_RUNNING__ = '10.0.7';
 
-	const VER = '10.0.6';
+	const VER = '10.0.7';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -3213,6 +3213,9 @@
 			}, currentUserId))
 			.filter(Boolean);
 		if (!metas.length && options.allowEmpty !== true && options.mergeRepository !== true) return 0;
+		for (const meta of metas) {
+			if (meta.isTask || meta.taskId) _reviewRestoredChats.add(meta.id);
+		}
 		const restored = options.mergeRepository === true
 			? _mergeDialogRecentRepositoryMetas(metas, options.manifest)
 			: _buildDialogRecentMap(metas);
@@ -13472,6 +13475,9 @@ if (_presetChannel) {
 		return !!client && !(_dialogAutomationNoBatch.get(client) > Date.now());
 	}
 	const _dialogAutomationVerifiedTasks = new Map();
+	// Track restored chat IDs separately from metadata objects. Recent lists
+	// can replace the objects without confirming task status or membership.
+	const _reviewRestoredChats = new Set();
 	const _dialogAutomationRefreshAttempts = new Map();
 	const _dialogAutomationCardReads = new Map();
 	const _DIALOG_AUTOMATION_REFRESH_MS = 120000;
@@ -14321,12 +14327,14 @@ if (_presetChannel) {
 		const previous=_getDialogRecentMeta(chatId)?.automationFacts;
 		return !!previous && model.automationFactsSignature(previous)===model.automationFactsSignature(model.taskAutomationSnapshot(task));
 	}
-	function _dialogAutomationTaskChatId(task, taskId, dialogId) {
+	function _dialogAutomationTaskChatId(task, taskId, expectedChat = '') {
 		if (!task || String(task.ID ?? task.id) !== String(taskId)) return '';
-		const raw = String(task.CHAT_ID ?? task.chatId ?? task.chat?.id ?? dialogId ?? '');
+		// A saved folder or the caller's expected chat is not evidence.
+		// Require the server to identify the chat, including after Pull.
+		const raw = String(task.CHAT_ID ?? task.chatId ?? task.chat?.id ?? '');
 		if (!/^(?:chat)?[1-9]\d*$/i.test(raw)) return '';
 		const id = 'chat' + raw.replace(/^chat/i, '');
-		return !dialogId || id===dialogId ? id : '';
+		return !expectedChat || id===expectedChat ? id : '';
 	}
 	function _dialogAutomationLocks(mode) {
 		try { const ids=JSON.parse(localStorage.getItem(_dialogAutomationKey(mode)+'.locks')||'[]');return new Set(Array.isArray(ids)?ids:[]); } catch { return new Set(); }
@@ -14443,8 +14451,12 @@ if (_presetChannel) {
 		if (record.ticket) record.ticket.title = title;
 		return record;
 	}
-	function _dialogAutomationNeedsRefresh(item,mode,now=Date.now(),meta=undefined) {
+	function _dialogAutomationNeedsRefresh(item,mode,now=Date.now(),meta=undefined,scope=undefined) {
 		if (mode!=='tasks' || !item.taskId) return false;
+		// Recent data from a previous session can drive the chat list, but it
+		// cannot authorize a move or a preview before the first live response.
+		if (_reviewRestoredChats.has(item.id) && /^[1-9]\d*$/.test(item.taskId) &&
+			_dialogAutomationVerifiedTasks.get((scope ?? _getDialogTimeIdentityScopeKey())+':'+item.taskId)?.id!==item.id) return true;
 		const at=Number((meta === undefined ? _getDialogRecentMeta(item.id) : meta)?.taskCatalogFetchedAt);
 		return at>0 && (at>now || now-at>=_DIALOG_AUTOMATION_REFRESH_MS);
 	}
@@ -14701,15 +14713,10 @@ if (_presetChannel) {
 				if (!previewRules) { hold(item); collect(item,true); }
 				continue;
 			}
-			// Stored metadata can arrive before the live owner's snapshot.
-			// Do not expose its proposals or subtract them from the new pass.
-			if (following && _dialogHasPlacement(item) && /^[1-9]\d*$/.test(item.taskId) &&
-				!_dialogAutomationVerifiedTasks.has(scope+':'+item.taskId)) {
-				hold(item);
-				collect(item);
-				continue;
-			}
-			if (!previewRules && _dialogAutomationNeedsRefresh(item,mode,now,meta)) {
+			// A replica that has no local cache must also wait for its reader.
+			const needsReplica = following && _dialogHasPlacement(item) && /^[1-9]\d*$/.test(item.taskId) &&
+				_dialogAutomationVerifiedTasks.get(scope+':'+item.taskId)?.id!==item.id;
+			if (!previewRules && (needsReplica || _dialogAutomationNeedsRefresh(item,mode,now,meta,scope))) {
 				awaitingRefresh.add(item.id);
 				hold(item);
 				collect(item);
@@ -15083,7 +15090,7 @@ if (_presetChannel) {
 			if (nextDueOnly) {
 				earliest = Math.min(earliest, due);
 			} else {
-				candidates.set(taskId, {item,key,due,inherited});
+				candidates.set(taskId, {item,key,due});
 			}
 		};
 		// Renew proposals in the existing list request before the hard expiry.
@@ -15529,9 +15536,7 @@ if (_presetChannel) {
 				if (!entry || (_dialogAutomationTaskRevisions.get(entry.key)||0)!==(evidence.revisions.get(entry.key)||0)) continue;
 				if (accepted.has(taskId)) { conflicts.add(taskId); continue; }
 				const aliases = taskAliases.get(taskId);
-				const requirePair = aliases || entry.inherited || !_getDialogRecentMeta(entry.item.id) ||
-					_reviewDenied.has(entry.key) || entry.item.importAwaitingSource || delta || _dialogAutomationVerifiedTasks.get(entry.key)?.changedAt;
-				const chatId = _dialogAutomationTaskChatId(task,taskId,requirePair ? '' : entry.item.id);
+				const chatId = _dialogAutomationTaskChatId(task,taskId,'');
 				if (!chatId) continue;
 				if (!(aliases ? aliases.has(chatId) : chatId === entry.item.id) ||
 					!_dialogAutomationVersionMatches(task,entry.key,chatId,!!delta)) { conflicts.add(taskId); continue; }
@@ -15962,8 +15967,7 @@ if (_presetChannel) {
 						if (_dialogAutomationTaskRevisions.get(taskKey) !== revision) { _dialogAutomationAttempts.delete(key); return; }
 						const task = _extractTaskRecordFromData(data);
 						const aliases = _dialogAutomationAliases().get(taskId);
-						const stamped = _dialogAutomationVerifiedTasks.get(taskKey)?.changedAt;
-						const chatId = _dialogAutomationTaskChatId(task,taskId,aliases || stamped || _reviewDenied.has(taskKey) ? '' : item.id);
+						const chatId = _dialogAutomationTaskChatId(task,taskId,'');
 						// A successful transport can still return an empty task. Use the
 						// same fenced list fallback once, never for a conflicting ID.
 						if (!chatId && !(task?.ID ?? task?.id) && liveEdit && item.id && item.taskId && !aliases &&
@@ -17379,11 +17383,11 @@ if (_presetChannel) {
 						feedback.hidden=false;
 						presentMeter(meter);
 					},progressDelay);
-					const remember=(task,id,readAt,detail=false)=>{
+					const remember=(task,id,readAt)=>{
 						const target=targets.get(id);
 						if(!target || seen.has(id))return;
 						const {item,before}=target;
-						const chat=_dialogAutomationTaskChatId(task,id,detail ? item.id : '');
+						const chat=_dialogAutomationTaskChatId(task,id,item.id);
 						const prior=_dialogAutomationVerifiedTasks.get(scope+':'+id);
 						const stamp=model.automationChangedAt(task);
 						if(chat!==item.id || String(item.taskId)!==id || before!==identity(item) ||
@@ -17398,7 +17402,7 @@ if (_presetChannel) {
 								const readAt=Date.now();
 								try {
 									const data=await _callBxRestMethod('tasks.task.get',{taskId:id},{timeoutMs:12000,isCurrent:current,reviewRead:true,afterEdit:requestId});
-									if(current())remember(_extractTaskRecordFromData(data),id,readAt,true);
+									if(current())remember(_extractTaskRecordFromData(data),id,readAt);
 								} catch {} // Incomplete reads stay pending.
 								if(meter)paintMeter(meter,seen.size,ids.length);
 							}));

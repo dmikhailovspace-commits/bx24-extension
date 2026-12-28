@@ -122,12 +122,12 @@ export async function verifyAutomationAudit(model,injectedSource) {
  // a newer Pull owner; a second read resolves the remaining dirty state.
  api.receive('2',{});api.apply('tasks',items.tasks);assert.equal(api.tickets('tasks').length,0);
  const firstRun=timers.shift()();assert.equal(pendingResponses.length,1);
- api.receive('2',{RESPONSIBLE_ID:'2'});pendingResponses.shift()({task:{id:'2',responsibleId:'3'}});await firstRun;
+ api.receive('2',{RESPONSIBLE_ID:'2'});pendingResponses.shift()({task:{id:'2',chatId:'2',responsibleId:'3'}});await firstRun;
  assert.equal(metas.get('chat2').automationFacts.responsibleId,'2','Late detail must not undo newer Pull');
  api.apply('tasks',items.tasks);assert.equal(api.tickets('tasks').length,0,'Unverified metadata cannot produce a transferable ticket');
  while(timers[0]?.cancelled)assert.equal(timers.shift()(),undefined);
  assert.equal(timers.length,1);assert.ok(timers[0].delay<=80);
- const secondRun=timers.shift()();assert.equal(pendingResponses.length,1);pendingResponses.shift()({task:{id:'2',responsibleId:'2'}});await secondRun;
+ const secondRun=timers.shift()();assert.equal(pendingResponses.length,1);pendingResponses.shift()({task:{id:'2',chatId:'2',responsibleId:'2'}});await secondRun;
  api.apply('tasks',items.tasks);assert.equal(api.tickets('tasks')[0][1].ticket.to,'folder:a');assert.equal(fresh.folderId,'folder:b');
  // Switching account during a read cannot write into the next account's facts.
  api.receive('2',{});
@@ -136,7 +136,7 @@ export async function verifyAutomationAudit(model,injectedSource) {
  assert.equal(pendingResponses.length,0);
  assert.equal(timers.length,1);assert.ok(timers[0].delay<=80);
  const scopedRun=timers.shift()();assert.equal(pendingResponses.length,1);
- scope='other.test~9';pendingResponses.shift()({task:{id:'2',responsibleId:'99'}});await scopedRun;
+ scope='other.test~9';pendingResponses.shift()({task:{id:'2',chatId:'2',responsibleId:'99'}});await scopedRun;
  assert.equal(metas.get('chat2').automationFacts.responsibleId,'2');
  // Time itself is a rule input: a quiet portal must assign an untouched dialog as
  // soon as the deadline passes, without an unrelated incoming message.

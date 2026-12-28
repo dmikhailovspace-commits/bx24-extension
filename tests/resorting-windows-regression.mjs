@@ -16,7 +16,7 @@ const fixture = readFileSync(new URL('native-consistency-harness.html', import.m
 
 // Only the first fixture may seed the profile. Production scripts are loaded
 // by the MV3 worker and never instrumented or rewritten by the harness.
-function portal({ seed, userId, count, changed, work, done, hold, packets, missing }) {
+function portal({ seed, userId, count, changed, work, done, hold, packets, missing, restart }) {
   window.currentBitrixUserId = userId;
   // Keep delayed task pages separate from the general recent-task catalog.
   const rows = packets ? Array.from({length: count}, (_, i) =>
@@ -27,6 +27,8 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
   for (const row of rows) {
     Object.assign(row, { STATUS: missing ? '3' : '5', CREATED_BY: '7', RESPONSIBLE_ID: '7', ACCOMPLICES: [], AUDITORS: [],
       GROUP_ID: '1', PRIORITY: '1', DEADLINE: '', CHANGED_DATE: changed });
+    if (restart && row.ID === '50007') Object.assign(row, {STATUS: '3', CHANGED_DATE: new Date(Date.now() - 350).toISOString()});
+    if ((restart === 'no-pair' || restart === 'pull') && row.ID === '50006') delete row.CHAT_ID;
     const chat = { dialog_id: 'chat' + row.ID, chat_id: Number(row.ID), type: 'chat', title: row.TITLE,
       entity_type: 'TASKS', entity_id: row.ID, chat: { id: row.ID, entity_type: 'TASKS', entity_id: row.ID },
       counter: 0, message: { id: Number(row.ID) + 40000, text: 'Обновлено', date: changed } };
@@ -48,6 +50,22 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
       ...rows.map(t => ({id: 'chat' + t.ID, taskId: t.ID, title: t.TITLE, folderId: work, automationHandled: true}))]));
   }
 
+  // Inspect every write by the restarted window, including an incorrect
+  // move immediately reverted after the first successful list response.
+  const stored = [], answered = [];
+  if (restart) {
+    if (restart !== 'manual') {
+      const key = 'pena.automation.v1.' + location.host + '~' + userId + '.tasks';
+      localStorage.setItem(key, JSON.stringify({...JSON.parse(localStorage.getItem(key)), autoAcceptTransfers: true}));
+    }
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'pena.dialogControl.v1.tasks') {
+        stored.push(JSON.parse(value).filter(item => item.folderId === done).map(item => item.taskId));
+      }
+      return write.call(this, key, value);
+    };
+  }
   // Keep the first tab's initial responses in flight until the second tab
   // has built its own catalog placeholders and opened the review panel.
   let waiting = hold ? [] : null;
@@ -76,7 +94,9 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
       const requested = [filter.ID].flat().map(String);
       const ids = requested.filter(id => byId.has(id));
       if (ids.length) calls.push({kind: 'list', ids});
-      if (ids.length === requested.length) return {tasks: ids.map(id => byId.get(id))};
+      // A mixed ID page can contain unrelated rows from the native list.
+      // Never answer that filter with the unfiltered first catalog page.
+      if (ids.length) return {tasks: ids.map(id => byId.get(id))};
     } else if (params.order?.ACTIVITY_DATE) {
       // The leader also reads the head of the general task catalog.
       catalogStarts.push(params.start ?? 0);
@@ -106,7 +126,10 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
     }
     if (!payload) return original(method, params, callback, ...args);
     const result = answer(payload);
-    deliver(() => callback(result));
+    deliver(() => {
+      callback(result);
+      if (method === 'tasks.task.get') answered.push(String(params.taskId ?? params.id));
+    });
   };
   BX24.callBatch = (jobs, callback, ...args) => {
     const records = Object.entries(jobs).map(([k, job]) => [k, query(job.method, job.params)]);
@@ -135,7 +158,7 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
       if (prior.get(id) && prior.get(id) !== folderId) moves.push([id, prior.get(id), folderId]);
     }
   });
-  window.testPortal = { rows, calls, batches, catalogStarts, catalogIds, moves, failures, releaseResponses,
+  window.testPortal = { rows, calls, stored, answered, batches, catalogStarts, catalogIds, moves, failures, releaseResponses,
     async restore(id) {
       const chat = absent.get(id);
       recentEntries.unshift(chat);
@@ -154,13 +177,13 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
 }
 
 const errors = [];
-async function openPortal(context, {seed = false, userId = user, hold = false, packets = false, missing = false} = {}) {
+async function openPortal(context, {seed = false, userId = user, hold = false, packets = false, missing = false, restart = ''} = {}) {
   const bx = await context.newPage();
   bx.setDefaultTimeout(15_000);
   bx.on('pageerror', e => errors.push(e.message));
   const template = seed ? fixture : fixture.replaceAll('localStorage.setItem(', 'void (').replaceAll('localStorage.removeItem(', 'void (');
   const size = packets ? 650 : missing ? 850 : count;
-  const args = JSON.stringify({seed, userId, count: size, changed, work, done, hold, packets, missing});
+  const args = JSON.stringify({seed, userId, count: size, changed, work, done, hold, packets, missing, restart});
   const html = template.replace('</body>', () => '<script>(' + portal.toString() + ')(' + args + ')</script></body>');
   await bx.route(/^https?:/, route => {
     const url = new URL(route.request().url());
@@ -355,12 +378,20 @@ async function checkBothWindows(tabs, initial, scenario) {
   assert.deepEqual(windows[1].catalogStarts, [], 'A second window must not repeat the shared head scan');
 }
 
-async function restartWithoutPagehide(context) {
+async function restartWithoutPagehide(context, restart = '') {
   const id = '50007';
   const first = await openPortal(context, {seed: true});
   await watch(first, true);
   const key = 'pena.sort.v1.' + new URL(origin).host + '~' + user + '.reader';
   await first.waitForFunction(k => JSON.parse(localStorage.getItem(k))?.guarded === true, key);
+  if (restart) {
+    // Wait for actual persistence, independently of machine speed.
+    await first.waitForFunction(async userId => {
+      const snapshot = await window.__PENA_DIALOG_REPOSITORY__.get({portalHost: location.host, userId});
+      return ['50006', '50007', '50060'].every(id => snapshot.records?.some(row =>
+        row.id === 'chat' + id && row.state?.automationFacts?.status === '5'));
+    }, user, {polling: 100});
+  }
   const lease = await first.evaluate(k => JSON.parse(localStorage.getItem(k)), key);
   const lock = 'pena-review-reader:' + lease.token;
   assert.ok(await first.evaluate(async name => (await navigator.locks.query()).held.some(l => l.name === name), lock));
@@ -371,11 +402,45 @@ async function restartWithoutPagehide(context) {
     if (location.origin !== origin || window !== window.top) return;
     localStorage.setItem(key, JSON.stringify({...lease, until: Date.now() + 10_000}));
   }, {key, lease, origin});
-  const bx = await openPortal(context);
+  const bx = await openPortal(context, {restart, hold: !!restart});
   await bx.waitForFunction(({key, old}) => {
     const next = JSON.parse(localStorage.getItem(key));
     return next?.guarded && next.token !== old;
   }, {key, old: lease.token}, {timeout: 4500});
+  if (restart) {
+    await watch(bx);
+    await bx.waitForFunction(() => testPortal.calls.some(call => call.ids.includes('50007')) || testPortal.catalogStarts.length);
+    assert.equal(await row(bx, id).count(), 0, 'A restored proposal appeared before a live read');
+    assert.deepEqual(await bx.evaluate(() => testPortal.stored.flat()), [], 'Moved on cached facts alone');
+    if (restart === 'pull') {
+      await bx.evaluate(() => testPortal.change('50006', '5', new Date(Date.now() - 200).toISOString(), true));
+    }
+    await bx.evaluate(() => testPortal.releaseResponses());
+    const noPair = restart === 'no-pair' || restart === 'pull';
+    const forbidden = noPair ? [id, '50006'] : [id];
+    if (restart === 'manual') {
+      await expectCount(bx, id, false);
+      assert.equal(await row(bx, '50008').count(), 1);
+      await accept(bx, '50008').click();
+      await expectCount(bx, '50008', false, count - 2);
+    } else {
+      await bx.waitForFunction(n => testPortal.stored.at(-1)?.length >= n, count - forbidden.length);
+      if (noPair) {
+        await bx.waitForFunction(() => testPortal.answered.includes('50006'));
+        await bx.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      }
+    }
+    const {trace, stored} = await bx.evaluate(() => ({trace: testPortal.finish().trace, stored: testPortal.stored}));
+    assert.ok(trace.every(frame => frame.missing.includes('№' + id)), 'Offered a task changed while closed');
+    assert.ok(stored.every(ids => !ids.some(item => forbidden.includes(item))), 'A stale move was written and then reverted');
+    const moved = stored.at(-1).sort();
+    const expected = restart === 'manual' ? ['50008'] : await bx.evaluate(skip =>
+      testPortal.rows.map(item => item.ID).filter(id => !skip.includes(id)).sort(), forbidden);
+    assert.deepEqual(moved, expected);
+    assert.deepEqual(errors, []);
+    console.log('PASS persisted list after an offline edit, ' + restart + ', moved=' + moved.length);
+    return;
+  }
   await watch(bx, true);
   await expectCount(bx, id, true);
   // A silent server edit must be caught by the first click.
@@ -604,9 +669,11 @@ try {
     await largePackets(context, scenario);
     await context.close();
   }
-  await launchProfile();
-  await restartWithoutPagehide(context);
-  await context.close();
+  for (const restart of ['', 'manual', 'auto', 'no-pair', 'pull']) {
+    await launchProfile();
+    await restartWithoutPagehide(context, restart);
+    await context.close();
+  }
   await launchProfile();
   await coldStart(context);
   await context.close();

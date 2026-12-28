@@ -35,7 +35,8 @@ async function fixture(){
    }
    if(method==='tasks.task.get'){
     const id=String(params.taskId),owner=window.raceOwner||'7';raceReads.push(id);
-    const deliver=()=>callback({error:()=>null,data:()=>({task:{id,responsibleId:owner}})});
+    const chatId=window.raceNoChat ? undefined : previewRace.items('tasks').find(x=>String(x.taskId)===id)?.id?.slice(4);
+    const deliver=()=>callback({error:()=>null,data:()=>({task:{id,chatId,responsibleId:owner}})});
     if(raceHold)raceHeld.push(deliver);else deliver();return;
    }
    return call.call(this,method,params,callback);
@@ -163,6 +164,15 @@ try{
   await page.evaluate(()=>{raceOmit=raceMismatch=false;});
   assert.match(await check(page),/Совпадений: 12/);
   assert.deepEqual(await page.evaluate(()=>raceReads.sort()),[ids[0],ids.at(-1)].sort());
+  assert.deepEqual(await snapshot(page),before);
+ });
+ await phase('A detail without a chat cannot validate a preview',async page=>{
+  await addOwnerRule(page);const [id]=await dirty(page),before=await snapshot(page);
+  await page.evaluate(()=>{window.raceNoChat=true;});
+  assert.match(await check(page),/Совпадений: 0\b/);
+  await page.evaluate(()=>{raceNoChat=false;});
+  assert.match(await check(page),/Совпадений: 1\b/);
+  assert.deepEqual(await page.evaluate(()=>raceReads),[id,id]);
   assert.deepEqual(await snapshot(page),before);
  });
  await phase('Closing during a pending preview discards the result and keeps storage',async page=>{
