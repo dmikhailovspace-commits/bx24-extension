@@ -1,0 +1,410 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { chromium } from 'playwright';
+import { chromeFiles } from '../tools/build-chrome.mjs';
+import { report } from './lib/report-fixture.mjs';
+import { openTransferSettings } from './lib/settings-transfer-ui.mjs';
+
+const origin = 'https://resorting.example.test';
+const count = 61, user = '7', changed = new Date(Date.now() - 600_000).toISOString();
+const work = 'folder:work-7', done = 'folder:done-7';
+const { files, manifest } = chromeFiles();
+const fixture = readFileSync(new URL('native-consistency-harness.html', import.meta.url), 'utf8')
+  .replace(/<link[^>]+injected\.css[^>]*>/g, '').replace(/<script src="\.\.\/extension\/[^>]+><\/script>/g, '');
+
+// Only the first fixture may seed the profile. Production scripts are loaded
+// by the MV3 worker and never instrumented or rewritten by the harness.
+function portal({ seed, userId, count, changed, work, done, hold }) {
+  window.currentBitrixUserId = userId;
+  const rows = taskCatalogEntries.slice(0, count);
+  const byId = new Map(rows.map(row => [row.ID, row]));
+  for (const row of rows) {
+    Object.assign(row, { STATUS: '5', CREATED_BY: '7', RESPONSIBLE_ID: '7', ACCOMPLICES: [], AUDITORS: [],
+      GROUP_ID: '1', PRIORITY: '1', DEADLINE: '', CHANGED_DATE: changed });
+    const chat = { dialog_id: 'chat' + row.ID, chat_id: Number(row.ID), type: 'chat', title: row.TITLE,
+      entity_type: 'TASKS', entity_id: row.ID, chat: { id: row.ID, entity_type: 'TASKS', entity_id: row.ID },
+      counter: 0, message: { id: Number(row.ID) + 40000, text: 'Обновлено', date: changed } };
+    recentEntries.push(chat);
+    apiRecentEntries.push(chat);
+  }
+  if (seed) {
+    const key = 'pena.automation.v1.' + location.host + '~' + userId + '.tasks';
+    const storage = 'pena.dialogControl.v1.tasks';
+    const existing = JSON.parse(localStorage.getItem(storage));
+    const rule = (folderId, value) => ({ id: 'status-' + value, enabled: true, folderId, name: 'Статус ' + value,
+      match: 'all', conditions: [{field: 'status', op: 'eq', value}] });
+    localStorage.setItem(key, JSON.stringify({ version: 1, rules: [rule(work, '3'), rule(done, '5')], excludedIds: [] }));
+    localStorage.setItem(key + '.locks', JSON.stringify(existing.map(item => item.id)));
+    localStorage.setItem(storage, JSON.stringify([...existing,
+      { id: work, type: 'folder', title: 'В работе' }, { id: done, type: 'folder', title: 'Завершены' },
+      ...rows.map(t => ({id: 'chat' + t.ID, taskId: t.ID, title: t.TITLE, folderId: work, automationHandled: true}))]));
+  }
+
+  // Keep the first tab's initial responses in flight until the second tab
+  // has built its own catalog placeholders and opened the review panel.
+  let waiting = hold ? [] : null;
+  const deliver = respond => waiting ? waiting.push(respond) : setTimeout(respond, 175);
+  const releaseResponses = () => {
+    const queued = waiting;
+    waiting = null;
+    queued.forEach(deliver);
+  };
+  const calls = [], catalogStarts = [], original = BX.rest.callMethod.bind(BX.rest), batch = BX24.callBatch.bind(BX24);
+  const query = (method, params) => {
+    if (method === 'tasks.task.get') {
+      const id = String(params.taskId ?? params.id);
+      if (!byId.has(id)) return;
+      calls.push({kind: 'detail', ids: [id]});
+      return {task: byId.get(id)};
+    }
+    if (method !== 'tasks.task.list') return;
+    const filter = params.filter || {};
+    if (filter['>=CHANGED_DATE']) {
+      const tasks = rows.filter(t => Date.parse(t.CHANGED_DATE) >= Date.parse(filter['>=CHANGED_DATE'])).slice(0, 50);
+      calls.push({kind: 'delta', ids: tasks.map(t => t.ID)});
+      return {tasks};
+    }
+    if (filter.ID != null) {
+      const requested = [filter.ID].flat().map(String);
+      const ids = requested.filter(id => byId.has(id));
+      if (ids.length) calls.push({kind: 'list', ids});
+      if (ids.length === requested.length) return {tasks: ids.map(id => byId.get(id))};
+    } else if (params.order?.ACTIVITY_DATE) {
+      // The leader also reads the head of the general task catalog.
+      catalogStarts.push(params.start ?? 0);
+    }
+  };
+  const answer = payload => {
+    const copy = structuredClone(payload);
+    return {error: () => null, data: () => copy, answer: {}};
+  };
+  BX.rest.callMethod = (method, params, callback, ...args) => {
+    const payload = query(method, params);
+    if (!payload && waiting && method === 'tasks.task.list') {
+      return deliver(() => original(method, params, callback, ...args));
+    }
+    if (!payload) return original(method, params, callback, ...args);
+    const result = answer(payload);
+    deliver(() => callback(result));
+  };
+  BX24.callBatch = (jobs, callback, ...args) => {
+    const records = Object.entries(jobs).map(([k, job]) => [k, query(job.method, job.params)]);
+    if (records.some(([,value]) => !value)) return batch(jobs, callback, ...args);
+    const pages = Object.fromEntries(records.map(([k, value]) => [k, answer(value)]));
+    deliver(() => callback(pages));
+  };
+  const moves = [], failures = [];
+  new MutationObserver(entries => {
+    for (const entry of entries) for (const element of entry.addedNodes) {
+      if (element.matches?.('.pena-native-toast.--danger')) failures.push(element.textContent);
+    }
+  }).observe(document.body, {childList: true});
+  window.addEventListener('storage', event => {
+    if (event.key !== 'pena.dialogControl.v1.tasks') return;
+    const prior = new Map(JSON.parse(event.oldValue || '[]').map(item => [item.id, item.folderId]));
+    for (const {id, folderId} of JSON.parse(event.newValue || '[]')) {
+      if (prior.get(id) && prior.get(id) !== folderId) moves.push([id, prior.get(id), folderId]);
+    }
+  });
+  window.testPortal = { rows, calls, catalogStarts, moves, failures, releaseResponses, change(id, status, date, notify) {
+    Object.assign(byId.get(id), { STATUS: status, CHANGED_DATE: date });
+    if (!notify) return;
+    for (const handler of nativeCustomEventHandlers.get('onPullEvent-tasks') || []) {
+      handler('task_update', {TASK_ID: id, FIELDS_AFTER: {ID: id, STATUS: status}});
+    }
+  }};
+}
+
+const errors = [];
+async function openPortal(context, {seed = false, userId = user, hold = false} = {}) {
+  const bx = await context.newPage();
+  bx.setDefaultTimeout(15_000);
+  bx.on('pageerror', e => errors.push(e.message));
+  const template = seed ? fixture : fixture.replaceAll('localStorage.setItem(', 'void (').replaceAll('localStorage.removeItem(', 'void (');
+  const args = JSON.stringify({seed, userId, count, changed, work, done, hold});
+  const html = template.replace('</body>', () => '<script>(' + portal.toString() + ')(' + args + ')</script></body>');
+  await bx.route(/^https?:/, route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin) {
+      if (url.pathname === '/online/') return route.fulfill({contentType: 'text/html', body: html});
+      if (url.pathname === '/services/timecontrol-new/') {
+        return route.fulfill({contentType: 'text/html', body: report(url.searchParams.get('date_to'), userId)});
+      }
+      if (url.pathname === '/favicon.ico') return route.fulfill({status: 204});
+    }
+    errors.push('Unexpected request: ' + url.href);
+    return route.abort();
+  });
+  await bx.goto(origin + '/online/?mode=tasks&nativeCatalog=1&lazyNative=1&passThrough=1&taskCatalogRows=' + count);
+  await bx.waitForFunction(() => window.__ANITREC_RUNNING__ && window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
+  assert.equal(await bx.evaluate(() => window.__ANITREC_RUNNING__), manifest.version);
+  assert.equal(await bx.evaluate(() => BX.message('USER_ID')), userId);
+  return bx;
+}
+
+async function review(bx) {
+  await bx.getByRole('button', {name: 'Правила', exact: true}).click();
+  const panel = bx.getByRole('dialog', {name: 'Автосортировка'});
+  await panel.getByRole('tab', {name: 'Пересортировка'}).click();
+  return panel;
+}
+
+async function watch(bx, primary = false) {
+  await review(bx);
+  if (primary) await bx.waitForFunction(n => document.querySelectorAll('.pena-automation-ticket-heading input:enabled').length === n, count);
+  return bx.evaluate(() => {
+    const list = document.querySelector('.pena-automation-tickets');
+    const trace = [], ids = testPortal.rows.map(t => '№' + t.ID);
+    function record(final = false) {
+      const headings = [...list.querySelectorAll('.pena-automation-ticket-heading')];
+      const labels = new Set(headings.map(row => row.textContent.split(' ')[0]));
+      const ready = headings.filter(row => row.querySelector('input:enabled')).length;
+      if (!final && !trace.length && ready !== ids.length) return;
+      const text = list.querySelector('.pena-automation-bulk [role=status]')?.textContent || '';
+      const state = {ready, missing: ids.filter(id => !labels.has(id)), total: headings.length, text};
+      if (JSON.stringify(state) !== JSON.stringify(trace.at(-1))) trace.push(state);
+    }
+    const observer = new MutationObserver(() => record());
+    observer.observe(list, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'hidden']});
+    record();
+    testPortal.finish = () => {
+      observer.disconnect();
+      record(true);
+      return {trace, calls: testPortal.calls, catalogStarts: testPortal.catalogStarts};
+    };
+    return testPortal.rows;
+  });
+}
+
+async function exported(bx, id) {
+  await bx.bringToFront();
+  const reviewPanel = bx.getByRole('dialog', {name: 'Автосортировка'});
+  if (await reviewPanel.isVisible()) await reviewPanel.getByRole('button', {name: 'Закрыть', exact: true}).click();
+  await openTransferSettings(bx);
+  const panel = bx.getByRole('dialog', {name: 'Перенос настроек'});
+  const file = bx.waitForEvent('download');
+  await panel.getByRole('button', {name: 'Скачать файл'}).click();
+  const data = JSON.parse(readFileSync(await (await file).path(), 'utf8'));
+  assert.equal(data.scope, new URL(origin).host + '~' + id);
+  await panel.getByRole('button', {name: 'Закрыть', exact: true}).click();
+  return data.modes.tasks;
+}
+
+const row = (bx, id) => bx.locator('.pena-automation-ticket').filter({hasText: '№' + id});
+const accept = (bx, id) => row(bx, id).getByRole('button', {name: 'Подтвердить перенос', exact: true});
+const reads = calls => calls.flatMap(call => call.ids);
+const readLog = bx => bx.evaluate(() => testPortal.calls);
+const summarize = calls => ({requests: calls.length, ids: reads(calls).length, details: calls.filter(c => c.kind === 'detail').length});
+
+async function expectCount(bx, id, present, total = present ? count : count - 1) {
+  await bx.locator('.pena-automation-bulk [role=status]').filter({hasText: new RegExp('^Выбрано: 0 из ' + total + '$')}).waitFor();
+  if (present) await accept(bx, id).waitFor();
+  else await row(bx, id).waitFor({state: 'hidden'});
+}
+
+async function serverChange(tabs, id, status, pull) {
+  const date = new Date(Date.now() - 300).toISOString();
+  for (const [index, bx] of tabs.entries()) {
+    await bx.evaluate(args => testPortal.change(...args), [id, status, date, pull && index === 1]);
+  }
+}
+
+async function expectOneRead(tabs, id, action, act) {
+  const before = await Promise.all(tabs.map(readLog));
+  await act();
+  const changes = (await Promise.all(tabs.map(readLog))).map((calls, i) => calls.slice(before[i].length));
+  console.log(JSON.stringify({action, id, changes: changes.map(summarize)}));
+  assert.deepEqual(changes.map(reads), [[id], []], 'Only the owner should read the target task once');
+  if (action.endsWith('approval')) assert.equal(changes[0][0].kind, 'list');
+}
+
+// The mock server has the same new row in both tabs. Only the second receives Pull.
+async function changeFromPassiveTab(tabs, id, status) {
+  await expectOneRead(tabs, id, 'pull-' + status, async () => {
+    await serverChange(tabs, id, status, true);
+    await Promise.all(tabs.map(bx => expectCount(bx, id, status === '5')));
+  });
+}
+
+// No Pull arrives. A stale proposal must be withdrawn without moving its chat.
+async function rejectStale(tabs, id) {
+  await serverChange(tabs, id, '3', false);
+  await expectOneRead(tabs, id, 'stale-approval', async () => {
+    await accept(tabs[1], id).click();
+    await Promise.all(tabs.map(bx => expectCount(bx, id, false)));
+  });
+  for (const bx of tabs) {
+    const folder = await bx.evaluate(id => JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks'))
+      .find(item => item.id === 'chat' + id)?.folderId, id);
+    assert.equal(folder, work, 'An outdated transfer was committed');
+  }
+  await changeFromPassiveTab(tabs, id, '5');
+}
+
+// Queue both real clicks behind the same Web Lock. Neither can win before
+// the other request has been submitted, even on a slow CI runner.
+async function confirmTwice(tabs, id, order, remaining) {
+  const [first] = tabs;
+  await Promise.all(tabs.map(bx => bx.evaluate(() => { testPortal.failures.length = 0; })));
+  const name = 'pena-sorting-transfer:' + new URL(origin).host + '~' + user;
+  await first.evaluate(name => new Promise(ready => {
+    testPortal.barrier = navigator.locks.request(name, () => new Promise(release => {
+      testPortal.release = release;
+      ready();
+    }));
+  }), name);
+  try {
+    for (const [index, bx] of order.entries()) {
+      await bx.bringToFront();
+      await accept(bx, id).click();
+      await first.waitForFunction(async ({name, n}) => {
+        const {pending} = await navigator.locks.query();
+        return pending.filter(lock => lock.name === name).length === n;
+      }, {name, n: index + 1}, {polling: 25});
+    }
+  } finally {
+    await first.evaluate(async name => {
+      // A final lock queued behind both clicks ensures both handlers have finished.
+      const finished = navigator.locks.request(name, () => {});
+      testPortal.release();
+      await Promise.all([testPortal.barrier, finished]);
+    }, name);
+  }
+  await Promise.all(tabs.map(bx => expectCount(bx, id, false, remaining)));
+  // The other document only receives a storage event when a placement changes.
+  const moves = await Promise.all(tabs.map(bx => bx.evaluate(() => testPortal.moves)));
+  const chat = 'chat' + id;
+  assert.deepEqual(moves.flat().filter(([key]) => key === chat), [[chat, work, done]]);
+  const failures = await Promise.all(tabs.map(bx => bx.evaluate(() => testPortal.failures)));
+  assert.deepEqual(failures.flat(), [], 'A successful concurrent approval reported a save error');
+}
+
+async function checkPlacements(bx) {
+  const {items, automation} = await exported(bx, user);
+  assert.equal(automation.autoAcceptTransfers, false);
+  assert.deepEqual(automation.rules.map(rule => rule.folderId), [work, done]);
+  const rows = items.filter(item => /^chat50\d{3}$/.test(item.id));
+  assert.equal(rows.length, count);
+  assert.deepEqual(rows.filter(item => item.folderId === done).map(item => item.id).sort(), ['chat50000', 'chat50003']);
+  assert.equal(rows.filter(item => item.folderId === work).length, count - 2);
+}
+
+async function checkBothWindows(tabs, initial, scenario) {
+  const windows = await Promise.all(tabs.map(bx => bx.evaluate(() => testPortal.finish())));
+  console.log(JSON.stringify({version: manifest.version, scenario, windows: windows.map(({trace, calls, catalogStarts}) => ({
+    ready: trace.map(s => s.ready), counts: trace.map(s => s.text), sorting: summarize(calls), catalogStarts
+  }))}));
+  for (const {trace} of windows) {
+    assert.deepEqual(trace.map(s => s.ready), [count], 'An unchanged list must keep every proposal actionable');
+    assert.equal(trace[0].total, count);
+    assert.deepEqual(trace[0].missing, []);
+    assert.equal(trace[0].text, 'Выбрано: 0 из ' + count);
+  }
+  assert.deepEqual(reads(windows[0].calls).sort(), initial.map(row => row.ID).sort(), 'Each task should be read once');
+  assert.equal(windows[0].calls.filter(c => c.kind === 'detail').length, 0);
+  assert.deepEqual(windows[1].calls, [], 'The second window should reuse the existing result');
+  const starts = windows[0].catalogStarts;
+  assert.equal(starts.length, new Set(starts).size, 'Repeated pages in the initial task catalog');
+  assert.deepEqual(windows[1].catalogStarts, [], 'A second window must not repeat the shared head scan');
+}
+
+async function coldStart(context) {
+  const first = await openPortal(context, {seed: true, hold: true});
+  const second = await openPortal(context);
+  await first.waitForFunction(() => testPortal.calls.length && testPortal.catalogStarts.length);
+  const initial = await watch(second);
+  await first.evaluate(() => testPortal.releaseResponses());
+  await first.bringToFront();
+  assert.deepEqual(await watch(first, true), initial);
+  await expectCount(second, '50000', true);
+  await checkBothWindows([first, second], initial, 'cold');
+  // Exercise embedded Chromium without Web Locks and the inverse case
+  // where a site policy blocks opening IndexedDB but Web Locks still work.
+  const tabs = [first, second];
+  await second.evaluate(() => { Object.defineProperty(navigator, 'locks', {value: undefined}); });
+  await first.evaluate(() => { Object.defineProperty(window, 'indexedDB', {value: undefined}); });
+  for (const [bx, id, label, remaining] of [[second, '50000', 'idb-approval', count - 1], [first, '50001', 'web-lock-approval', count - 2]]) {
+    await expectOneRead(tabs, id, label, async () => {
+      await bx.bringToFront();
+      await accept(bx, id).click();
+      await Promise.all(tabs.map(target => expectCount(target, id, false, remaining)));
+    });
+    for (const target of tabs) {
+      const placement = await target.evaluate(id => JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks'))
+        .find(item => item.id === 'chat' + id).folderId, id);
+      assert.equal(placement, done);
+    }
+  }
+}
+
+async function launchProfile() {
+  context = await chromium.launchPersistentContext('', {channel: 'chromium', headless: true,
+    args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir]});
+  const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+  const popup = await context.newPage();
+  await popup.goto('chrome-extension://' + new URL(worker.url()).host + '/popup.html');
+  assert.ok(await popup.evaluate(async () => (await chrome.runtime.sendMessage({channel: 'pena.chrome.portal.v1', action: 'sync'})).ok));
+  await popup.close();
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'bx24-resorting-'));
+let context;
+try {
+  // The only consent granted in this copy is the intercepted fixture origin.
+  files.set('manifest.json', Buffer.from(JSON.stringify({...manifest, host_permissions: [origin + '/*']})));
+  for (const [name, bytes] of files) {
+    const path = join(dir, name);
+    mkdirSync(dirname(path), {recursive: true});
+    writeFileSync(path, bytes);
+  }
+  await launchProfile();
+  await coldStart(context);
+  await context.close();
+
+  await launchProfile();
+
+  const first = await openPortal(context, {seed: true});
+  const initial = await watch(first, true);
+  const second = await openPortal(context);
+  assert.deepEqual(await watch(second), initial);
+  // The old feedback loop issues its first unsolicited detail read after ~3s.
+  await second.waitForTimeout(4500);
+  const tabs = [first, second];
+  await checkBothWindows(tabs, initial, 'warm');
+
+  await changeFromPassiveTab(tabs, '50001', '3');
+  await changeFromPassiveTab(tabs, '50001', '5');
+  await rejectStale(tabs, '50002');
+  await expectOneRead(tabs, '50000', 'owner-first-approval', () => confirmTwice(tabs, '50000', [first, second], count - 1));
+  await expectOneRead(tabs, '50003', 'follower-first-approval', () => confirmTwice(tabs, '50003', [second, first], count - 2));
+  for (const bx of tabs) await checkPlacements(bx);
+  assert.deepEqual(await readLog(second), [], 'The follower started its own verification');
+  await first.close();
+  await second.evaluate(() => testPortal.change('50000', '3', new Date(Date.now() - 300).toISOString(), true));
+  await second.waitForFunction(() => testPortal.calls.some(call => call.ids.includes('50000')));
+  await review(second);
+  await row(second, '50000').getByText(/Завершены.*В работе/).waitFor();
+  await accept(second, '50000').waitFor();
+  const handoff = await readLog(second);
+  console.log(JSON.stringify({action: 'handoff', sorting: summarize(handoff)}));
+  assert.deepEqual(reads(handoff), ['50000'], 'The new owner reloaded unchanged tasks');
+  await second.close();
+
+  const other = await openPortal(context, {userId: '8'});
+  const data = await exported(other, '8');
+  assert.ok(!data.items.some(item => [work, done].includes(item.id) || [work, done].includes(item.folderId)), 'A different user inherited placements');
+  assert.equal(data.automation.rules.length, 0);
+  assert.deepEqual(data.locks, []);
+  assert.deepEqual(data.automation.excludedIds, []);
+  assert.equal(data.automation.autoAcceptTransfers, false);
+  await other.close();
+  const returned = await openPortal(context);
+  await checkPlacements(returned);
+  assert.deepEqual(errors, []);
+  console.log('PASS: stable cross-window review, passive Pull, concurrent approval, owner handoff and account isolation');
+} finally {
+  await context?.close();
+  rmSync(dir, {recursive: true, force: true, maxRetries: 3});
+}

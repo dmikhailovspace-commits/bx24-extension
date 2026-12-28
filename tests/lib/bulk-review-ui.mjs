@@ -29,6 +29,20 @@ export async function verifyBulkReview({browser,server,source}){
      if(mode==='tasks'){item.taskId=String(70001+index);bulkUI.seed(item);}
      bulkFacts[item.id]={title:`BULK_${index<2?'B':'C'}`};
     });
+    if(mode==='tasks'){
+     const dialogs=new Map(chosen.map(item=>[item.taskId,item.id]));
+     const original=BX.rest.callMethod.bind(BX.rest);
+     BX.rest.callMethod=(method,params,callback,...args)=>{
+      const ids=method==='tasks.task.list' && params.filter?.ID;
+      if(!Array.isArray(ids) || !ids.every(id=>dialogs.has(String(id))))return original(method,params,callback,...args);
+      const tasks=ids.map(id=>{
+       const dialog=dialogs.get(String(id));
+       return {id:String(id),chatId:dialog.replace(/^chat/,''),...bulkFacts[dialog],groupId:'1',responsibleId:'7',
+        createdBy:'7',accomplices:[],auditors:[],status:'3',priority:'1',deadline:'',changedDate:new Date(Date.now()-60000).toISOString()};
+      });
+      setTimeout(()=>callback({error:()=>null,data:()=>({tasks})}),20);
+     };
+    }
     bulkUI.save(mode,items);
     localStorage.setItem(bulkUI.key(mode),JSON.stringify({version:1,excludedIds:[],rules:['B','C'].map(letter=>({id:'bulk:'+letter,name:letter,enabled:true,folderId:'folder:bulk-'+letter.toLowerCase(),match:'all',conditions:[{field:'title',op:'contains',value:'BULK_'+letter}]}))}));
     bulkUI.open();

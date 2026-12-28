@@ -111,7 +111,7 @@ phase('cached tracker cannot cross accounts within the 500 ms read window', () =
   let user = '17', reads = 0;
   const data = new Map([['timer.17', JSON.stringify({taskId:'70',startedAt:1})]]);
   const sandbox = { _dialogTimeTrackerMemory: null, _dialogTimeTrackerMemoryKey: '', _dialogTimeTrackerMemoryLoadedAt:0,
-    _PENA_TIME_TRACKER_KEY:'timer',_getCurrentBitrixUserId:()=>user,
+    _PENA_TIME_TRACKER_KEY:'timer',_getCurrentBitrixUserId:()=>user,_getDialogTimeIdentityScopeKey:()=>user?'portal~'+user:'',
     localStorage:{ getItem:key=>{ reads++; return data.get(key); },setItem:(key,value)=>data.set(key,value) },
     _queueDialogTimeUiSync:()=>{}, Date:class extends Date { static now(){return 100000;} } };
   vm.createContext(sandbox);
@@ -121,6 +121,7 @@ phase('cached tracker cannot cross accounts within the 500 ms read window', () =
   assert.equal(reads,1);
   user = '18';
   assert.equal(sandbox._readDialogTimeTracker(),null);
+  assert.equal(sandbox._writeDialogTimeTracker({taskId:'81',startedAt:1},{storageKey:'timer.17'}),false);
   assert.equal(sandbox._writeDialogTimeTracker({taskId:'81',startedAt:1}),true);
   assert.equal(sandbox._readDialogTimeTracker().taskId,'81');
   user = '';

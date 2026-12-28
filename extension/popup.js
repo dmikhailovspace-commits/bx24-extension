@@ -27,7 +27,7 @@
     hideAll();
     show('st-checking');
     try {
-      const resp = await fetch(UPDATE_JSON_URL, { cache: 'no-store' });
+      const resp = await fetch(UPDATE_JSON_URL, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const data = await resp.json();
       const remoteVer = String(data.version || '');

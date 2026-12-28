@@ -13,7 +13,7 @@ const instrumented=source.replace(anchor,anchor+`
   _scheduleDialogRecentMandatoryDetails=(ids,options)=>{retryActionCalls.push({kind:'details',options});};
   _refreshDialogRecentCatalog=options=>{retryActionCalls.push({kind:'catalog',options});return Promise.resolve({});};
   _beginDialogRecentInteractionGate=reason=>{retryActionCalls.push({kind:'gate',reason});};
- },canBypass:reason=>_canBypassDialogNativeRecoveryDelay(reason)};`);
+ },sync:_syncDialogRecentStatusControl,canBypass:reason=>_canBypassDialogNativeRecoveryDelay(reason)};`);
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true});
 const page=await browser.newPage({viewport:{width:1000,height:800}}),errors=collectPageErrors(page);
 const report={phases:[],pageErrors:errors,scope:'Actual toolbar click handlers with isolated downstream dispatch; native completion has separate browser coverage.'};
@@ -22,6 +22,37 @@ try{
  await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=chats&passThrough=1');
  await page.locator('.pena-native-sync-chip').waitFor({state:'attached'});
  await page.evaluate(()=>retryActionProbe.install());
+ const measurements=await page.evaluate(async()=>{
+  await document.fonts.ready;
+  const chip=document.querySelector('.pena-native-sync-chip'),bar=chip.closest('.pena-native-command-bar');
+  const prior=window.__PENA_RECENT_SYNC__,width=bar.style.width;
+  const sample=error=>{
+   window.__PENA_RECENT_SYNC__={mode:'chats',ready:!error,error};
+   retryActionProbe.sync(bar.closest('.pena-native-folder-switcher'));
+   const controls=[bar,...bar.querySelectorAll('.pena-native-command-btn')].map(node=>{
+    const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
+   });
+   const r=chip.getBoundingClientRect();
+   return {controls,shown:!chip.hidden && !!r.width,clear:controls.slice(1).every(([x,,w])=>x+w<=r.left),
+    inside:r.right<=bar.getBoundingClientRect().right+1,accessible:chip.matches('button:not(:disabled)')&&!!chip.textContent};
+  };
+  try {
+   return [240,320,340,360,400,480].map(value=>{
+    bar.style.width=value+'px';
+    return {value,before:sample(''),during:sample('Temporary failure'),after:sample('')};
+   });
+  } finally {
+   bar.style.width=width;window.__PENA_RECENT_SYNC__=prior;
+   retryActionProbe.sync(bar.closest('.pena-native-folder-switcher'));
+  }
+ });
+ for(const {value,before,during,after} of measurements){
+  assert.deepEqual([before.shown,during.shown,after.shown],[false,true,false]);
+  assert.deepEqual(during.controls,before.controls,'Retry moved toolbar controls at width '+value);
+  assert.deepEqual(after.controls,before.controls,'Hiding retry moved toolbar controls at width '+value);
+  assert.ok(during.clear && during.inside && during.accessible,'Retry must fit beside all commands at width '+value);
+ }
+ report.phases.push({name:'Retry stays accessible without moving toolbar controls',status:'PASS',measurements});
  for(const scenario of [
   {name:'native recovery takes priority over unresolved saved details',state:{recoveryActionRequired:true,controlledPendingCount:2},expected:'catalog'},
   {name:'legacy recovery flag also selects physical recovery',state:{recoveryPending:true,controlledPendingCount:2},expected:'catalog'},

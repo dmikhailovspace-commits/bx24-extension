@@ -827,8 +827,340 @@
 		return {remaining, done, completed:done.size, total:fixed ? total : 0};
 	}
 
+	// One visible window owns the Bitrix reads. Every result is tied to
+	// that owner's generation. The local replica contains only rule fields.
+	function createReviewCoordinator(scope, hooks) {
+		const prefix='pena.sort.v1.'+scope;
+		const leaseKey=prefix+'.reader', signalKey=prefix+'.signal';
+		const makeId=()=>globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+		const id=makeId(), ttl=10500;
+		let stopped=false, timer, token='', owner='', reader='', channel, database, privateLease;
+		let sequence=0, seen=0, flushQueued=false, started=false, needSnapshot=0, nextHello=0;
+		const rows=new Map(), changes=new Map(), events=new Map(), checks=new Map();
+		const own=()=>!!token && owner===token;
+		const eligible=()=>!stopped && hooks.current() && !document.hidden && navigator.onLine!==false;
+		const taskId=id=>typeof id==='string' && /^[1-9]\d*$/.test(id);
+		const read=()=>{
+			try { return JSON.parse(localStorage.getItem(leaseKey) || 'null'); }
+			catch { return null; }
+		};
+		const live=lease=>Number.isFinite(lease?.until) && lease.until>Date.now() && lease.until<=Date.now()+ttl && typeof lease.token==='string' && !!lease.token;
+		function current(generation) {
+			if(!eligible() || !generation || generation!==owner)return false;
+			const shared=read();
+			const lease=live(shared) ? shared : privateLease;
+			return lease?.token===generation && live(lease);
+		}
+		function valid(generation) {
+			return own() && current(generation);
+		}
+		function db() {
+			if(!database)database=new Promise(resolve=>{
+				let request;
+				try { request=indexedDB.open('pena-local-reviews',1); } catch { resolve(null);return; }
+				request.onupgradeneeded=()=>{
+					request.result.createObjectStore('facts');
+				};
+				let cancelled=false;
+				request.onblocked=request.onerror=()=>{cancelled=true;resolve(null);};
+				request.onsuccess=()=>{
+					const opened=request.result;
+					if(cancelled||stopped){opened.close();resolve(null);return;}
+					opened.onversionchange=()=>{opened.close();database=null;};
+					resolve(opened);
+				};
+			});
+			return database;
+		}
+		// The journal and placements already live in this origin's localStorage.
+		// No proof from a previous owner may authorize a move after a restart.
+		const range=()=>IDBKeyRange.bound([scope,''],[scope,'\uffff']);
+		async function persist(batch,generation,revision,reset=false) {
+			const handle=await db();
+			if(!handle || privateLease || !valid(generation))return;
+			const tx=handle.transaction('facts','readwrite');
+			const store=tx.objectStore('facts');
+			if(reset)store.delete(range());
+			for(const row of batch)store.put({generation,revision,row},[scope,row.taskId]);
+		}
+		function snapshot() {
+			nextHello=Date.now()+3000;
+			send({type:'hello',owner});
+			restore(owner).catch(()=>{});
+		}
+		function accept(message) {
+			const {seq,full}=message;
+			if(own() || !current(message.owner) || !Number.isSafeInteger(seq) || seq<seen ||
+				(!full && seq===seen) || !Array.isArray(message.rows))return;
+			// A later delta cannot certify the tasks omitted by a missed batch.
+			// Wait for a complete snapshot at least as recent as that delta.
+			if(!full && (needSnapshot || seq!==seen+1)) {
+				const first=!needSnapshot;
+				needSnapshot=Math.max(needSnapshot,seq);
+				if(first || Date.now()>=nextHello)snapshot();
+				return;
+			}
+			if(seq<needSnapshot)return;
+			hooks.apply(message.rows);
+			seen=seq;
+			needSnapshot=0;
+			if(full)nextHello=0;
+		}
+		async function restore(generation) {
+			const handle=await db();
+			if(!handle || stopped || owner!==generation || own())return;
+			const request=handle.transaction('facts').objectStore('facts').getAll(range());
+			request.onsuccess=()=>{
+				const batch=[];
+				let seq=0;
+				for(const record of request.result)if(record.generation===generation) {
+					batch.push(record.row);
+					seq=Math.max(seq,record.revision);
+				}
+				if(batch.length && seq>=seen && (seq>seen || needSnapshot))accept({owner:generation,seq,rows:batch,full:true});
+			};
+		}
+		function send(body) {
+			if(stopped || privateLease || !hooks.current())return false;
+			const message={...body,sender:id};
+			try {
+				if(channel)channel.postMessage(message);
+				else {
+					localStorage.setItem(signalKey,JSON.stringify(message));
+					localStorage.removeItem(signalKey);
+				}
+				return true;
+			} catch {return false;}
+		}
+		function flush() {
+			flushQueued=false;
+			if(!changes.size)return;
+			const batch=[...changes.values()];
+			changes.clear();
+			if(!valid(token))return;
+			const seq=++sequence;
+			send({type:'rows',owner:token,seq,rows:batch});
+			persist(batch,token,seq).catch(()=>{});
+		}
+		function publish(row) {
+			if(!own() || stopped)return;
+			rows.set(row.taskId,row);
+			changes.set(row.taskId,row);
+			if(!flushQueued) {flushQueued=true;queueMicrotask(flush);}
+		}
+		function release() {
+			if(token && read()?.token===token)try{localStorage.removeItem(leaseKey);}catch{}
+			token=owner=reader='';privateLease=null;
+			resetGeneration();
+		}
+		function resetGeneration() {
+			for(const check of checks.values())check.fail();
+			seen=sequence=needSnapshot=nextHello=0;
+			changes.clear();rows.clear();events.clear();
+		}
+		function elect() {
+			if(stopped)return '';
+			if(!eligible()) {
+				if(owner)release();
+				return '';
+			}
+			const before=owner;
+			let lease=read();
+			// Quota failures must not re-elect and reschedule on every render.
+			// A real reader always takes precedence over an in-memory lease.
+			if(live(lease))privateLease=null;
+			else if(live(privateLease))lease=privateLease;
+			if(!live(lease) || (lease.token===token && lease.until-Date.now()<ttl*0.7)) {
+				const renewed=live(lease) && lease.token===token;
+				const candidate=renewed ? token : makeId();
+				// If the last delta is lost there may be no later message to
+				// expose a gap. Reuse the normal heartbeat to advertise it.
+				lease={token:candidate,reader:id,until:Date.now()+ttl,seq:renewed ? sequence : 0};
+				try {
+					localStorage.setItem(leaseKey,JSON.stringify(lease));
+					lease=read();
+					privateLease=null;
+				} catch {
+					if(renewed && !privateLease)lease=read();
+					else privateLease=lease;
+				}
+				token=lease?.token===candidate ? candidate : '';
+			}
+			owner=lease?.token || '';
+			reader=lease?.reader || '';
+			if(before!==owner) {
+				resetGeneration();
+				if(own()) {
+					persist([],token,0,true).catch(()=>{});
+					hooks.seed(publish);
+				} else if(owner) {
+					token='';
+					if(Number.isSafeInteger(lease.seq) && lease.seq>0)needSnapshot=lease.seq;
+					snapshot();
+				}
+				if(started || hooks.ready?.())queueMicrotask(()=>{if(!stopped)hooks.changed();});
+				started=true;
+			} else if(owner && !own()) {
+				if(Number.isSafeInteger(lease.seq) && lease.seq>Math.max(seen,needSnapshot)) {
+					needSnapshot=lease.seq;
+					snapshot();
+				} else if(nextHello && Date.now()>=nextHello)snapshot();
+			}
+			return own() ? token : '';
+		}
+		// Verification is independent of the replica sequence. A response must
+		// cover exactly the selection and come from the same live reader.
+		function selection(ids) {
+			if(!Array.isArray(ids) || !ids.length)return false;
+			const unique=new Set(ids);
+			if(unique.size!==ids.length)return false;
+			for(const key of unique)if(!taskId(key))return false;
+			return true;
+		}
+		function checkedRows(ids,batch,after) {
+			if(!Array.isArray(batch) || batch.length!==ids.length)return null;
+			const byId=new Map(), dialogs=new Set();
+			for(const row of batch) {
+				if(!row || !taskId(row.taskId) || byId.has(row.taskId) ||
+					typeof row.id!=='string' || !/^chat[1-9]\d*$/.test(row.id) || dialogs.has(row.id) ||
+					!Number.isFinite(row.at) || row.at<after || row.at>Date.now() ||
+					!Number.isFinite(row.changedAt) || row.changedAt<0 ||
+					!row.facts || typeof row.facts!=='object' || Array.isArray(row.facts))return null;
+				const {id,taskId:key,at,changedAt,facts}=row;
+				byId.set(key,{id,taskId:key,at,changedAt,facts});
+				dialogs.add(id);
+			}
+			return ids.every(key=>byId.has(key)) ? ids.map(key=>byId.get(key)) : null;
+		}
+		function checkRows(ids,generation,progress,request=makeId(),from='') {
+			const local=own(), after=Date.now(), target=reader;
+			return new Promise((resolve,reject)=>{
+				const failed=()=>reject(new Error('Task verification interrupted'));
+				if(!selection(ids) || checks.has(request) || !current(generation))return failed();
+				const selected=ids.slice();
+				let timeout, reported=-1;
+				const active=()=>checks.get(request)===check && current(generation);
+				function finish(result) {
+					if(checks.get(request)!==check)return;
+					checks.delete(request);
+					clearTimeout(timeout);
+					if(result)resolve(result);else failed();
+				}
+				function fail() {
+					if(!local && target && checks.get(request)===check) {
+						send({type:'cancel',owner:generation,to:target,request});
+					}
+					finish(null);
+				}
+				const renew=()=>{clearTimeout(timeout);timeout=setTimeout(fail,30000);};
+				function report(done,total) {
+					if(!active())return fail();
+					if(total!==selected.length || !Number.isSafeInteger(done) || done<0 || done<=reported || done>total)return;
+					reported=done;
+					renew();
+					try { progress?.(done,total); } catch {fail();}
+				}
+				function complete(batch) {
+					if(!active())return fail();
+					try {
+						const result=checkedRows(selected,batch,after);
+						if(!result)return fail();
+						if(!local)hooks.apply(result);
+						finish(active() ? result : null);
+					} catch {fail();}
+				}
+				const check={generation,local,from,fail,report,complete,ids:new Set(selected)};
+				checks.set(request,check);
+				renew();
+				if(local) {
+					try {Promise.resolve(hooks.verify(selected.slice(),active,report)).then(complete,fail);}
+					catch {fail();}
+				} else if(!target || !send({type:'verify',owner:generation,to:target,request,ids:selected}))fail();
+			});
+		}
+		async function verify(ids,progress) {
+			if(!selection(ids))throw new Error('Invalid task selection');
+			elect();
+			return checkRows(ids,owner,progress);
+		}
+		function verificationMessage(message) {
+			const {type,request,owner:generation,sender}=message;
+			if(!request || typeof request!=='string' || !sender || typeof sender!=='string' || generation!==owner)return;
+			if(type==='verify') {
+				if(message.to!==id || !valid(generation) || checks.has(request) || !selection(message.ids))return;
+				const reply=body=>valid(generation) && send({...body,to:sender,owner:generation,request});
+				checkRows(message.ids,generation,(done,total)=>reply({type:'progress',done,total}),request,sender)
+					.then(rows=>reply({type:'verified',rows}),()=>reply({type:'verified'}));
+				return;
+			}
+			const check=checks.get(request);
+			if(!check || check.generation!==generation || message.to!==id)return;
+			if(type==='cancel' && check.local && sender===check.from)return check.fail();
+			if(check.local || sender!==reader)return;
+			if(type==='progress')check.report(message.done,message.total);
+			else if(type==='verified')check.complete(message.rows);
+		}
+		function update(change,remote=false) {
+			if(!taskId(change?.id) || stopped || !hooks.current())return;
+			const key=change.id, now=Date.now();
+			const {at,...fields}=change;
+			const signature=JSON.stringify(fields);
+			const recent=events.get(key);
+			if(recent && recent.remote!==remote && recent.signature===signature && now-recent.at<500)return;
+			if(events.size>256)events.clear();
+			events.set(key,{at:now,signature,remote});
+			for(const check of checks.values())if(check.ids.has(key))check.fail();
+			if(!remote)send({type:'change',change:{...fields,at:now}});
+			if(own())publish({taskId:key,invalidated:true,deleted:!!change.deleted,at:now});
+			return true;
+		}
+		function onMessage(message) {
+			if(!message || message.sender===id || stopped || !hooks.current())return;
+			if(message.type==='change' && taskId(message.change?.id)) {
+				if(update(message.change,true))hooks.invalidate(message.change);
+			} else if(message.type==='hello' && message.owner===token && valid(token)) {
+				send({type:'rows',owner:token,to:message.sender,full:true,seq:sequence,rows:[...rows.values()]});
+			} else if(message.type==='rows' && (!reader || message.sender===reader) && (!message.to || message.to===id))accept(message);
+			else if(['verify','cancel','progress','verified'].includes(message.type))verificationMessage(message);
+		}
+		function onStorage(event) {
+			if(event.key===leaseKey || !event.key)elect();
+			else if(!channel && event.key===signalKey && event.newValue)try{onMessage(JSON.parse(event.newValue));}catch{}
+		}
+		function visibility() {
+			if(document.hidden){release();return;}
+			elect();
+		}
+		function close() {
+			if(stopped)return;
+			clearInterval(timer);
+			release();
+			stopped=true;
+			channel?.close();
+			database?.then(handle=>handle?.close());
+			window.removeEventListener('storage',onStorage);
+			window.removeEventListener('pagehide',release);
+			window.removeEventListener('pageshow',visibility);
+			window.removeEventListener('online',visibility);
+			window.removeEventListener('offline',release);
+			document.removeEventListener('visibilitychange',visibility);
+		}
+		try {
+			channel=new BroadcastChannel(prefix);
+			channel.onmessage=event=>onMessage(event.data);
+		} catch {}
+		window.addEventListener('storage',onStorage);
+		window.addEventListener('pagehide',release);
+		window.addEventListener('pageshow',visibility);
+		window.addEventListener('online',visibility);
+		window.addEventListener('offline',release);
+		document.addEventListener('visibilitychange',visibility);
+		timer=setInterval(elect,3000);
+		return {scope,elect,valid,own,publish,update,verify,close};
+	}
+
 	return Object.freeze({
-		automationProgress, automationDeltaRows, automationChangedAt,
+		createReviewCoordinator, automationProgress, automationDeltaRows, automationChangedAt,
 		sortingTransfer, sortingTransferAsync, mergeSortingTransfer,
 		automationFields, taskAutomationFacts, taskAutomationSnapshot, taskParticipation, isCompletedTask, normalizeAutomationId, automationFactsSignature, automationCondition, automationDecision,
 		createPlacementIndex, parseNativeRank,

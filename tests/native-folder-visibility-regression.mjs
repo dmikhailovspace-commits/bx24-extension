@@ -130,6 +130,17 @@ try {
     for (const id of ['source','target']) items.push({id:'folder:'+id,type:'folder',title:id,segmentId:'counter-group'});
     item.folderId='folder:source';item.segmentId='counter-group';
     p.save();p.group('counter-group');p.select('');p.render();
+    if(mode==='tasks') {
+     const task={id:'225',chatId:'225',title:p.rulesFacts(item).title,createdBy:'7',status:'3'};
+     item.taskId=task.id;
+     p.save();
+     const native=BX.rest.callMethod;
+     BX.rest.callMethod=function(method,params,cb) {
+      if(method==='tasks.task.list' && params.filter?.ID?.length===1 && String(params.filter.ID[0])===task.id)
+       return cb({error:()=>null,data:()=>({tasks:[task]})});
+      return native.apply(this,arguments);
+     };
+    }
     const rule={id:'counter-rule',name:'Проверка счётчиков',enabled:true,folderId:'folder:target',match:'all',
      conditions:[{field:'title',op:'eq',value:p.rulesFacts(item).title}]};
     localStorage.setItem(p.rulesKey(mode),JSON.stringify({version:1,rules:[rule],autoAcceptTransfers:false}));
@@ -151,6 +162,7 @@ try {
    await host.locator('.pena-native-rules-button').click();
    const dialog=page.locator('.pena-automation-overlay');
    await dialog.getByRole('button',{name:accept?'Подтвердить перенос':'Пропустить',exact:true}).click();
+   await page.waitForFunction(()=>!document.querySelector('.pena-automation-tickets[aria-busy]'),null,{timeout:4000});
    await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
    assert.deepEqual(await pending(),[]);
    const current=accept?'target':'source',other=accept?'source':'target';

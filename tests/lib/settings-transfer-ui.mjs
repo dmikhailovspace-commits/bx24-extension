@@ -132,7 +132,12 @@ async function checkPanelMotion(page,panel,reduced){
  await settleTransferMotion(panel);
  const result=await panel.evaluate(async el=>{
   const heights=[el.getBoundingClientRect().height];let sawHeight=false,sawFade=false,settled=0;
+  const geometry=()=>[el,...el.querySelectorAll('.pena-transfer-download,.pena-transfer-build,input[type=file],.pena-transfer-footer button')].map(node=>{
+   const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
+  });
+  const idle=geometry();
   el.querySelector('.pena-transfer-build').click();
+  const busy=geometry(),progress=el.querySelector('.pena-transfer-progress').getBoundingClientRect();
   const started=performance.now();
   await new Promise((resolve,reject)=>{
    const sample=()=>{
@@ -146,8 +151,10 @@ async function checkPanelMotion(page,panel,reduced){
     requestAnimationFrame(sample);
    };requestAnimationFrame(sample);
   });
-  return {heights,sawHeight,sawFade,inlineHeight:el.style.height,activeAnimations:el.getAnimations({subtree:true}).filter(a=>a.playState==='running'||a.pending).length};
+  return {idle,busy,progress:[progress.x,progress.y,progress.width,progress.height],heights,sawHeight,sawFade,inlineHeight:el.style.height,activeAnimations:el.getAnimations({subtree:true}).filter(a=>a.playState==='running'||a.pending).length};
  });
+ assert.deepEqual(result.busy,result.idle,'The progress indicator cannot resize or move controls');
+ assert.deepEqual(result.progress,result.idle[2],'The progress indicator fits the disabled Build button');
  assert.equal(result.activeAnimations,0,'Panel does not retain running animations after completion');
  assert.ok(['','auto'].includes(result.inlineHeight),'Completed height animation restores natural layout');
  if(reduced){assert.equal(result.sawHeight,false,'Reduced motion skips height animation');assert.equal(result.sawFade,false,'Reduced motion skips code fade');}
@@ -161,10 +168,34 @@ async function checkPanelMotion(page,panel,reduced){
  return result;
 }
 
+async function checkImportStatusLayout(panel) {
+ const status=panel.getByRole('status');
+ const positions=()=>panel.evaluate(async el=>{
+  await document.fonts.ready;
+  return [el,...el.querySelectorAll('.pena-transfer-close,.pena-transfer-download,.pena-transfer-build,input[type=file],summary,.pena-transfer-footer button')].map(node=>{
+   const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
+  });
+ });
+ const idle=await positions(),fileInput=panel.getByLabel('Файл настроек');
+ await fileInput.setInputFiles({name:'bad.json',mimeType:'application/json',buffer:Buffer.from('{broken')});
+ await status.filter({hasText:'Не удалось прочитать'}).waitFor();
+ assert.deepEqual(await positions(),idle,'Showing an import error preserves dialog geometry');
+ assert.ok(await status.evaluate(el=>{
+  const close=el.closest('[role=dialog]').querySelector('.pena-transfer-close').getBoundingClientRect();
+  const r=el.getBoundingClientRect();
+  const canRead=el.scrollHeight<=el.clientHeight || (el.tabIndex===0 && getComputedStyle(el).overflowY==='auto');
+  return r.right<=close.left && r.top>=0 && r.height>0 && canRead;
+ }),'Errors stay readable without covering Close');
+ await fileInput.setInputFiles([]);
+ await status.waitFor({state:'hidden'});
+ assert.deepEqual(await positions(),idle,'Clearing an import error preserves dialog geometry');
+}
+
 export async function checkTransferCode(page, platform) {
  const panel=page.getByRole('dialog',{name:'Перенос настроек',exact:true});
  const status=panel.getByRole('status'),confirm=panel.getByRole('button',{name:'Подтвердить импорт'});
  await checkDeferredExport(panel);
+ await checkImportStatusLayout(panel);
  await page.screenshot({path:`tests/artifacts/settings-${platform}-idle.png`});
  const downloaded=page.waitForEvent('download');
  await panel.getByRole('button',{name:'Скачать файл',exact:true}).click();await downloaded;
@@ -269,6 +300,8 @@ export async function checkTransferCode(page, platform) {
  await panel.getByRole('button',{name:'Закрыть',exact:true}).click();
  await openTransferSettings(page);
  await checkDeferredExport(panel);
+ await page.setViewportSize({width:320,height:320});await settleTransferMotion(panel);
+ await checkImportStatusLayout(panel);
  await page.setViewportSize({width:360,height:640});await settleTransferMotion(panel);
  await page.screenshot({path:`tests/artifacts/settings-${platform}-idle-360.png`});
  await buildAndCheckExport(panel);await settleTransferMotion(panel);

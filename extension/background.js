@@ -913,7 +913,8 @@ async function readUpdateChannel(force = false) {
     for (const url of [`https://raw.githubusercontent.com/${UPDATE_REPO}/main/update.json?pena_update=${stamp}`, `https://api.github.com/repos/${UPDATE_REPO}/contents/update.json?ref=main&pena_update=${stamp}`]) {
       const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12000);
       try {
-        const response = await fetch(url, {cache:'no-store', credentials:'omit', signal:controller.signal, headers:{Accept:'application/vnd.github.raw+json'}});
+        const response = await fetch(url, {cache:'no-store', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
+          signal:controller.signal, headers:{Accept:'application/vnd.github.raw+json'}});
         if (!response.ok) throw new Error('Update channel unavailable');
         const info = await response.json();
         if (!/^\d+\.\d+\.\d+(\.\d+)?$/.test(info.version) ||

@@ -135,13 +135,15 @@ try{
   assert.equal(await page.locator('.pena-native-time-total-value').innerText(),'30 мин');
   await openSettings();assert.equal(await project('2').isChecked(),true);assert.equal(await project('1').isChecked(),false);
  });
- await phase('failed preference save keeps the edited selection and offers an inline retry',async()=>{
+ await phase('failed preference save keeps the selection and reports the error without moving the list',async()=>{
   await project('1').check();
   await page.evaluate(()=>{window.restoreProjectStorage=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key.startsWith('pena.timeProjects.v1.'))throw new Error('controlled settings write failure');return window.restoreProjectStorage.call(this,key,value);};});
   try{
+   const before = await project('1').boundingBox();
    await page.locator('.pena-native-time-project-save').click();
-   assert.equal(await page.locator('.pena-native-time-project-status.--error').isVisible(),true);
-   assert.match(await page.locator('.pena-native-time-project-status').innerText(),/Не удалось сохранить/);
+   await page.locator('.pena-native-toast.--danger.--show').filter({hasText:'Не удалось сохранить выбор проектов'}).waitFor();
+   assert.equal(await page.locator('.pena-native-time-project-status.--error').isVisible(),false);
+   assert.deepEqual(await project('1').boundingBox(), before);
    assert.equal(await project('1').isChecked(),true);assert.equal(await project('2').isChecked(),true);assert.deepEqual((await preference()).ids,['2']);
   }finally{await page.evaluate(()=>{Storage.prototype.setItem=window.restoreProjectStorage;});}
   await page.locator('.pena-native-time-project-cancel').click();await openSettings();

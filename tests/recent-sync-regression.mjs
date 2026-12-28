@@ -18,7 +18,7 @@ const managedViewIds = page => page.evaluate(() => Array.from(
 ));
 const syncState = page => page.evaluate(() => ({ ...(window.__PENA_RECENT_SYNC__ || {}) }));
 const avatarState = locator => locator.evaluate(element => ({
-  src: element.querySelector('.pena-native-remote-avatar-image')?.getAttribute('src') || '',
+  src: element.querySelector('.pena-native-remote-avatar-image')?.getAttribute('data-pena-src') || '',
   imageHidden: element.querySelector('.pena-native-remote-avatar-image')?.hidden ?? true,
   initialsHidden: element.querySelector('.pena-native-remote-avatar-initials')?.hidden ?? true,
   initials: element.querySelector('.pena-native-remote-avatar-initials')?.textContent || '',
@@ -99,11 +99,11 @@ const runScenario = async (name, test, query = '', expectedWindowCount = 401) =>
   const page = await context.newPage();
   const avatarRequests = [];
   fixtureAvatarRequests.set(page, avatarRequests);
-  // These fixture URLs intentionally exercise unavailable-image fallbacks.
-  // Resolve their failure locally: host DNS/proxy latency must not hold page.load.
-  await context.route('https://cdn.example.test/**', route => {
+  // Exercise the same-origin fetch and local blob path without relying on a CDN.
+  await context.route(server.baseUrl + '/fixture-avatars/**', route => {
     avatarRequests.push(route.request().url());
-    return route.abort('namenotresolved');
+    if (name.startsWith('failed avatar')) return route.abort('failed');
+    return route.fulfill({ contentType:'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64') });
   });
   const pageErrors = collectPageErrors(page);
   try {
@@ -725,6 +725,9 @@ try {
     const row = page.locator('.pena-native-remote-row[data-id="chat9"]');
     await row.waitFor({ state: 'visible' });
     const avatar = row.locator('.pena-native-remote-avatar');
+    const image = avatar.locator('.pena-native-remote-avatar-image');
+    await image.waitFor({state:'visible'});
+    assert.equal(await image.evaluate(img => img.src.startsWith('blob:' + location.origin + '/') && img.naturalWidth === 1), true);
 	const state = await avatarState(avatar);
 	assert.match(state.src, /avatar-9\.png/);
 	assert.equal(state.imageHidden && state.initialsHidden && !state.loading, false, 'Avatar has neither an image, fallback nor loading placeholder');
@@ -739,8 +742,9 @@ try {
 		const row = page.locator('.pena-native-remote-row[data-id="chat9"]');
 		await row.waitFor({ state: 'visible' });
 		assert.equal(await row.locator('.pena-native-remote-message-copy').innerText(), 'Точная последняя реплика спикера');
-		await page.waitForFunction(() => document.querySelector('.pena-native-remote-row[data-id="chat9"] .pena-native-remote-author-avatar')?.getAttribute('src')?.includes('author-preview-77.png'));
-		assert.match(await row.locator('.pena-native-remote-author-avatar').getAttribute('src'), /author-preview-77\.png/);
+		await row.locator('.pena-native-remote-author-avatar').waitFor({state:'visible'});
+		assert.match(await row.locator('.pena-native-remote-author-avatar').getAttribute('src'), /^blob:/);
+		assert.match(await row.locator('.pena-native-remote-author-avatar').getAttribute('data-pena-src'), /author-preview-77\.png/);
 		const authorCalls = await page.evaluate(() => window.__recentHarness.calls().filter(call => call.method === 'im.user.list.get'));
 		assert.equal(authorCalls.length, 1, `Author profile was not loaded as one batch: ${JSON.stringify(authorCalls)}`);
 		const attachment = page.locator('.pena-native-remote-row[data-id="chat10"]');
@@ -760,7 +764,7 @@ try {
 		await revealManagedRow(page);
 		const row = page.locator('.pena-native-remote-row[data-id="chat9"]');
 		await row.waitFor({ state: 'visible' });
-		assert.match(await row.locator('.pena-native-remote-author-avatar').getAttribute('src'), /full-author-77\.png/);
+		assert.match(await row.locator('.pena-native-remote-author-avatar').getAttribute('data-pena-src'), /full-author-77\.png/);
 		assert.equal(await row.locator('.pena-native-remote-author-avatar').getAttribute('title'), 'Полный автор');
 	}, '?authormergecase=1');
 
@@ -804,7 +808,7 @@ try {
 		await revealManagedRow(page);
 		const row = page.locator('.pena-native-remote-row[data-id="chat9"]');
 		await row.waitFor({ state: 'visible' });
-		await page.waitForFunction(() => document.querySelector('.pena-native-remote-row[data-id="chat9"] img')?.getAttribute('src')?.includes('short-group-chat-9.png'), null, { timeout: 3000 });
+		await page.waitForFunction(() => document.querySelector('.pena-native-remote-row[data-id="chat9"] img')?.getAttribute('data-pena-src')?.includes('short-group-chat-9.png'), null, { timeout: 3000 });
 		const state = await avatarState(row.locator('.pena-native-remote-avatar'));
 		assert.match(state.src, /short-group-chat-9\.png/);
 		assert.doesNotMatch(state.src, /short-author-77\.png/);
@@ -840,6 +844,7 @@ try {
 	await revealManagedRow(page);
 	const image = page.locator('.pena-native-remote-row[data-id="chat9"] .pena-native-remote-avatar-image');
 	await image.waitFor({ state: 'attached' });
+	await page.waitForFunction(() => !!document.querySelector('.pena-native-remote-row[data-id="chat9"] .pena-native-remote-avatar-image')?.dataset.penaFailedAt);
 	await image.evaluate(element => {
 	  window.__avatarRetrySource = element.dataset.penaSrc || element.getAttribute('src') || '';
 	  element.dataset.penaSrc = window.__avatarRetrySource;
@@ -948,7 +953,7 @@ try {
 		const avatar = page.locator('.pena-native-remote-row[data-id="chat9"] .pena-native-remote-avatar');
 		await avatar.waitFor({ state: 'visible' });
 		await page.waitForFunction(() => window.__recentHarness.calls().some(call => call.method === 'im.dialog.get' && call.dialogId === 'chat9'));
-		await page.waitForFunction(() => document.querySelector('.pena-native-remote-row[data-id="chat9"] .pena-native-remote-avatar-image')?.getAttribute('src')?.includes('recovered-avatar-9.png'));
+		await page.waitForFunction(() => document.querySelector('.pena-native-remote-row[data-id="chat9"] .pena-native-remote-avatar-image')?.getAttribute('data-pena-src')?.includes('recovered-avatar-9.png'));
 		assert.doesNotMatch((await avatarState(avatar)).src, /%D0%9C%D0%92|\/МВ$/);
 	}, '?invalidavatar=1');
 

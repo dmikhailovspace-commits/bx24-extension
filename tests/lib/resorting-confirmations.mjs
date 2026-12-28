@@ -36,6 +36,7 @@ export async function verifyResorting(browser, server, source) {
    api.apply('chats',items);
   });
   const placement=()=>page.evaluate(()=>resortAudit.items('chats').find(item=>item.id==='chat5').folderId);
+  const settled=()=>page.waitForFunction(()=>!document.querySelector('.pena-automation-tickets[aria-busy]'),null,{timeout:5000});
   const pending=()=>page.evaluate(()=>Object.values(JSON.parse(localStorage.getItem(resortAudit.key('chats')+'.review')||'{}').records||{}).filter(record=>record.ticket).length);
   assert.equal(await placement(),'folder:manual');assert.equal(await pending(),1,'An existing manual conflict must enter review on the first scan');
   await page.evaluate(()=>resortAudit.open());
@@ -45,6 +46,7 @@ export async function verifyResorting(browser, server, source) {
   assert.equal(await pending(),1,'Closing without a decision keeps the proposal');assert.equal(await placement(),'folder:manual');
   await page.evaluate(()=>resortAudit.open());
   await page.getByRole('button',{name:'Пропустить',exact:true}).click();
+  await settled();
   assert.equal(await pending(),0);assert.equal(await placement(),'folder:manual');
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.reload();await page.locator('.recent-host .pena-native-folder-switcher').waitFor();
@@ -67,6 +69,7 @@ export async function verifyResorting(browser, server, source) {
   assert.equal(await page.locator('.pena-automation-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   await page.screenshot({path:'tests/artifacts/resorting-confirmations-mobile.png'});
   await page.getByRole('button',{name:'Оставить и больше не предлагать',exact:true}).click();
+  await settled();
   assert.equal(await pending(),0);assert.equal(await placement(),'folder:manual');
   if(await page.locator('.pena-automation-exclusions-toggle').getAttribute('aria-expanded')==='false')await page.locator('.pena-automation-exclusions-toggle').click();
   await page.getByRole('button',{name:'Снова предлагать переносы',exact:true}).waitFor();
@@ -88,17 +91,20 @@ export async function verifyResorting(browser, server, source) {
    const accept=[...document.querySelectorAll('.pena-automation-ticket button')].find(button=>button.textContent==='Подтвердить перенос');
    const key=resortAudit.key('chats'),config=JSON.parse(localStorage.getItem(key));config.rules[0].conditions[0].op='contains';localStorage.setItem(key,JSON.stringify(config));accept.click();
   });
+  await settled();
   assert.equal(await placement(),'folder:manual','A stale accept cannot approve changed rules even with the same destination');
   // A stale accept must not override a newer manual move.
   await page.evaluate(()=>{
    const accept=[...document.querySelectorAll('.pena-automation-ticket button')].find(button=>button.textContent==='Подтвердить перенос');
    const items=resortAudit.items('chats');items.find(item=>item.id==='chat5').folderId='folder:test';resortAudit.save('chats',items);accept.click();
   });
+  await settled();
   assert.equal(await placement(),'folder:test');
   await page.getByText('Тестовая папка → По правилу',{exact:true}).waitFor();
   await page.setViewportSize({width:1100,height:800});
   await page.screenshot({path:'tests/artifacts/resorting-confirmations-desktop.png'});
   await page.getByRole('button',{name:'Подтвердить перенос',exact:true}).click();
+  await settled();
   assert.equal(await placement(),'folder:rule');assert.equal(await pending(),0);
   assert.equal(await page.evaluate(()=>resortAudit.items('chats').find(item=>item.id==='chat5').segmentId),'group:rule');
   assert.deepEqual(errors,[]);

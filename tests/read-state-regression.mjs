@@ -235,12 +235,11 @@ try {
     server ||= await startHarnessServer(); browser ||= await chromium.launch({ headless: true });
     const page = await browser.newPage(); const errors = collectPageErrors(page);
     const anchor = '\tasync function boot() {';
-    const exposed = source.replace(anchor, `${anchor}\nwindow.__READ_STATE_TEST__ = { pending: () => _dialogControlReadActions.size, meta: () => _getDialogRecentMeta('chat1'), setLater(value) { const meta = _getDialogRecentMeta('chat1'); Object.assign(meta, {hasLater:value,hasUnread:false,hasMention:false,unreadCount:0,counterFetchedAt:Date.now()}); _invalidateDialogControlDomReadCache(); } };`);
+    const exposed = "window.BX.message = name => name === 'USER_ID' ? '7' : '';\n" + source.replace(anchor, `${anchor}\nwindow.__READ_STATE_TEST__ = { pending: () => _dialogControlReadActions.size, meta: () => _getDialogRecentMeta('chat1'), setLater(value) { const meta = _getDialogRecentMeta('chat1'); Object.assign(meta, {hasLater:value,hasUnread:false,hasMention:false,unreadCount:0,counterFetchedAt:Date.now()}); _invalidateDialogControlDomReadCache(); } };`);
     await page.route('**/extension/injected.js', route => route.fulfill({ contentType: 'application/javascript', body: exposed }));
     await page.goto(`${server.baseUrl}/tests/native-preservation-harness.html?mode=${mode}`);
     await page.waitForFunction(() => window.__PENA_RECENT_SYNC__?.gateReady && document.querySelector('.pena-native-managed-row'));
     await page.evaluate(() => {
-      BX.message = name => name === 'USER_ID' ? '7' : '';
       window.__readWrites = [];
       const original = BX.rest.callMethod;
       BX.rest.callMethod = function(method, params, callback) {

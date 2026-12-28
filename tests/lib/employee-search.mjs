@@ -47,7 +47,7 @@ export async function verifyEmployeeSearch(browser, source) {
    function _isDialogNativeLazyMode(){return false} function _pMode(){return window.mode} function _getDialogNativeSharedAuditScopeKey(){return window.scope} function _getBitrixListSearchInput(){return document.querySelector('input')}
    function _callBxRestReadPage(method,params,options){calls.push({method,params});return new Promise((resolve,reject)=>pending.push({resolve,reject,options}))}
    async function _openDialogControlViaBitrixApi(item){opened.push(item);return true}
-   ${['_syncPenaEmployeeSearch','_isPenaEmployeeSearchCurrent','_normalizePenaDirectoryUsers','_loadPenaEmployeeSearch','_renderPenaEmployeeSearch'].map(extract).join('\n')}
+   ${['_normalizeDialogRecentAvatarUrl','_penaAvatarUrl','_displayPenaAvatar','_loadPenaAvatar','_syncPenaEmployeeSearch','_isPenaEmployeeSearchCurrent','_normalizePenaDirectoryUsers','_loadPenaEmployeeSearch','_renderPenaEmployeeSearch'].map(extract).join('\n')}
    window.search=q=>{filters.query=q;_syncPenaEmployeeSearch()};window.answer=(i,data,next=null)=>pending[i].resolve({data,next});window.refresh=_syncPenaEmployeeSearch;
   `});
   await page.evaluate(()=>{search('');search('А')});await page.waitForTimeout(350);

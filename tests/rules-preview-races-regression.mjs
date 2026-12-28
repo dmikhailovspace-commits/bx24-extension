@@ -12,14 +12,9 @@ const injected=source.replace('\tasync function boot() {',`\tasync function boot
  _dialogAutomationBaselineReady=mode=>window.testReady??realReady(mode);
  const realAudit=_runDialogNativeExpectedCatalogAudit;
  _runDialogNativeExpectedCatalogAudit=(...args)=>window.testReady===false?Promise.resolve({complete:false}):realAudit(...args);`);
-async function fixture(legacy=false){
+async function fixture(){
  const page=await browser.newPage({viewport:{width:1100,height:850}});page.on('pageerror',e=>errors.push(e.message));
- let body=injected;
- if(legacy){
-  const fixed="(_dialogAutomationDirtyTasks.has(scope+':'+item.taskId) && !freshPreview(item))";
-  assert.equal(body.split(fixed).length,2,'Legacy probe must target only the dirty-preview cache fix');
-  body=body.replace(fixed,"_dialogAutomationDirtyTasks.has(scope+':'+item.taskId)");
- }
+ const body=injected;
  await page.route('**/extension/injected.js',route=>route.fulfill({contentType:'application/javascript',body}));
  await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=tasks&nativeCatalog=1&passThrough=1');
  await page.locator('.task-host .pena-native-rules-button').waitFor();
@@ -28,6 +23,16 @@ async function fixture(legacy=false){
   window.raceReads=[];window.raceHeld=[];window.raceHold=false;
   const call=BX.rest.callMethod;
   BX.rest.callMethod=function(method,params,callback){
+   if(method==='tasks.task.list' && Array.isArray(params.filter?.ID)){
+    const ids=params.filter.ID.map(String), items=previewRace.items('tasks');
+    window.raceLists ||= [];
+    raceLists.push(ids);
+    const rows=ids.map(id=>({id,chatId:items.find(x=>String(x.taskId)===id)?.id?.slice(4),responsibleId:window.raceOwner||'7'}));
+    if(window.raceOmit)rows.pop();
+    if(window.raceMismatch)rows[0].chatId='99999999';
+    const deliver=()=>callback({error:()=>null,data:()=>({tasks:rows})});
+    if(raceHold)raceHeld.push(deliver);else deliver();return;
+   }
    if(method==='tasks.task.get'){
     const id=String(params.taskId),owner=window.raceOwner||'7';raceReads.push(id);
     const deliver=()=>callback({error:()=>null,data:()=>({task:{id,responsibleId:owner}})});
@@ -54,6 +59,25 @@ async function check(page){await page.getByRole('button',{name:'Проверит
 async function beginHeld(page){await page.evaluate(()=>{raceHold=true;raceReads.length=0;});await page.getByRole('button',{name:'Проверить',exact:true}).click();await page.waitForFunction(()=>raceHeld.length>0);}
 async function release(page){await page.evaluate(()=>{raceHold=false;raceHeld.splice(0).forEach(fn=>fn());});}
 async function snapshot(page){return page.evaluate(()=>({items:localStorage.getItem('pena.dialogControl.v1.tasks'),rules:localStorage.getItem(previewRace.key('tasks'))}));}
+async function checkPreviewGeometry(page,loading){
+ const selector=loading?'.pena-review-toast':'.pena-automation-result';
+ await page.locator(selector).waitFor({state:'visible',timeout:4500});
+ const overlap=await page.evaluate(async ({selector,loading})=>{
+  await document.fonts.ready;
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const node=document.querySelector(selector),rect=node.getBoundingClientRect(),problems=[];
+  const intersects=other=>other.left<rect.right && other.right>rect.left && other.top<rect.bottom && other.bottom>rect.top;
+  for(const control of document.querySelectorAll('.pena-automation-header button,.pena-automation-tabs,.pena-automation-bottom')){
+   if(intersects(control.getBoundingClientRect()))problems.push(control.className);
+  }
+  const content=node.querySelector(loading?'progress':'.pena-automation-status').getBoundingClientRect();
+  if(!content.height || content.top<rect.top-1 || content.bottom>rect.bottom+1 ||
+     content.left<rect.left-1 || content.right>rect.right+1)problems.push('content outside toast');
+  if(rect.top<0 || rect.left<0 || rect.bottom>innerHeight+1 || rect.right>innerWidth+1)problems.push('toast outside window');
+  return problems;
+ },{selector,loading});
+ assert.deepEqual(overlap,[],selector+' obscures controls at '+JSON.stringify(page.viewportSize()));
+}
 async function phase(name,fn){const page=await fixture();try{await fn(page);phases.push({name,passed:true});console.log('PASS '+name);}finally{await page.close();}}
 try{
  await phase('Lookup and live facts keep intersection indicators absent',async page=>{
@@ -77,17 +101,70 @@ try{
   await page.evaluate(()=>previewRace.receive(conflictId,{RESPONSIBLE_ID:'8'}));
   assert.equal(await page.locator('.pena-automation-conflict').count(),0);
  });
- await phase('Twelve dirty tasks progress across two preview batches without writes',async page=>{
+ await phase('One draft check reads twelve dirty tasks once without writes',async page=>{
   await addOwnerRule(page);const ids=await dirty(page,12),before=await snapshot(page);
-  assert.match(await check(page),/Совпадений: 10/);assert.match(await check(page),/Совпадений: 12/);
-  assert.deepEqual((await page.evaluate(()=>raceReads)).sort(),ids.sort(),'Each dirty task is read once; the second batch advances');
+  assert.match(await check(page),/Совпадений: 12/);assert.match(await check(page),/Совпадений: 12/);
+  assert.deepEqual((await page.evaluate(()=>raceLists)),[ids],'One page, no duplicate reads on repeated preview');
+  assert.deepEqual(await page.evaluate(()=>raceReads),[],'No per-task fallback');
   assert.deepEqual(await snapshot(page),before,'Preview must not save rules or placements');
  });
- const legacy=await fixture(true);try{
-  await addOwnerRule(legacy);await dirty(legacy,12);await check(legacy);const second=await check(legacy);
-  assert.match(second,/Совпадений: 10/);assert.equal(await legacy.evaluate(()=>new Set(raceReads).size),10);
-  phases.push({name:'Previous dirty-preview expression reproduces starvation at ten tasks',passed:true});
- }finally{await legacy.close();}
+ for(const count of [12,102])await phase('A reopened draft does not reuse a cancelled read for '+count+' tasks',async page=>{
+  const ids=await page.evaluate(count=>{
+   const tasks=Array.from({length:count},(_,i)=>({id:'chat'+(71000+i),taskId:String(61000+i),title:'QA '+i}));
+   previewRace.save('tasks',[...previewRace.items('tasks').filter(x=>x.type==='folder'),...tasks]);
+   for(const task of tasks){previewRace.seed(task);previewRace.receive(task.taskId,{});}
+   window.raceBatches=[];
+   BX24.callBatch=BX.rest.callBatch=count===12?undefined:(jobs,callback)=>{
+    const entries=Object.entries(jobs),result={};
+    raceBatches.push(entries.length);
+    for(const [key,job] of entries)BX.rest.callMethod(job.method,job.params,response=>{
+     result[key]=response;
+     if(Object.keys(result).length===entries.length)callback(result);
+    });
+   };
+   return tasks.map(task=>task.taskId);
+  },count);
+  await addOwnerRule(page);const before=await snapshot(page);
+  await beginHeld(page);
+  for(const name of ['Инфо','Правила'])await page.getByRole('tab',{name,exact:true}).click();
+  await page.evaluate(ids=>{
+   window.raceOwner='8';
+   for(const id of ids)previewRace.receive(id,{});
+   raceHold=false;
+  },ids);
+  await page.getByRole('button',{name:'Проверить',exact:true}).click();
+  // The new owner must be read independently, before the obsolete response returns.
+  await page.locator('.pena-automation-status').filter({hasText:'Совпадений: 0'}).waitFor({timeout:4000});
+  assert.deepEqual(await page.evaluate(()=>raceLists.flat()),[...ids,...ids]);
+  assert.deepEqual(await page.evaluate(()=>raceBatches),count===12?[]:[3,3]);
+  await release(page);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.match(await page.locator('.pena-automation-status').innerText(),/^Совпадений: 0\b/);
+  assert.match(await check(page),/^Совпадений: 0\b/);
+  assert.deepEqual(await snapshot(page),before);
+ });
+ await phase('Draft progress and results leave navigation and actions clear in compact windows',async page=>{
+  await addOwnerRule(page);await dirty(page,12);await beginHeld(page);
+  const sizes=[{width:360,height:640},{width:320,height:320}];
+  for(const size of sizes){await page.setViewportSize(size);await checkPreviewGeometry(page,true);}
+  await release(page);
+  for(const size of sizes){await page.setViewportSize(size);await checkPreviewGeometry(page,false);}
+  for(const name of ['Инфо','Пересортировка','Правила']){
+   const tab=page.getByRole('tab',{name,exact:true});await tab.click({timeout:3000});
+   assert.equal(await tab.getAttribute('aria-selected'),'true');
+   assert.equal(await page.locator('.pena-automation-result').isVisible(),false);
+  }
+ });
+ await phase('Missing and mismatched tasks never enter the preview cache',async page=>{
+  await addOwnerRule(page);const ids=await dirty(page,12),before=await snapshot(page);
+  await page.evaluate(()=>{window.raceOmit=window.raceMismatch=true;});
+  const result=await check(page);
+  assert.match(result,/Совпадений: 10/);assert.match(result,/Осталось проверить \d+ задач/);assert.deepEqual(await page.evaluate(()=>raceLists),[ids]);
+  await page.evaluate(()=>{raceOmit=raceMismatch=false;});
+  assert.match(await check(page),/Совпадений: 12/);
+  assert.deepEqual(await page.evaluate(()=>raceReads.sort()),[ids[0],ids.at(-1)].sort());
+  assert.deepEqual(await snapshot(page),before);
+ });
  await phase('Closing during a pending preview discards the result and keeps storage',async page=>{
   await addOwnerRule(page);await dirty(page);const before=await snapshot(page);await beginHeld(page);
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();await release(page);

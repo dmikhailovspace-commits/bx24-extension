@@ -380,7 +380,19 @@ html.anit-panel-mode-switching #anit-dialog-control-dock .dialog-control-actions
 .pena-native-search>svg{width:15px;height:15px;flex:0 0 15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 .pena-native-search-input{width:100%;min-width:0;height:30px;border:0!important;outline:0!important;background:transparent!important;box-shadow:none!important;color:#1f2937!important;padding:0!important;font:500 12px/30px system-ui,-apple-system,Segoe UI,Roboto,Arial!important;box-sizing:border-box}
 .pena-native-search-input::placeholder{color:#9aa5b3}
-.pena-native-command-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0;padding:0;z-index:30}
+.pena-native-command-bar{position:relative;display:flex;align-items:flex-start;gap:4px;margin:0;padding:0;z-index:30}
+.pena-native-command-buttons{display:flex;align-items:center;min-width:0;flex-wrap:wrap;gap:4px}
+.pena-native-command-buttons>.pena-native-command-btn{padding-inline:5px;gap:4px}
+.pena-native-sync-slot{position:relative;display:flex;align-items:center;justify-content:flex-end;flex:1 0 26px;height:26px;container:pena-sync / inline-size}
+.pena-native-sync-slot>svg{display:none;pointer-events:none;position:absolute;right:5px;width:16px;height:16px;color:#fff}
+.pena-native-sync-slot .pena-native-sync-chip[hidden]{display:none!important}
+.pena-native-sync-slot .pena-native-sync-chip:not([hidden]){height:26px;background:#172338;color:#fff;border:0;cursor:pointer}
+.pena-native-sync-slot .pena-native-sync-chip:not([hidden]):hover{background:#304666}
+.pena-native-sync-slot .pena-native-sync-chip:not([hidden])::before{display:none}
+@container pena-sync (width < 116px){
+  .pena-native-sync-slot .pena-native-sync-chip:not([hidden]){width:26px;font-size:0}
+  .pena-native-sync-slot .pena-native-sync-chip:not([hidden])+svg{display:block}
+}
 .pena-native-command-btn{height:26px;display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(15,23,42,.12);border-radius:6px;background:#f8fafc;color:#526174;padding:0 7px 0 9px;cursor:pointer;font:700 11px/24px system-ui,-apple-system,Segoe UI,Roboto,Arial;box-sizing:border-box;transition:color .12s ease,border-color .12s ease,background-color .12s ease;animation:none!important;transform:none!important}
 .pena-native-command-btn:hover{border-color:rgba(37,99,235,.34);background:#fff;color:#1d4ed8}
 .pena-native-command-btn.--active{border-color:rgba(37,99,235,.48);background:#dbeafe;color:#1d4ed8}
@@ -400,7 +412,6 @@ html.anit-panel-mode-switching #anit-dialog-control-dock .dialog-control-actions
 .pena-native-sync-refresh{display:inline-flex;align-items:center;justify-content:center;flex:0 0 24px;width:24px;height:24px;padding:0;border:1px solid rgba(15,23,42,.12);border-radius:5px;background:#fff;color:#526071;cursor:pointer}
 .pena-native-sync-refresh:hover{background:#e8eef5;color:#1f2937}.pena-native-sync-refresh svg{width:13px;height:13px;fill:currentColor}.pena-native-sync-refresh.--loading svg{animation:pena-native-sync-spin .7s linear infinite}.pena-native-sync-refresh:disabled{cursor:default;opacity:.7}@keyframes pena-native-sync-spin{to{transform:rotate(360deg)}}
 .pena-native-sync-chip{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:116px;height:24px;margin-left:auto;padding:0 7px;border:1px solid rgba(15,23,42,.1);border-radius:6px;background:#f8fafc;color:#64748b;font:700 10px/22px system-ui,-apple-system,Segoe UI,Roboto,Arial;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;appearance:none;cursor:default}
-.pena-native-sync-chip[hidden]{display:none!important}
 .pena-native-sync-chip::before{content:"";width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#94a3b8}.pena-native-sync-chip.--loading::before{width:9px;height:9px;flex-basis:9px;border:2px solid #bfdbfe;border-top-color:#2563eb;background:transparent;box-sizing:border-box;animation:pena-native-sync-spin .7s linear infinite}.pena-native-sync-chip.--ready{color:#17633c;background:#effaf4;border-color:rgba(22,163,74,.18)}.pena-native-sync-chip.--ready::before{background:#22a660}.pena-native-sync-chip.--warning{color:#8a4b08;background:#fff8e6;border-color:rgba(217,119,6,.28);cursor:pointer}.pena-native-sync-chip.--warning:hover{background:#ffefc2}.pena-native-sync-chip.--warning::before{background:#d97706}.pena-native-sync-chip.--error{color:#9f1239;background:#fff1f2;border-color:rgba(190,24,93,.18);cursor:pointer}.pena-native-sync-chip.--error:hover{background:#ffe4e6}.pena-native-sync-chip.--error::before{background:#e11d48}
 .pena-native-time-button{max-width:145px}.pena-native-time-button-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pena-native-time-button.--error{color:#a13b3b;border-color:rgba(185,28,28,.28)}.pena-native-time-button.--tracking{color:#0f7a46;border-color:rgba(22,163,74,.3);background:#effaf4}
 .pena-native-filter-group{display:flex;align-items:center;gap:8px;min-width:0}
@@ -548,10 +559,10 @@ html.anit-panel-mode-switching #anit-dialog-control-dock .dialog-control-actions
 .pena-native-confirm-actions button.--primary:hover,.pena-native-confirm-actions button.--primary:focus-visible{background:#1d4ed8}
 .pena-native-confirm-actions button.--danger{border-color:#dc2626;background:#dc2626;color:#fff}
 .pena-native-confirm-actions button.--danger:hover,.pena-native-confirm-actions button.--danger:focus-visible{background:#b91c1c}
-.pena-native-toast{position:fixed;left:50%;bottom:22px;z-index:2147483647;max-width:min(360px,calc(100vw - 32px));padding:9px 13px;border:1px solid rgba(15,23,42,.14);border-radius:7px;background:#172033;color:#fff;box-shadow:0 10px 30px rgba(15,23,42,.24);font:600 12px/1.35 system-ui,-apple-system,Segoe UI,Roboto,Arial;opacity:0;transform:translate(-50%,5px);transition:opacity .12s ease,transform .12s ease;pointer-events:none;box-sizing:border-box}
+.pena-native-toast{position:fixed;left:50%;bottom:22px;z-index:2147483647;max-width:min(360px,calc(100vw - 32px));padding:9px 13px;border:1px solid rgba(15,23,42,.14);border-radius:7px;background:#172338;color:#fff;box-shadow:0 10px 30px rgba(15,23,42,.24);font:600 12px/1.35 system-ui,-apple-system,Segoe UI,Roboto,Arial;opacity:0;transform:translate(-50%,5px);transition:opacity .12s ease,transform .12s ease;pointer-events:none;box-sizing:border-box}
 .pena-native-toast.--show{opacity:1;transform:translate(-50%,0)}
-.pena-native-toast.--ok{background:#166534}
-.pena-native-toast.--danger{background:#991b1b}
+.pena-native-toast.--ok{border-inline-start:3px solid #61d9ab}
+.pena-native-toast.--danger{border-inline-start:3px solid #ff848d}
 .dialog-control-context-transparency{position:absolute;inset:0;background:repeating-conic-gradient(#687386 0 25%,#202936 0 50%) 50%/8px 8px;opacity:.62}
 html.pena-dialog-color-eyedropper,html.pena-dialog-color-eyedropper *{cursor:crosshair!important}
 .bx-im-list-recent-item__wrap.--pena-color-source-hover,.bx-im-list-item.--pena-color-source-hover,.bx-messenger-cl-item.--pena-color-source-hover{outline:2px solid #2563eb!important;outline-offset:-2px!important;box-shadow:inset 0 0 0 2px rgba(255,255,255,.78),0 3px 12px rgba(37,99,235,.24)!important}
@@ -833,6 +844,12 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 
 .pena-native-time-modal{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;padding:16px;box-sizing:border-box;margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none;background:transparent;color:inherit;overflow:visible}
 .pena-native-time-modal::backdrop{background:transparent}
+.pena-native-time-modal > .pena-native-toast{width:max-content;max-width:min(360px,calc(100vw - 48px))}
+.pena-native-time-modal:has(.pena-native-time-tracker:not([hidden])) > .pena-native-toast{bottom:calc(max(16px,(100dvh - 720px)/2) + 116px);bottom:calc(anchor(--pena-time-tracker top,14px) + 8px)}
+.pena-native-time-panel > .pena-native-time-tracker{anchor-name:--pena-time-tracker}
+@media(max-height:680px){
+  .pena-native-time-modal:has(.pena-native-time-tracker:not([hidden])) > .pena-native-toast{left:calc(50% + 28px);max-width:min(360px,calc(100vw - 132px));padding:4px 8px;font-size:11px;line-height:14px;bottom:calc(anchor(--pena-time-tracker top,58px) - 36px)}
+}
 .pena-native-time-backdrop{position:absolute;inset:0;background:rgba(15,23,42,.42);cursor:default}
 .pena-native-time-panel.pena-native-command-popover{
   --pena-time-ui:"Onest Variable",Onest,Arial,sans-serif;
@@ -926,9 +943,16 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-native-time-scroll::-webkit-scrollbar-track{background:transparent}
 .pena-native-time-scroll::-webkit-scrollbar-thumb{border-radius:999px;background:#b7c2d1}
 .pena-native-time-scroll::-webkit-scrollbar-thumb:hover{background:#8e9caf}
-.pena-native-time-partial-warning{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid #edc779;border-radius:8px;background:#fff9ed;color:#74551b;font:500 12px/18px var(--pena-time-ui)}
+.pena-native-time-summary-heading{grid-column:1/-1;display:flex;align-items:center;gap:8px;min-width:0;height:14px}
+.pena-native-time-partial-warning{flex:none;color:#74551b;font:500 12px/18px var(--pena-time-ui)}
 .pena-native-time-partial-warning[hidden]{display:none!important}
-.pena-native-time-partial-warning > span{flex:1 1 220px}
+.pena-native-time-partial-warning > summary{display:flex;align-items:center;gap:7px;list-style:none;cursor:pointer;padding:0 8px;border-radius:6px;color:#745017;background:#ffedc2;font:700 11px/20px var(--pena-time-ui);white-space:nowrap}
+.pena-native-time-partial-warning > summary::-webkit-details-marker{display:none}
+.pena-native-time-partial-warning > summary::after{content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-1px) rotate(45deg)}
+.pena-native-time-partial-warning[open] > summary::after{transform:translateY(1px) rotate(225deg)}
+.pena-native-time-partial-warning > summary:focus-visible{outline:2px solid #315fe8;outline-offset:2px}
+.pena-native-time-partial-info{position:absolute;z-index:3;left:0;right:0;top:calc(100% + 4px);max-width:460px;max-height:min(300px,50dvh);overflow:auto;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px;border:1px solid #edc779;border-radius:8px;background:#fff9ed;box-shadow:0 6px 20px #17233824;box-sizing:border-box;overscroll-behavior:contain}
+.pena-native-time-partial-info > span{flex:1 1 198px;min-width:0;overflow-wrap:anywhere}
 .pena-native-time-partial-warning button{padding:4px 8px;border:1px solid #d7c59a;border-radius:6px;background:#fff;color:inherit;font:600 12px/18px var(--pena-time-ui);cursor:pointer}
 .pena-native-time-failures{flex:1 0 100%;display:grid;gap:8px;max-height:160px;overflow:auto;text-align:left;min-width:0;overflow-wrap:anywhere}
 .pena-native-time-failures[hidden]{display:none!important}
@@ -976,7 +1000,7 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-native-time-tracker-info{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
 .pena-native-time-tracker-title{min-width:0;color:#182237;font:700 12px/16px var(--pena-time-ui);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pena-native-time-tracker-duration{flex:0 0 auto;color:#101a31;font:700 20px/24px var(--pena-time-tech);letter-spacing:-.045em}
-.pena-native-time-tracker-hint{color:#738198;font:500 11px/15px var(--pena-time-ui)}
+.pena-native-time-tracker-hint{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#738198;font:500 11px/15px var(--pena-time-ui)}
 .pena-native-time-tracker-hint.--error{color:#a13b3b}
 .pena-native-time-tracker-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px}
 .pena-native-time-tracker-search-wrap{min-width:0}
@@ -1102,6 +1126,7 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
   .pena-native-time-stats-entries{grid-column:1/-1;text-align:left}
 }
 @media(max-width:340px){
+  .pena-native-time-total-value{font-size:20px}
   .pena-native-time-tracker-controls{grid-template-columns:minmax(0,1fr)}
   .pena-native-time-start{width:100%}
   .pena-native-time-manual-fields{grid-template-columns:1fr 1fr}
@@ -1139,17 +1164,31 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-automation-ticket-heading{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
 .pena-automation-ticket-heading input{flex:0 0 auto}
 .pena-automation-ticket-heading:not(:has(input)){cursor:default}
-.pena-automation-ticket .pena-review-progress{gap:6px;min-width:0;color:#526480}
-.pena-review-progress>div{display:flex;align-items:baseline;justify-content:space-between;gap:12px;color:#182237}
-.pena-review-progress strong{flex:none;color:#2854d7;font-variant-numeric:tabular-nums}
-.pena-review-progress progress{min-width:0}
-.pena-automation-tickets .pena-review-collection{display:grid;gap:10px;padding:18px;border:1px solid #d5dfef;border-radius:10px;background:#fff;color:#526480}
-.pena-review-collection>div{font-size:14px;font-weight:650}
-.pena-automation-tickets .pena-review-remaining,.pena-automation-tickets .pena-review-background{padding:9px 14px;border:1px solid #c7d7fc;border-radius:8px;background:#eff5ff;color:#214ec2;font-weight:600}
+.pena-review-toast{position:fixed;inset:auto auto max(20px,env(safe-area-inset-bottom)) 50%;transform:translateX(-50%);z-index:5;width:min(324px,calc(100vw - 48px));pointer-events:none;color:#fff;font:600 12px/18px var(--pena-rules-ui);overflow-wrap:anywhere}
+.pena-review-toast>*,.pena-automation-panel .pena-review-toast>p{color:inherit}
+.pena-review-toast>:empty,.pena-review-toast:has(>:first-child:not(:empty))>:not(:first-child),.pena-review-toast:has(>.pena-automation-auto-status:not(:empty))>.pena-review-issue,.pena-review-toast>:is(.pena-review-issue,.pena-automation-auto-status):not(:empty)~div,.pena-automation-overlay:has(>.pena-native-toast) .pena-review-toast{display:none}
+.pena-review-toast>:not(:empty),.pena-automation-panel .pena-review-toast>p:not(:empty){padding:10px 16px;background:#172338;border-radius:12px;box-shadow:0 6px 22px rgba(16,29,52,.21),0 2px 6px rgba(16,29,52,.12);animation:pena-review-appear .15s ease-out}
+@keyframes pena-review-appear{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.pena-review-toast .pena-review-progress{gap:6px;color:#fff;min-width:0}
+.pena-review-progress>div{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.pena-review-progress strong{flex:none;color:#b5d4ff;font-weight:700;font-variant-numeric:tabular-nums}
+.pena-review-toast .pena-review-progress progress{min-width:0;background:#445168;accent-color:#82b3ff}
+.pena-review-toast .pena-review-progress progress::-webkit-progress-bar{background:#445168}
+.pena-review-toast .pena-review-progress progress::-webkit-progress-value{background:#82b3ff;transition:width .16s ease}
+.pena-review-toast .pena-review-progress progress::-moz-progress-bar{background:#82b3ff}
+.pena-automation-ticket:has(.pena-review-task-state){align-content:start}
+.pena-review-task-state{display:block;color:#526480;min-height:18px}
+@media(min-width:760px) and (max-height:864px){.pena-review-toast{inset:max(28px,calc(50dvh - 348px)) max(80px,calc(50vw - 416px)) auto auto;transform:none}}
+@media(prefers-reduced-motion:reduce){.pena-review-toast>:not(:empty),.pena-automation-panel .pena-review-toast>p:not(:empty){animation:none}.pena-review-toast .pena-review-progress progress::-webkit-progress-value{transition:none}}
+.pena-review-modes{display:flex;gap:8px;align-items:center}
+.pena-review-modes button[aria-pressed=true]{background:#edf3ff;border-color:#7293f3;color:#2854d7}
+.pena-review-progress .pena-review-values{display:grid;justify-items:end;line-height:20px;white-space:nowrap}
+.pena-review-values>span{grid-area:1/1;opacity:0;animation:pena-review-alternate 4s ease-in-out -0.16s infinite}
+.pena-review-values>span+span{animation-delay:-2.16s}
+@keyframes pena-review-alternate{0%,50%,100%{opacity:0}3.5%,46.5%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.pena-review-progress .pena-review-values{display:flex;gap:8px}.pena-review-values>span{animation:none;opacity:1}}
 .pena-automation-ticket.--selected{border-color:#7293f3;background:#f3f6ff}
 .pena-automation-auto-accept{display:grid;gap:8px;padding:12px 16px;border:1px solid #d7dfeb;border-radius:8px;background:#fff}
-.pena-automation-auto-status:empty{display:none}
-.pena-automation-auto-status{color:#ae3434}
 .pena-automation-exclusions{border-top:1px solid #d7dfeb;padding-top:8px}
 .pena-automation-panel .pena-automation-exclusions-toggle{width:100%;justify-content:space-between;padding:0 8px;border-color:transparent;background:transparent;color:#526480}
 .pena-automation-exclusions-toggle .pena-automation-exclusions-chevron{display:block;width:20px;height:20px;flex:0 0 20px;transform-box:view-box;transform-origin:50% 50%;transform:rotate(0deg);transition:transform .18s ease}
@@ -1224,9 +1263,27 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-automation-existing{display:flex;align-items:flex-start;gap:8px;font-weight:600;cursor:pointer}
 .pena-automation-panel .pena-automation-existing>input{margin-top:1px}
 .pena-automation-bottom>.pena-automation-hint{padding-left:24px;font-size:11px}
-.pena-automation-status:empty{display:none}
-.pena-automation-status{display:grid;gap:4px;max-height:126px;overflow:auto;padding:8px 12px;border-radius:8px;background:#f0f4fc;color:#526178;overflow-wrap:anywhere}
-.pena-automation-status strong{color:#25334a}
+.pena-automation-panel:not(.pena-transfer-panel){position:relative}
+.pena-automation-result{position:absolute;grid-row:3/4;grid-column:1;z-index:4;right:22px;bottom:12px;display:grid;grid-template-columns:minmax(0,1fr) 28px;grid-template-rows:minmax(0,1fr);max-height:calc(100% - 22px);min-height:0;align-items:start;gap:8px;width:min(392px,calc(100% - 38px));padding:12px 10px 12px 16px;border-radius:12px;background:#172338;color:#fff;box-shadow:0 6px 22px rgba(16,29,52,.21);font-weight:500}
+.pena-automation-panel:has(.pena-automation-bottom[hidden]) .pena-automation-result,.pena-automation-result:has(.pena-automation-status:empty){display:none}
+.pena-automation-status{display:grid;align-self:stretch;min-height:0;gap:4px;max-height:min(152px,26dvh);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#7c91b2 transparent;overflow-wrap:anywhere}
+.pena-automation-status strong{color:#fff}
+.pena-automation-panel .pena-automation-result .pena-automation-icon-button{width:28px;min-width:28px;height:28px;min-height:28px;padding:4px;border:0;background:transparent;color:white}
+.pena-automation-panel .pena-automation-result .pena-automation-icon-button:hover{background:#32435d}
+@media(max-width:759px){
+ .pena-review-toast{position:absolute;grid-area:1/1;inset:5px 52px auto 8px;width:auto;transform:none}
+ .pena-review-toast>:not(:empty),.pena-automation-panel .pena-review-toast>p:not(:empty){padding:5px 10px;border-radius:9px;font-size:11px;line-height:17px}
+ .pena-review-toast .pena-review-progress{gap:4px;font-size:11px}
+ .pena-review-progress>div{gap:6px}
+ .pena-review-progress>div>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .pena-automation-panel:has(.pena-review-toast:not([hidden])>:not(:empty)) .pena-automation-heading{opacity:0}
+ .pena-automation-overlay:has(>.pena-native-toast) .pena-automation-heading{opacity:1}
+}
+@media(max-height:460px){
+ .pena-automation-panel:not(.pena-transfer-panel) .pena-automation-bottom{max-height:min(41dvh,calc(100dvh - 186px));min-height:0;padding:6px 12px;gap:6px;overscroll-behavior:contain}
+ .pena-automation-bottom>.pena-automation-hint{order:1}
+ .pena-automation-panel .pena-automation-result{bottom:6px;right:16px;max-height:calc(100% - 12px);padding:6px 8px 6px 12px}
+}
 .pena-automation-preview-row{font-size:11px}
 .pena-automation-panel footer{display:flex;align-items:center;gap:8px;padding-top:8px}
 .pena-automation-panel footer>button:nth-last-child(2){margin-left:auto}
@@ -1274,6 +1331,9 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-transfer-panel .pena-transfer-copy{min-width:148px;border-color:#b9c9e9;color:#2854d7;background:#f1f5fd}
 .pena-transfer-panel .pena-transfer-copy[data-state=copied]{border-color:#b4d5c2;background:#eff8f2;color:#286744}
 .pena-transfer-panel .pena-transfer-download,.pena-transfer-panel .pena-transfer-build{border-color:#b9c9e9;color:#2854d7;background:#f1f5fd}
+.pena-transfer-build-slot{position:relative;display:flex}
+.pena-transfer-build-slot .pena-transfer-progress{position:absolute;inset:0;gap:2px;padding:0 10px;border-radius:8px;background:#172338;color:#fff;text-align:center;font-variant-numeric:tabular-nums}
+.pena-transfer-build-slot .pena-transfer-progress:not([hidden])+button{visibility:hidden}
 .pena-transfer-progress{display:grid;gap:8px;align-content:center;font-size:12px;line-height:18px;color:#68778d}
 .pena-transfer-progress progress{display:block;width:100%;height:4px;border:0;border-radius:2px;overflow:hidden;appearance:none;background:#e5eaf1;accent-color:#315fe8}
 .pena-transfer-progress progress::-webkit-progress-bar{background:#e5eaf1;border-radius:2px}
@@ -1290,11 +1350,10 @@ html.anit-dialog-control-cursor .bx-im-list-recent-item__wrap:hover,html.anit-di
 .pena-transfer-panel input[type=file]::file-selector-button{margin-right:10px;padding:7px 10px;border:0;border-radius:5px;background:#eaf0fb;color:#244ed0;font:inherit;cursor:pointer;transition:background .16s ease}
 .pena-transfer-panel input[type=file]::file-selector-button:hover{background:#dae6fc}
 .pena-transfer-footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto;gap:8px;padding:12px 20px;border-top:1px solid #e5eaf1;flex:0 0 auto;background:#fbfcfe}
-.pena-transfer-footer [role=status]{grid-column:1/-1;width:100%;min-width:0;max-height:54px;white-space:pre-line;overflow-wrap:anywhere;overflow:auto;color:#526480;line-height:18px}
+.pena-transfer-header [role=status]{margin:0;padding:0 10px;max-height:56px;border-block:7px solid #172338;white-space:pre-line;overflow-wrap:anywhere;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#91a3bc #172338;border-radius:8px;background:#172338;color:#fff;line-height:14px}
+.pena-transfer-header [role=status]:empty,.pena-transfer-header [role=status]:not(:empty)+h2{display:none}
+@media(max-height:440px){.pena-transfer-header [role=status]{max-height:42px}}
 .pena-transfer-footer button{width:100%;height:36px}
-.pena-transfer-footer [role=status]{margin:0}
-.pena-transfer-footer [role=status]:empty{display:none}
-.pena-transfer-footer [data-state=error]{color:#ae3434}
 .pena-transfer-panel .pena-transfer-primary{background:#315fe8;border-color:#315fe8;color:#fff}
 .pena-transfer-panel .pena-transfer-primary:not(:disabled):hover{background:#244ed0;color:#fff}
 .pena-transfer-panel .pena-transfer-primary:disabled:hover{background:#315fe8;border-color:#315fe8;color:#fff}

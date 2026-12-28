@@ -19,9 +19,14 @@ const server = createServer((request, response) => {
 	const allowedRoot = pathname.startsWith('/extension/') ? extensionRoot : root;
 	if (!path.startsWith(allowedRoot)) return response.writeHead(403).end();
 	const stream = createReadStream(path);
-	stream.on('error', () => response.writeHead(404).end());
-	response.writeHead(200, { 'content-type': `${mime[extname(path)] || 'application/octet-stream'}; charset=utf-8` });
-	stream.pipe(response);
+	stream.on('error', () => {
+		if (response.headersSent) response.destroy();
+		else response.writeHead(404).end();
+	});
+	stream.once('open', () => {
+		response.setHeader('content-type', (mime[extname(path)] || 'application/octet-stream') + '; charset=utf-8');
+		stream.pipe(response);
+	});
 });
 
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

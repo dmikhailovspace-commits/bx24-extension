@@ -204,7 +204,7 @@ if(!process.env.PENA_CONTACT_SKIP_BROWSER) await check('Chromium two pages: real
   await page.addScriptTag({content:`const _PENA_TIME_CONTROL=window.__PENA_TIME_CONTROL__,_PENA_TIME_VISITS_KEY='pena.timeVisitedTasks.v1',_PENA_TIME_CONTACT_OUTBOX_KEY='pena.timeContactOutbox.v1',_PENA_TIME_ACTIVITY_LEASE_KEY='pena.timeActivityOwner.v1',_PENA_TIME_ACTIVITY_LEASE_STALE_MS=15000;
    const _dialogTimeFrameId=${JSON.stringify(id)},_dialogTimePortalUtcOffsetMinutes=180,_dialogTimePendingActivities=new Map(),_dialogTimeContactEvents=new Map(),_dialogTimeTaskTitles=new Map();
    let _dialogTimeContactEventSequence=0,_dialogTimeContactJournalTimer=null,_dialogTimeContactRetryAttempt=0,_dialogTimeContactLastError='',_dialogTimeContactRecoveryScope='',_dialogTimeLeaseHeartbeatTimer=null,_dialogTimePendingActiveId='',_dialogTimeQualificationTimer=null,_dialogTimeDeferredFlushPromise=null,_dialogControlNativeWorkspaceTab='',_dialogTimeOwnedActivityId='';
-   function _getCurrentBitrixUserId(){return '7'} function _isDialogTimeLocalCoordinator(){return true} function _isDialogTimeFrameActive(){return true}
+   function _getCurrentBitrixUserId(){return '7'} function _getDialogTimeIdentityScopeKey(){return 'portal~7'} function _isDialogTimeLocalCoordinator(){return true} function _isDialogTimeFrameActive(){return true}
    function _getDialogTimeCalendarZone(){return {utcOffsetMinutes:_dialogTimePortalUtcOffsetMinutes}}
    function _getActiveDialogTimeActivity(){return null} function normId(x){return String(x||'')} function _ensureDialogTimeTaskEligibility(){return Promise.resolve(true)}
    function _scheduleDialogTimeDeferredFlush(){} function _queueDialogTimeUiSync(){} function _invalidateDialogTimeTaskSnapshot(){}

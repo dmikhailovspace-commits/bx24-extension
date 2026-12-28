@@ -277,7 +277,7 @@ for(const growth of ['arrival','expiry'])await scenario('Stable progress during 
    liveRules.open();
   },growth);
   await page.getByRole('tab',{name:'Пересортировка'}).click();
-  const panel=page.locator('.pena-automation-tickets'),text=()=>panel.locator('.pena-review-remaining,.pena-review-background').innerText({timeout:1600});
+  const panel=page.locator('.pena-automation-tickets'),text=()=>page.locator('.pena-review-toast .pena-review-remaining,.pena-review-toast .pena-review-background').textContent({timeout:1600});
   await page.clock.runFor(950);
   assert.equal(await page.evaluate(()=>packets.length),2);
   assert.doesNotMatch(await text(),/Задач на проверке|Проверили/);
@@ -305,7 +305,7 @@ for(const growth of ['arrival','expiry'])await scenario('Stable progress during 
    await page.evaluate(()=>packets.pop()?.());
    await page.clock.runFor(230);
   }
-  assert.equal(await panel.locator('.pena-review-remaining,.pena-review-background').count(),0);
+  assert.equal(await page.locator('.pena-review-remaining,.pena-review-background').count(),0);
   assert.equal(await panel.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),4);
   assert.deepEqual(await page.evaluate(()=>[liveListRequests.flat().length,new Set(liveListRequests.flat()).size,liveRequests.length]),[850,850,0]);
 });
@@ -531,10 +531,13 @@ await scenario('Review reuses unchanged controls and selects later arrivals',asy
  assert.ok(await selected.evaluate(el=>el===control&&el.checked&&document.activeElement===el));
  await cards.first().getByRole('button',{name:'Выбрать похожие'}).click();
  assert.equal(await page.locator('.pena-automation-ticket-heading input:checked').count(),450);
+ await page.evaluate(()=>{liveListHold=false;});
  await cards.first().getByRole('button',{name:'Пропустить',exact:true}).click();
+ await page.waitForFunction(n=>document.querySelectorAll('.pena-automation-tickets>.pena-automation-ticket').length===n,449,{timeout:2200});
  assert.equal(await cards.count(),449);
  assert.equal(await page.locator('.pena-automation-ticket-heading input:checked').count(),449);
  await cards.last().getByRole('button',{name:'Подтвердить перенос',exact:true}).click();
+ await page.waitForFunction(n=>document.querySelectorAll('.pena-automation-tickets>.pena-automation-ticket').length===n,448,{timeout:2200});
  assert.equal(await cards.count(),448);
  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(item=>item.taskId==='977449').folderId),'folder:live-b');
 });
@@ -684,12 +687,14 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
   },issue);
   await page.waitForFunction(()=>liveRequests.includes('940647')&&liveHeld.length===1,null,{timeout:8500});
   const list=page.locator('.pena-automation-tickets');
-  await list.locator('.pena-review-remaining').waitFor({timeout:1800});
-  assert.match(await list.innerText(),/940647/);
-  assert.equal(await list.locator('.pena-review-collection').count(),0);
+  const toast=page.locator('.pena-review-toast');
+  await toast.locator('.pena-review-remaining').waitFor({state:'attached',timeout:1800});
+  assert.match(await toast.textContent(),/940647/);
+  assert.equal(await toast.locator('.pena-review-collection').count(),0);
+  assert.equal(await list.locator('progress').count(),0);
   assert.equal(await list.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),2);
   await page.evaluate(()=>liveHeld.shift()());
-  await list.locator('.pena-review-remaining').waitFor({state:'hidden',timeout:3000});
+  await toast.locator('.pena-review-remaining').waitFor({state:'detached',timeout:3000});
   assert.equal(await list.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),2);
  });
  for(const issue of ['deleted','stale status'])await scenario('Reject an obsolete move after '+issue,async page=>{
@@ -1022,7 +1027,7 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
   await page.clock.fastForward(125000);
   await page.evaluate(()=>liveRules.schedule(0));
   if(slow){
-   await page.locator('.pena-review-remaining').waitFor({timeout:2600});
+   await page.locator('.pena-review-toast progress').waitFor({timeout:2600});
    await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   }
   await page.waitForFunction(()=>new Set(liveListRequests.flat()).size===108&&document.querySelector('.pena-automation-ticket button:enabled'),null,{timeout:4300});
@@ -1039,7 +1044,8 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
   await page.waitForFunction(()=>liveHeld.length===1);
   await page.evaluate(id=>{window.currentBitrixUserId=id;liveHeld.shift()();},account);
   await page.waitForTimeout(250);
-  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(i=>i.id==='chat98124').folderId),'folder:live-a');
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').some(i=>i.id==='chat98124')),false,'The prior account must not be exposed');
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks')).find(i=>i.id==='chat98124').folderId),'folder:live-a');
   await page.evaluate(()=>{window.currentBitrixUserId='7';liveHold=false;liveRules.schedule(0);});
   await placed(page,'chat98124','folder:live-b');
   assert.equal(await page.evaluate(()=>liveRequests.filter(id=>id==='98124').length),2);
@@ -1185,13 +1191,13 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
   await page.evaluate(()=>{
    window.liveHold=true;window.progressSeen=false;
    new MutationObserver(list=>{
-    if(document.querySelector('.pena-automation-ticket progress') || list.some(ch=>ch.target.matches?.('progress')))progressSeen=true;
+    if(document.querySelector('.pena-review-toast progress') || list.some(ch=>ch.target.matches?.('progress')))progressSeen=true;
    }).observe(document.body,{subtree:true,childList:true,attributeFilter:['role']});
    for(let i=0;i<5;i++)liveEmit('88064');
   });
   await page.clock.runFor(slow?800:450);
   assert.equal(await page.evaluate(()=>liveHeld.length),1);
-  if(slow)await card.getByRole('progressbar').waitFor({timeout:1200});
+  if(slow)await page.locator('.pena-review-toast').getByRole('progressbar').waitFor({timeout:1200});
   else {
    assert.equal(await accept.isEnabled({timeout:450}),false);
    assert.equal(await check.isEnabled(),false);
@@ -1262,7 +1268,7 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
   assert.equal(await ready(),10);
   await page.clock.runFor(2200);
   assert.equal(await ready(),10);
-  assert.equal(await panel.locator('progress:visible,.pena-review-remaining').count(),0);
+  assert.equal(await page.locator('.pena-automation-panel progress:visible,.pena-review-remaining').count(),0);
   await page.evaluate(()=>{window.recovered=true;liveTaskRecords['88315'].status='3';});
   await page.clock.runFor(6200);
   await page.evaluate(()=>liveHeld.splice(0).forEach(cb=>cb()));
@@ -1306,7 +1312,7 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
   assert.deepEqual(await page.evaluate(()=>[...new Set(liveRequests)].sort()),['88315','88316','88317','88318']);
   const panel=page.locator('.pena-automation-tickets');
   assert.doesNotMatch(await panel.innerText(),/Ещё проверяем|Задач на проверке/);
-  assert.equal(await panel.locator('progress:visible').count(),0);
+  assert.equal(await page.locator('.pena-automation-panel progress:visible').count(),0);
   assert.equal(await panel.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),auto?0:2);
   const positions=()=>page.evaluate(()=>['88315','88316','88317','88318'].map(id=>liveRules.items('tasks').find(x=>x.id==='chat'+id).folderId.slice(-1)));
   assert.deepEqual(await positions(),auto?['a','b','a','b']:['a','a','a','a']);
@@ -1337,8 +1343,8 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
    const old=BX.rest.callMethod;
    BX.rest.callMethod=function(m,p,cb){
     if(m==='tasks.task.list' && Array.isArray(p.filter?.ID)){
-     if(issue==='temporary failure')window.liveListError='INTERNAL_ERROR';
-     else if(issue==='held first')window.liveOmit=true;
+     window.liveListError=issue==='temporary failure' && p.filter.ID.includes('88100')?'INTERNAL_ERROR':null;
+     window.liveOmit=issue==='held first' && p.filter.ID.includes('88100');
     }
     window.liveHold=m==='tasks.task.get' && p.taskId==='88100';
     return old.call(this,m,p,cb);
@@ -1355,15 +1361,26 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
     const enabled=!btn.disabled;
     btn.click();return [blocked,enabled];
    });
-   assert.deepEqual(state,[1,true]);
+   assert.deepEqual(state,[1,false],'A selected task under review fences the entire group');
   }else{
    await page.waitForFunction(()=>liveRequests.length===4&&liveHeld.length===1,null,{timeout:3500});
    await page.clock.fastForward(3500);
    await page.evaluate(()=>document.dispatchEvent(new Event('pena-automation-facts-changed')));
    await page.waitForTimeout(100);
    assert.equal(await page.getByRole('button',{name:'Подтвердить перенос',exact:true}).count(),3);
-   await page.locator('.pena-automation-bulk button').first().click({timeout:1500});
   }
+  const confirm=page.locator('.pena-automation-bulk button').first();
+  assert.equal(await confirm.isDisabled(),true);
+  assert.equal(await page.locator('.pena-automation-bulk [role=status]').textContent(),'Выбрано: 4 из 4');
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').filter(i=>i.folderId==='folder:live-b' && /^chat9910/.test(i.id)).length),0);
+  // Explicitly choose just the three ready proposals. A delayed fourth
+  // must never disappear from the denominator or be silently committed.
+  await page.locator('.pena-automation-bulk input').uncheck();
+  for (const id of ['88101','88102','88103']) {
+   await page.locator('.pena-automation-ticket').filter({hasText:'№'+id}).locator('.pena-automation-ticket-heading input').check();
+  }
+  assert.equal(await page.locator('.pena-automation-bulk [role=status]').textContent(),'Выбрано: 3 из 4');
+  await confirm.click({timeout:1500});
   await placed(page,'chat99103','folder:live-b');
   assert.deepEqual(await page.evaluate(()=>[0,1,2,3].map(i=>liveRules.items('tasks').find(x=>x.id==='chat'+(99100+i)).folderId)),
    ['folder:live-a','folder:live-b','folder:live-b','folder:live-b']);
@@ -1445,11 +1462,14 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
    return [liveListRequests.filter(ids=>ids.includes('88061')).length,Date.now()-liveRules.get('chat99061').taskCatalogFetchedAt];
   },opened);
   await card.waitFor({timeout:1600});
-  assert.equal(await card.getByRole('progressbar').count(),0,'An unchanged proposal should already be verified. Reads, age: '+data);
+  assert.equal(await page.getByRole('progressbar').count(),0,'An unchanged proposal should already be verified. Reads, age: '+data);
   assert.equal(await accept.isEnabled(),true);
   assert.equal(data[0],1);assert.ok(data[1]<20000);
   assert.deepEqual(await page.evaluate(()=>liveRequests),[]);
   await accept.click();
+  await page.waitForFunction(()=>liveHeld.length>0);
+  assert.equal(await page.evaluate(()=>liveRules.items('tasks').find(item=>item.id==='chat99061').folderId),'folder:live-a');
+  await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(cb=>cb());});
   await placed(page,'chat99061','folder:live-b');
  });
  await scenario('Warm review uses a normal batch before opening and protects an actual removal',async page=>{
@@ -1505,7 +1525,7 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
    liveRules.open();
   });
   const card=page.locator('.pena-automation-ticket').filter({hasText:'№88031'});
-  const bar=card.getByRole('progressbar');
+  const bar=page.locator('.pena-review-toast').getByRole('progressbar');
   await card.waitFor({timeout:3000});
   assert.equal(await card.locator('button,input').count(),0);
   assert.equal(await bar.count(),0,'Do not flash a progress bar on the first frame of a recheck');
@@ -1513,7 +1533,9 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
   await page.waitForFunction(()=>liveListRequests.length>0,null,{timeout:4000});
   const first=await page.evaluate(()=>liveListRequests[0]);
   assert.ok(first.includes('88031')&&first.length<=50&&first.length===new Set(first).size);
-  assert.equal(await bar.getAttribute('value',{timeout:1800}),'33');
+  await bar.waitFor({timeout:1800});
+  assert.ok(await bar.evaluate(p=>p.value<p.max && p.max>0));
+  assert.equal(await card.locator('progress').count(),0);
   assert.match(await card.innerText(),/Этап 2 из 3/);
   await page.evaluate(()=>{liveListHold=false;liveHeld.splice(0).forEach(fn=>fn());});
   await card.getByText(/Повторим/).waitFor({timeout:4000});
@@ -1656,16 +1678,22 @@ for (const cadence of ['healthy','slow','no batch']) await scenario('Packet limi
    liveRules.open();
   });
   const ticket=id=>page.locator('.pena-automation-ticket').filter({hasText:'№'+id});
-  const value=id=>ticket(id).getByRole('progressbar').getAttribute('value',{timeout:2000});
+  const value=async id=>{
+   await ticket(id).getByText(/Этап 2 из 3/).waitFor({timeout:2000});
+   const progress=page.locator('.pena-review-toast progress');
+   await progress.waitFor({timeout:2000});
+   assert.equal(await page.locator('.pena-automation-panel progress').count(),1);
+   return progress.evaluate(p=>[p.value,p.max]);
+  };
   await page.waitForFunction(()=>liveHeld.length===2,null,{timeout:3500});
-  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'33');
+  assert.deepEqual(await value('88041'),[0,2]);assert.deepEqual(await value('88042'),[0,2]);
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.evaluate(()=>liveRules.open());
-  assert.equal(await value('88041'),'33');assert.equal(await value('88042'),'33');
+  assert.deepEqual(await value('88041'),[0,2]);assert.deepEqual(await value('88042'),[0,2]);
   await page.evaluate(()=>liveHeld.shift()());
   await page.waitForFunction(()=>liveHeld.length===1,null,{timeout:3500});
   await ticket('88041').getByRole('button',{name:'Подтвердить перенос'}).waitFor({timeout:3000});
-  assert.equal(await value('88042'),'33');
+  assert.deepEqual(await value('88042'),[1,2]);
   assert.equal(await ticket('88042').locator('button,input').count(),0);
   await page.evaluate(()=>liveHeld.shift()());
   await ticket('88042').waitFor({state:'detached',timeout:3000});

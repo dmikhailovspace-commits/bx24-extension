@@ -77,7 +77,6 @@ export function chromeFiles() {
   for (const name of ['icon16.png', 'icon48.png', 'icon128.png', 'logo.png']) files.set(`icons/${name}`, readFileSync(join(root, 'chrome/assets', name)));
   for (const name of ['Onest-OFL.txt', 'Unbounded-OFL.txt']) files.set(`licenses/${name}`, readFileSync(join(root, 'chrome/licenses', name)));
   let injected = files.get('injected.js').toString();
-  injected = exactReplace(injected, "const _PENA_TIME_REPORT_URL = 'https://bx24.id-pr.ru/services/timecontrol-new/?login=yes';", "const _PENA_TIME_REPORT_URL = ''; // No portal-specific external report in Chrome.");
   injected = exactReplace(injected, "headerActions.append(projectSettings, fullReport, _createDialogControlPopoverClose('Закрыть учёт времени'));", "headerActions.append(projectSettings, _createDialogControlPopoverClose('Закрыть учёт времени'));");
   files.set('injected.js', Buffer.from(injected));
   let css = files.get('injected.css').toString();

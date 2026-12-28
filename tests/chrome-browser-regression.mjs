@@ -58,6 +58,7 @@ try {
   let fixture = readFileSync('tests/native-cold-start-layout-harness.html', 'utf8');
   fixture = fixture.replace('* { box-sizing: border-box; }', '* { box-sizing: content-box; }');
   fixture = fixture.replace(/<link[^>]+injected\.css[^>]*>/g, '').replace(/<script src="\.\.\/extension\/[^>]+><\/script>/g, '').replace('<script>window.__coldStartHarness.markExtensionLoaded();</script>', '');
+  fixture = fixture.replace('window.BX = {', "window.BX = { message:key=>key==='USER_ID'?'7':'',");
   fixture = fixture.replaceAll('<script>', '<script nonce="fixture">');
   await context.route('https://**/*', route => {
     const url = new URL(route.request().url());
@@ -101,7 +102,6 @@ try {
   assert.deepEqual(fonts, [true, true]);
   assert.ok(!requests.some(url => url.startsWith(origin) && url.includes('/fonts/')), 'packaged fonts never request portal-relative paths');
   phases.push({ name: 'granted HTTPS Messenger loads real worker + MAIN runtime under nonce-only script CSP', status: 'PASS', version: build.version });
-  await page.evaluate(()=>{BX.message=key=>key==='USER_ID'?'7':'';});
   await openTransferSettings(page);
   const transfer=page.getByRole('dialog',{name:'Перенос настроек',exact:true});
   await transfer.waitFor();

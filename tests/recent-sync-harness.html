@@ -232,7 +232,7 @@
         chat_id: id,
         type: 'chat',
         title,
-        avatar: { url: `https://cdn.example.test/avatar-${id}.png`, color: '#dbeafe' },
+        avatar: { url: `/fixture-avatars/avatar-${id}.png`, color: '#dbeafe' },
         counter,
         unread: false,
         message: { id: 100000 + Number(id), text: `Сообщение ${title}`, date: isoAt(index) }
@@ -399,7 +399,7 @@
           dialog_id: '42',
           type: 'user',
           title: 'Личный диалог',
-          avatar: { url: 'https://cdn.example.test/user-42.png', color: '#e9d5ff' },
+          avatar: { url: '/fixture-avatars/user-42.png', color: '#e9d5ff' },
           counter: 99,
           unread: false,
           message: { id: 200042, text: 'Личное сообщение', date: isoAt(8) }
@@ -409,12 +409,12 @@
 		initialEntries = initialEntries.slice();
 		initialEntries[0] = {
 		  id: '42', dialog_id: '42', user_id: 42, type: 'user', title: 'Марина Ваймер',
-		  avatar: { url: 'https://cdn.example.test/marina-42.png', color: '#e0f2fe' }, counter: 2, unread: false,
+		  avatar: { url: '/fixture-avatars/marina-42.png', color: '#e0f2fe' }, counter: 2, unread: false,
 		  message: { id: 210042, text: 'Сообщение Марины', date: isoAt(0) }
 		};
 		initialEntries[1] = {
 		  id: '43', dialog_id: '43', user_id: 43, type: 'user', title: 'Максим Лукиченко',
-		  avatar: { url: 'https://cdn.example.test/maxim-43.png', color: '#dcfce7' }, counter: 3, unread: false,
+		  avatar: { url: '/fixture-avatars/maxim-43.png', color: '#dcfce7' }, counter: 3, unread: false,
 		  message: { id: 210043, text: 'Сообщение Максима', date: isoAt(1) }
 		};
 	  }
@@ -423,14 +423,14 @@
 		const withoutGroupAvatar = queryParams.get('groupnoavatar') === '1';
         initialEntries[8] = {
           ...group,
-          avatar: { url: 'https://cdn.example.test/last-author-77.png', color: '#fee2e2' },
+          avatar: { url: '/fixture-avatars/last-author-77.png', color: '#fee2e2' },
           chat: {
             id: group.chat_id,
             type: 'chat',
             name: group.title,
-			avatar: withoutGroupAvatar ? null : { url: 'https://cdn.example.test/group-chat-9.png', color: '#dbeafe' }
+			avatar: withoutGroupAvatar ? null : { url: '/fixture-avatars/group-chat-9.png', color: '#dbeafe' }
           },
-          user: { id: 77, avatar: 'https://cdn.example.test/last-author-77.png' },
+          user: { id: 77, avatar: '/fixture-avatars/last-author-77.png' },
           message: { ...group.message, author_id: 77 }
         };
       }
@@ -438,7 +438,7 @@
 		const group = initialEntries[8];
 		initialEntries[8] = {
 		  ...group,
-		  avatar: { url: 'https://cdn.example.test/short-author-77.png', color: '#fee2e2' },
+		  avatar: { url: '/fixture-avatars/short-author-77.png', color: '#fee2e2' },
 		  user: { id: 77 },
 		  message: { ...group.message, author_id: 77 }
 		};
@@ -464,11 +464,11 @@
 		const group = initialEntries[8];
 		initialEntries[8] = {
 		  ...group,
-		  avatar: { url: 'https://cdn.example.test/group-preview-9.png', color: '#dbeafe' },
-		  chat: { id: group.chat_id, type: 'chat', name: group.title, avatar: 'https://cdn.example.test/group-preview-9.png' },
+		  avatar: { url: '/fixture-avatars/group-preview-9.png', color: '#dbeafe' },
+		  chat: { id: group.chat_id, type: 'chat', name: group.title, avatar: '/fixture-avatars/group-preview-9.png' },
 		  message: { ...group.message, text: 'Точная последняя реплика спикера', author_id: 77, status: 'received' }
 		};
-		userDetails.set('77', { id: 77, name: 'Последний спикер', avatar: 'https://cdn.example.test/author-preview-77.png' });
+		userDetails.set('77', { id: 77, name: 'Последний спикер', avatar: '/fixture-avatars/author-preview-77.png' });
 		initialEntries[9] = {
 		  ...initialEntries[9],
 		  message: { ...initialEntries[9].message, text: '', file: true, author_id: 77 }
@@ -479,7 +479,7 @@
 		initialEntries[8] = {
 		  ...group,
 		  chat: { id: group.chat_id, type: 'chat', name: group.title, avatar: group.avatar },
-		  user: { id: 77, name: 'Полный автор', avatar: 'https://cdn.example.test/full-author-77.png' },
+		  user: { id: 77, name: 'Полный автор', avatar: '/fixture-avatars/full-author-77.png' },
 		  message: { ...group.message, author_id: 77 }
 		};
 	  }
@@ -493,14 +493,14 @@
 	  if (queryParams.get('invalidavatar') === '1') {
 		dialogDetails.set('chat9', {
 		  ...dialogDetails.get('chat9'),
-		  avatar: { url: 'https://cdn.example.test/recovered-avatar-9.png', color: '#dbeafe' }
+		  avatar: { url: '/fixture-avatars/recovered-avatar-9.png', color: '#dbeafe' }
 		});
 	  }
 	  if (queryParams.get('groupauthoravatarshort') === '1') {
 		dialogDetails.set('chat9', {
 		  id: 9,
 		  name: initialEntries[8].title,
-		  avatar: { url: 'https://cdn.example.test/short-group-chat-9.png', color: '#dbeafe' },
+		  avatar: { url: '/fixture-avatars/short-group-chat-9.png', color: '#dbeafe' },
 		  counter: initialEntries[8].counter,
 		  unread: initialEntries[8].unread,
 		  last_message_id: initialEntries[8].message?.id,
@@ -548,7 +548,7 @@
         row.className = 'bx-im-list-recent-item__wrap';
         row.dataset.id = entry.dialog_id;
         row.innerHTML = queryParams.get('nativeavatarcase') === '1' && Number(entry.chat_id) === 3
-          ? `<div class="bx-im-list-recent-item__container"><span class="bx-im-list-recent-item__message_text"><img class="bx-im-list-recent-item__author-avatar" src="https://cdn.example.test/native-author-77.png"></span><span class="bx-im-list-recent-item__avatar"><span class="bx-im-avatar__container"><img src="https://cdn.example.test/native-chat-3.png"></span></span><span class="bx-im-chat-title__text"></span></div>`
+          ? `<div class="bx-im-list-recent-item__container"><span class="bx-im-list-recent-item__message_text"><img class="bx-im-list-recent-item__author-avatar" src="/fixture-avatars/native-author-77.png"></span><span class="bx-im-list-recent-item__avatar"><span class="bx-im-avatar__container"><img src="/fixture-avatars/native-chat-3.png"></span></span><span class="bx-im-chat-title__text"></span></div>`
           : `<div class="bx-im-list-recent-item__container"><span class="test-avatar"></span><span class="bx-im-chat-title__text"></span></div>`;
         row.querySelector('.bx-im-chat-title__text').textContent = entry.title;
 		row.addEventListener('click', () => nativeOpens.push(String(entry.dialog_id)));
@@ -578,7 +578,7 @@
 		dialogDetails.set('chat9000', {
           id: 9000,
           name: 'Старый контролируемый',
-          avatar: queryParams.get('noavatar') === '1' ? null : { url: 'https://cdn.example.test/avatar-9000.png', color: '#fecaca' },
+          avatar: queryParams.get('noavatar') === '1' ? null : { url: '/fixture-avatars/avatar-9000.png', color: '#fecaca' },
           counter: 4,
           unread: false,
 		  last_message_id: queryParams.get('noavatar') === '1' && queryParams.get('oldcontrolmessage') !== '1' ? 0 : 190000,
@@ -587,7 +587,7 @@
 		if (queryParams.get('oldcontrolmessage') === '1') {
 		  dialogMessages.set('chat9000', {
 			messages: [{ id: 190000, text: 'Последняя реплика контролируемого диалога', author_id: 77, date: isoAt(-100) }],
-			users: [{ id: 77, name: 'Контролируемый спикер', avatar: 'https://cdn.example.test/controlled-author-77.png' }]
+			users: [{ id: 77, name: 'Контролируемый спикер', avatar: '/fixture-avatars/controlled-author-77.png' }]
 		  });
 		}
         counterSnapshot.CHAT['9000'] = 4;
@@ -765,7 +765,7 @@
           const chat = dialogDetails.get(dialogId) || {
             id: Number(dialogId.replace(/^chat/i, '')) || 0,
             name: `Детали ${dialogId}`,
-            avatar: { url: `https://cdn.example.test/avatar-${dialogId.replace(/^chat/i, '')}.png`, color: '#dbeafe' }
+            avatar: { url: `/fixture-avatars/avatar-${dialogId.replace(/^chat/i, '')}.png`, color: '#dbeafe' }
           };
 		  const respondDetail = () => nativeSetTimeout(() => callback({ error: () => null, data: () => ({ chat }) }), 0);
 		  const isGenerationRace = queryParams.get('detailgenerationrace') === '1' &&
@@ -779,7 +779,7 @@
 		if (method === 'im.user.get') {
           const userId = String(params?.ID || '');
           calls.push({ name: 'user-detail', method, userId, at: performance.now() });
-		  const user = userDetails.get(userId) || { id: Number(userId) || 0, name: `Пользователь ${userId}`, avatar: `https://cdn.example.test/user-${userId}.png` };
+		  const user = userDetails.get(userId) || { id: Number(userId) || 0, name: `Пользователь ${userId}`, avatar: `/fixture-avatars/user-${userId}.png` };
           nativeSetTimeout(() => callback({
             error: () => null,
 			data: () => user

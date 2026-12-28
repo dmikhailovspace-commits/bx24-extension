@@ -65,7 +65,10 @@ export async function verifyAutomationAudit(model,injectedSource) {
  let scope='portal.test~1',enabled=true;
  const items={chats:[],tasks:[]}, buttons=[];
  const context={
-  window:{__PENA_NATIVE_CATALOG__:model},localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
+  window:{addEventListener(){},__PENA_NATIVE_CATALOG__:{...model,createReviewCoordinator:account=>({
+   scope:account,elect:()=>account,own:()=>account===scope,valid:token=>account===scope&&token===account&&enabled,
+   publish(){},update:()=>true,close(){}
+  })}},localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
   document:{hidden:false,dispatchEvent(){},querySelectorAll:()=>buttons},navigator:{onLine:true},Event:class {},
   setTimeout:(callback,delay)=>{const timer=()=>timer.cancelled?undefined:callback();timer.delay=delay;timers.push(timer);return timer;},clearTimeout:timer=>{if(timer)timer.cancelled=true;},
   _getDialogTimeIdentityScopeKey:()=>scope,_pMode:()=> 'tasks',_getDialogRecentMeta:id=>metas.get(id),
@@ -139,7 +142,7 @@ export async function verifyAutomationAudit(model,injectedSource) {
  // soon as the deadline passes, without an unrelated incoming message.
  timers.length=0;scope='deadline.test~1';let clock=now;
  context.Date=class extends Date {static now(){return clock;}};
- context.window.__PENA_NATIVE_CATALOG__={...model,automationDecision:(rules,facts,mode,folders)=>model.automationDecision(rules,facts,mode,folders,clock)};
+ context.window.__PENA_NATIVE_CATALOG__={...context.window.__PENA_NATIVE_CATALOG__,automationDecision:(rules,facts,mode,folders)=>model.automationDecision(rules,facts,mode,folders,clock)};
  storage.set(key(),JSON.stringify({version:1,rules:[makeRule([{field:'deadline',op:'overdue'}])],excludedIds:[]}));
  items.tasks=items.tasks.slice(0,2).concat({id:'deadline-task',taskId:'50',title:'Timed task'});
  metas.set('deadline-task',{id:'deadline-task',taskId:'50',automationFacts:{deadline:new Date(now+1000).toISOString(),status:'2'}});

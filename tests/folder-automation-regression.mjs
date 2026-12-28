@@ -182,6 +182,9 @@ try {
   window.automationTask={ID:'101',CHAT_ID:'101',TITLE:'Задача 101',RESPONSIBLE_ID:'12',CREATED_BY:'7',STATUS:'3',DEADLINE:'2020-01-01'};
   window.BX.rest.callMethod=function(method,params,callback){
    if(method==='im.search.user.list'){callback({error:()=>null,data:()=>({'12':{id:'12',name:'Ирина Тестовая',work_position:'Продюсер'}})});return;}
+   if(method==='tasks.task.list' && params.filter?.ID?.length===1 && String(params.filter.ID[0])==='101'){
+    callback({error:()=>null,data:()=>({tasks:[structuredClone(window.automationTask)]})});return;
+   }
    if(method==='tasks.task.get' && String(params.taskId)==='101'){
     window.automationDetailCalls++;
     const task=structuredClone(window.automationTask);
@@ -265,11 +268,14 @@ try {
  await page.waitForTimeout(140);
  assert.deepEqual((await outline()).slice(0,2),[false,'none'],'A background edit must not restart the first-load animation');
  await rulesButton.click();
- const waiting=page.locator('.pena-automation-ticket').filter({has:page.getByRole('progressbar',{name:/101/})});
+ const waiting=page.locator('.pena-automation-ticket').filter({hasText:'№101'});
  await waiting.waitFor({timeout:3000});
  assert.equal(await waiting.locator('button,input').count(),0);
- const progress=waiting.getByRole('progressbar',{name:/101/});
- assert.equal(await progress.getAttribute('value'),'33');
+ const progress=page.locator('.pena-review-toast').getByRole('progressbar');
+ await progress.waitFor({timeout:3000});
+ assert.equal(await waiting.locator('progress').count(),0);
+ assert.equal(await progress.getAttribute('value'),'0');
+ assert.equal(await progress.getAttribute('max'),'1');
  assert.match(await waiting.innerText(),/Этап 2 из 3/);
  await page.context().setOffline(true);
  await waiting.getByText(/Нет сети/).waitFor({timeout:3000});
@@ -277,7 +283,7 @@ try {
  await page.context().setOffline(false);
  await waiting.getByText(/Уточняем данные/).waitFor({timeout:3000});
  await page.evaluate(()=>resumeOwner());
- await waiting.waitFor({state:'detached',timeout:5000});
+ await waiting.locator('.pena-review-task-state').waitFor({state:'detached',timeout:5000});
  await page.getByRole('button',{name:'Пропустить',exact:true}).waitFor();
  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
  assert.equal((await buttonState()).shadow,pendingButton.shadow);
@@ -311,6 +317,7 @@ try {
  assert.equal(await page.locator('.pena-automation-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
  await page.screenshot({path:'tests/artifacts/folder-confirmations-mobile.png'});
  await page.getByRole('button',{name:'Подтвердить перенос',exact:true}).click();
+ await page.waitForFunction(()=>!document.querySelector('.pena-automation-tickets[aria-busy]'),null,{timeout:4500});
  assert.equal(await taskFolder(),'folder:other');
  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
  await pull({RESPONSIBLE_ID:'12',TITLE:'Переименованная задача'});
@@ -330,6 +337,7 @@ try {
  await waitForReviewTicket(page,'tasks','chat101','');
  await page.locator('.task-host .pena-native-rules-button').click();
  await page.getByRole('button',{name:'Подтвердить перенос',exact:true}).click();
+ await page.waitForFunction(()=>!document.querySelector('.pena-automation-tickets[aria-busy]'),null,{timeout:4500});
  assert.equal(await taskFolder(),'');
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks')).find(item=>item.id==='chat101').segmentId),'segment:keep','Confirming removal from a folder preserves the dialog group');
  await page.getByRole('button',{name:'Закрыть',exact:true}).click();

@@ -23,9 +23,11 @@
   const _releaseVersion = _runtimeManifest.version;
   // Keep these installed-version notes in sync with update.json.release_notes.
   const _releaseNotes = [
-    "Сортировщик запрашивает у Битрикс24 изменения в задачах и быстрее находит переносы. Если ответ по одной задаче задерживается, остальные можно подтвердить сразу.",
-    "В \"Пересортировке\" видно, сколько задач уже проверили. Когда появляются новые предложения, выбранные карточки остаются отмеченными.",
-    "После выхода из сна панель времени сразу запрашивает отчёт за текущий день."
+    "В одном профиле задачи проверяет одно окно. Остальные получают результат с этого устройства. Готовый список открывается сразу.",
+    "При долгой проверке во всплывающем уведомлении по очереди видны проценты и количество задач. Карточки и кнопки остаются на месте.",
+    "Чаты и задачи подтверждаются отдельно. Если выбранный перенос изменился, вся группа остаётся на месте. Автоматическое подтверждение по умолчанию выключено.",
+    "Кнопка \"Проверить\" сверяет все задачи за одно нажатие. У каждого сотрудника свои папки и правила.",
+    "Панель времени получает отчёт только из модуля текущего портала Битрикс24."
   ];
   const _reloadIcon = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
   const _makeReleaseNotes = value => {
@@ -133,7 +135,7 @@
         const downloadLink=document.createElement('a');downloadLink.className='primary';downloadLink.textContent=mode.desktop?'Скачать установщик':'Скачать ZIP';
         const base=`https://github.com/dmikhailovspace-commits/bx24-extension/releases/`;
         downloadLink.href=mode.desktop?`${base}tag/v${approved}`:`${base}download/v${approved}/BX24_Chat_Sorter_Chrome_v${approved}.zip`;
-        downloadLink.target='_blank';downloadLink.rel='noopener noreferrer';actions.prepend(downloadLink);
+        downloadLink.target='_blank';downloadLink.rel='noopener noreferrer';downloadLink.referrerPolicy='no-referrer';actions.prepend(downloadLink);
       }
       position();
     };
@@ -414,6 +416,7 @@
 
   const inject = (path, configure) => new Promise((resolve, reject) => {
     const script = document.createElement('script');
+    script.referrerPolicy = 'no-referrer';
     script.src = `${chrome.runtime.getURL(path)}?release=${encodeURIComponent(_releaseVersion)}`;
     script.async = false;
     script.dataset.releaseVersion = _releaseVersion;
@@ -443,6 +446,7 @@
     // expose script-only nodes. Real DOM links always have tagName/rel.
     if (!link || (!('rel' in link) && !link.tagName)) return;
     link.rel = 'stylesheet';
+    link.referrerPolicy = 'no-referrer';
     link.href = `${chrome.runtime.getURL('injected.css')}?release=${encodeURIComponent(_releaseVersion)}`;
     link.dataset.penaRuntimeStyle = _runtimeStyleMarker;
     await new Promise((resolve, reject) => {
@@ -455,7 +459,7 @@
   const verifyRelease = async () => {
     const response = await fetch(
       `${chrome.runtime.getURL('manifest.json')}?release=${encodeURIComponent(_releaseVersion)}`,
-      { cache: 'no-store' }
+      { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' }
     );
     if (!response.ok) {
       throw new Error(`Failed to verify extension release: HTTP ${response.status}`);
