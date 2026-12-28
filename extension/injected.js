@@ -11,9 +11,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '10.0.8';
+	window.__ANITREC_RUNNING__ = '10.0.9';
 
-	const VER = '10.0.8';
+	const VER = '10.0.9';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -13745,6 +13745,7 @@ if (_presetChannel) {
 				},
 				apply:batch=>_applyReviewReplica(scope,batch),
 				verify:(ids,current,progress)=>_verifyReviewTasks(scope,ids,current,progress),
+				resumeAudit:()=>_scheduleDialogAutomationRefresh(scope,0),
 				invalidate:change=>_receiveDialogAutomationTask(change.id,change.fields,{...change,remote:true}),
 				seed:publish=>{
 					for(const [key,row] of _reviewDenied)if(key.startsWith(scope+':'))publish(row);
@@ -15124,6 +15125,7 @@ if (_presetChannel) {
 	function _dialogAutomationRefreshCandidates(scope, nextDueOnly = false, batchLimit = Infinity) {
 		const items = _getDialogControlItemsForMode('tasks');
 		const pending = _dialogAutomationPending(scope,items);
+		const coordinator = _reviewSync?.scope===scope ? _reviewSync : null;
 		const review = _dialogAutomationReviewed.get('tasks');
 		if (_dialogAutomationRefreshCursor.scope !== scope || _dialogAutomationRefreshCursor.items !== items) {
 			_dialogAutomationRefreshCursor = {scope, items, index:0};
@@ -15152,6 +15154,7 @@ if (_presetChannel) {
 			const inherited = _isDialogControlItemUnavailable(item,meta);
 			if (inherited && !(review?.scope===scope && (_reviewCanReadPlaceholder(item,meta,key) ||
 				(_reviewDenied.has(key) && _reviewWaitingSource(item,meta,key))))) return;
+			if (coordinator?.deferAudit(taskId)) return;
 			if (nextDueOnly) {
 				earliest = Math.min(earliest, due);
 			} else {

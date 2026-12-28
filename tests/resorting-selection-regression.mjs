@@ -18,6 +18,11 @@ const injected = source.replace(boot, boot + `
     prime: (rows, age) => _mergeDialogTaskCatalogRows(rows, {
       scope: _getDialogTimeIdentityScopeKey(), readAt: Date.now() - age, revisions: new Map()
     }),
+    audit: ids => {
+      const scope = _getDialogTimeIdentityScopeKey();
+      for (const id of ids) _dialogAutomationVerifiedTasks.get(scope + ':' + id).at -= _DIALOG_AUTOMATION_AUDIT_MS;
+      _scheduleDialogAutomationRefresh(scope, 0);
+    },
     open: _openDialogAutomation, schedule: _scheduleDialogAutomation,
     apply: () => _applyDialogAutomation('tasks', _getDialogControlItemsForMode('tasks'), null, null, true),
     tickets: () => _dialogAutomationTickets('tasks')
@@ -32,22 +37,41 @@ function setup(kind) {
     folderId: 'folder:' + ['work', 'done', 'other'][i],
     conditions: [{field:'status', op:'eq', value}]
   }));
-  const rows = Array.from({length:kind === 'large' ? 129 : 61}, (_, i) => ({
-    id: String(930000 + i), chatId: String(940000 + i), title:'Same task title', status:'5', createdBy:'7',
+  const race = kind === 'race';
+  // 650 pending moves and 50 other tasks already filed correctly.
+  const rows = Array.from({length:race ? 700 : kind === 'large' ? 129 : 61}, (_, i) => ({
+    id: String(930000 + i), chatId: String(940000 + i), title:'Same task title', status:i >= 650 ? '3' : '5', createdBy:'7',
     groupId:'1', responsibleId:'7', accomplices:[], auditors:[], priority:'1', deadline:'',
-    changedDate:new Date(Date.now()-60000).toISOString()
+    changedDate:race ? undefined : new Date(Date.now()-60000).toISOString()
   }));
   const byId = new Map(rows.map(task => [task.id, task]));
   const affected = rows.slice(0, 11), affectedIds = new Set(affected.map(task => task.id));
-  const pending = [], calls = [], counts = [];
+  const pending = [], calls = [], counts = [], packets = [];
   let recovered = false;
   const original = BX.rest.callMethod.bind(BX.rest);
-  BX.rest.callBatch = BX24.callBatch = undefined;
+  if (race) {
+    const originalBatch = BX24.callBatch.bind(BX24);
+    BX24.callBatch = (jobs, callback, ...args) => {
+      const pages = Object.entries(jobs);
+      if (!pages.every(([, job]) => job.method === 'tasks.task.list' && Array.isArray(job.params.filter?.ID))) {
+        return originalBatch(jobs, callback, ...args);
+      }
+      const ids = pages.flatMap(([, job]) => job.params.filter.ID.map(String));
+      packets.push(ids);
+      const send = () => callback(Object.fromEntries(pages.map(([key, job]) => {
+        const tasks = job.params.filter.ID.map(id => ({...byId.get(String(id))}));
+        return [key, {error:() => null, data:() => ({tasks})}];
+      })));
+      if (packets.length === 2) pending.push(send);
+      else setTimeout(send, 15);
+    };
+  } else BX.rest.callBatch = BX24.callBatch = undefined;
   BX.rest.callMethod = (method, params, callback, ...args) => {
     const detail = method === 'tasks.task.get';
     const raw = detail ? [params.taskId] : method === 'tasks.task.list' && params.filter?.ID;
     if (!Array.isArray(raw) || !raw.every(id => byId.has(String(id)))) return original(method, params, callback, ...args);
     const ids = raw.map(String), slow = ids.some(id => affectedIds.has(id));
+    if (race) packets.push(ids);
     const tasks = ids.map(id => ({...byId.get(id)}));
     const deny = slow && kind === 'denied' && !recovered;
     calls.push({ids, deny});
@@ -111,6 +135,9 @@ function setup(kind) {
       }
     },
     recover() { recovered = true; pending.splice(0).forEach(deliver => deliver()); },
+    audit() { p.audit(byId.keys()); },
+    changeHeld() { byId.get(packets[1].at(-1)).status = '2'; },
+    packets,
     pull(status) {
       rows[0].status = status;
       rows[0].changedDate = new Date(Date.now()-1000).toISOString();
@@ -120,7 +147,10 @@ function setup(kind) {
     },
     snapshot() {
       const stored = JSON.parse(localStorage.getItem(p.storage()) || '[]');
+      const last = byId.get(packets[1]?.at(-1)) || rows.at(-1);
+      const tickets = p.tickets();
       return {
+        ...(race && {packetSizes:packets.map(ids => ids.length)}),
         count:sample(), counts:[...counts], held:pending.length, denied:calls.filter(c => c.deny).length,
         read:calls.length, requestedIds:[...new Set(calls.flatMap(c => c.ids))], move:!!action('move') && !action('move').disabled,
         exclude:!!action('exclude') && !action('exclude').disabled,
@@ -128,9 +158,9 @@ function setup(kind) {
           input => input.closest('label').textContent.match(/№(\d+)/)?.[1]),
         moved:stored.filter(i => i.taskId && i.folderId !== 'folder:work').map(i => [i.id,i.folderId]),
         locked:JSON.parse(localStorage.getItem(key + '.locks') || '[]'),
-        lastDestination:p.tickets().find(([id]) => id === 'chat' + rows.at(-1).chatId)?.[1].ticket.to,
-        ticketCount:p.tickets().length,
-        firstDestination:p.tickets().find(([id]) => id === 'chat940000')?.[1].ticket.to
+        lastDestination:tickets.find(([id]) => id === 'chat' + last.chatId)?.[1].ticket.to,
+        ticketCount:tickets.length,
+        firstDestination:tickets.find(([id]) => id === 'chat940000')?.[1].ticket.to
       };
     }
   };
@@ -146,13 +176,14 @@ async function scenario(name, kind, test) {
   const snapshot = () => bx.evaluate(() => reviewQA.snapshot());
   try {
     await bx.route('**/extension/injected.js*', route => route.fulfill({contentType:'application/javascript', body:injected}));
-    await bx.goto(server.baseUrl + '/tests/native-consistency-harness.html?mode=tasks&nativeCatalog=1&passThrough=1&lazyNative=1&skipInitialMount=1');
+    await bx.goto(server.baseUrl + '/tests/native-consistency-harness.html?mode=tasks&nativeCatalog=1&passThrough=1&lazyNative=1&skipInitialMount=1' +
+      (kind === 'race' ? '&skipTestOutput=1' : ''));
     await bx.waitForFunction(() => window.selectionProbe && window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
     await bx.clock.install();
     await bx.evaluate(setup, kind);
     await bx.getByRole('tab', {name:'Пересортировка', exact:true}).click({timeout:5000});
     await bx.evaluate(() => reviewQA.observe());
-    assert.equal((await snapshot()).count, kind === 'large' ? '0/129' : '0/61');
+    assert.equal((await snapshot()).count, kind === 'race' ? '0/650' : kind === 'large' ? '0/129' : '0/61');
     await test(bx, snapshot);
     assert.deepEqual(errors, []);
     console.log('PASS', name);
@@ -322,6 +353,47 @@ try {
     assert.ok(after.moved.every(([, folder]) => folder === 'folder:done'));
     assert.equal(after.ticketCount, 0);
   });
+
+  for (const changed of [false, true]) {
+    const name = changed ? 'A change in the held packet cancels all 650 moves' : 'One click moves 650 tasks during a background audit';
+    await scenario(name, 'race', async (bx, snapshot) => {
+      const selected = Array.from({length:650}, (_, i) => String(930000 + i));
+      const others = Array.from({length:50}, (_, i) => String(930650 + i));
+      await bx.evaluate(() => { reviewQA.all(); reviewQA.commit('move'); });
+      await bx.waitForFunction(() => reviewQA.packets.length >= 2, null, {timeout:5000});
+      // Make every task due only after the second decision request has started.
+      // The second response stays gated regardless of host or CI load.
+      await bx.evaluate(() => reviewQA.audit());
+      await bx.clock.runFor(1150);
+      const during = await snapshot();
+      const packets = await bx.evaluate(() => reviewQA.packets);
+      assert.deepEqual(during.packetSizes.slice(0, 2), [350, 300]);
+      assert.deepEqual(packets.slice(0, 2).flat().sort(), selected);
+      assert.equal(during.held, 1);
+      assert.equal(during.count, '650/650');
+      assert.deepEqual(during.moved, []);
+      await bx.evaluate(change => {
+        if (change) reviewQA.changeHeld();
+        reviewQA.recover();
+      }, changed);
+      await bx.locator('.pena-automation-tickets:not([aria-busy="true"])').waitFor({state:'visible', timeout:5000});
+      await bx.clock.runFor(300);
+      const after = await snapshot();
+      assert.equal(after.moved.length, changed ? 0 : 650, 'Unexpected number of moves for one click');
+      assert.deepEqual(after.locked, []);
+      assert.equal(after.ticketCount, changed ? 650 : 0);
+      if (changed) {
+        assert.equal(after.lastDestination, 'folder:other');
+        await bx.clock.runFor(31000);
+        const audited = new Set(await bx.evaluate(n => reviewQA.packets.slice(n).flat(), packets.length));
+        assert.ok(selected.every(id => audited.has(id)), 'Cancelled selection stayed outside the audit');
+        assert.deepEqual((await snapshot()).moved, []);
+      } else {
+        assert.deepEqual(after.moved.sort(), selected.map(id => ['chat' + (+id + 10000), 'folder:done']));
+      }
+      assert.deepEqual(packets.slice(2).flat().sort(), others, 'Only unrelated tasks should renew while verifying');
+    });
+  }
 
   await scenario('A new destination cannot inherit the previous selection', 'fast', async (bx, snapshot) => {
     await bx.evaluate(() => {reviewQA.pick(930000); reviewQA.pull('2');});

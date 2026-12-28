@@ -280,10 +280,47 @@ for (const mode of ['unchanged', 'stale', 'partial', 'closed', 'timeout', 'again
   assert.equal(timers.size, 0);
 }
 
+{
+  const { open, facts, timers } = fixture();
+  const lead = open(), follower = open();
+  const release = [];
+  let wakes = 0;
+  lead.hooks.resumeAudit = () => wakes++;
+  lead.hooks.verify = ids => new Promise(resolve => release.push(() => resolve(ids.map(facts))));
+  const one = lead.c.verify(['1', '2']);
+  const two = follower.c.verify(['2', '3']);
+  await settle();
+  assert.equal(lead.c.deferAudit('4'), false);
+  assert.equal(lead.c.deferAudit('1'), true);
+  assert.equal(lead.c.deferAudit('2'), true);
+  assert.equal(follower.c.deferAudit('2'), false);
+  release[0]();
+  await one;
+  await settle();
+  assert.equal(wakes, 1, 'One wake per deferred check, independent of the number of IDs');
+  assert.equal(lead.c.deferAudit('1'), false);
+  assert.equal(lead.c.deferAudit('2'), true, 'Overlapping request still needs the same task');
+  release[1]();
+  await two;
+  await settle();
+  assert.equal(wakes, 2);
+  assert.equal(lead.c.deferAudit('2'), false);
+  assert.equal(lead.c.deferAudit('3'), false);
+  const quiet = lead.c.verify(['4']);
+  release[2]();
+  await quiet;
+  await settle();
+  assert.equal(wakes, 2, 'No additional audit when none was due');
+  follower.c.close();
+  lead.c.close();
+  assert.equal(timers.size, 0);
+}
+
 for (const reason of ['timeout', 'owner', 'account', 'offline', 'pull', 'closed', 'hidden']) {
   const { open, facts, advance, timers, channels, messages } = fixture();
   const lead = open(), follower = open();
-  let finish, active, report;
+  let finish, active, report, wakes = 0;
+  lead.hooks.resumeAudit = () => wakes++;
   lead.hooks.verify = (ids, current, progress) => new Promise(resolve => {
     active = current;
     report = progress;
@@ -297,6 +334,9 @@ for (const reason of ['timeout', 'owner', 'account', 'offline', 'pull', 'closed'
     rows: ['1', '2'].map(facts) } });
   [...channels][0].onmessage({ data: { ...request, type: 'cancel', sender: 'other' } });
   assert.ok(active(), 'Other windows cannot cancel the decision');
+  assert.equal(lead.c.deferAudit('1'), true);
+  assert.equal(lead.c.deferAudit('2'), true);
+  assert.equal(lead.c.deferAudit('3'), false);
   switch (reason) {
     case 'timeout':
       for (let i = 0; i < 3; i++) advance(9000);
@@ -331,6 +371,9 @@ for (const reason of ['timeout', 'owner', 'account', 'offline', 'pull', 'closed'
   await pending;
   await settle();
   assert.equal(active(), false, 'Reader stops after ' + reason);
+  assert.equal(lead.c.deferAudit('1'), false, reason);
+  assert.equal(lead.c.deferAudit('2'), false, reason);
+  assert.equal(wakes, ['owner', 'account'].includes(reason) ? 0 : 1, reason);
   finish();
   await settle();
   assert.equal(messages.some(m => m.type === 'verified' && m.rows), false);

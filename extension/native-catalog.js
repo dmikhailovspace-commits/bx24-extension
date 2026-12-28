@@ -1089,6 +1089,11 @@
 					checks.delete(request);
 					clearTimeout(timeout);
 					if(result)resolve(result);else failed(reason);
+					// A timeout, cancellation or failed read must release the same
+					// reservations as a success. Do not re-enter an election here.
+					if(check.auditDeferred && hooks.resumeAudit)queueMicrotask(()=>{
+						if(valid(generation))hooks.resumeAudit();
+					});
 				}
 				function fail(handover) {
 					if(!local && target && checks.get(request)===check) {
@@ -1122,6 +1127,17 @@
 					catch {fail();}
 				} else if(!target || !send({type:'verify',owner:generation,to:target,request,ids:selected}))fail();
 			});
+		}
+		// The reader already owns an explicit verification for these IDs.
+		// A second audit could finish first and supersede the user's decision.
+		function deferAudit(key) {
+			if(!checks.size)return false;
+			for(const check of checks.values()) {
+				if(!check.local || !check.ids.has(key))continue;
+				check.auditDeferred=true;
+				return true;
+			}
+			return false;
 		}
 		async function verify(ids,progress,stillWanted) {
 			if(!selection(ids))throw new Error('Invalid task selection');
@@ -1214,7 +1230,7 @@
 		window.addEventListener('offline',release);
 		document.addEventListener('visibilitychange',visibility);
 		timer=setInterval(elect,3000);
-		return {scope,elect:()=>elect(),valid,own,publish,update,verify,close};
+		return {scope,elect:()=>elect(),valid,own,publish,update,verify,deferAudit,close};
 	}
 
 	return Object.freeze({
