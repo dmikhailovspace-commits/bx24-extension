@@ -86,6 +86,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/native-rest-queue.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/time-search-queue-regression.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/time-search-races-regression.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/time-search-ui-regression.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/time-windows-regression.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/resorting-coordinator-regression.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/resorting-selection-regression.mjs
@@ -132,7 +140,7 @@ jobs:
       - name: Verify elapsed freshness and automatic recovery
         shell: pwsh
         run: |
-          foreach ($suite in @('native-time-control','time-day-report-regression','time-user-calendar-regression','time-project-settings-ui-regression','time-catalog-partitions-regression','time-clock-performance-regression','time-candidate-performance-regression','time-contact-journal-regression','time-contact-cutoff-acceptance','time-contact-ack-acceptance')) {
+          foreach ($suite in @('native-time-control','time-day-report-regression','time-user-calendar-regression','time-project-settings-ui-regression','time-catalog-partitions-regression','time-clock-performance-regression','time-candidate-performance-regression','time-contact-journal-regression','time-contact-cutoff-acceptance','time-contact-ack-acceptance','time-today-preview-regression','time-acceptance-regression','time-contact-project-exception-regression','time-counter-reset-regression','time-startup-preview-regression')) {
             node "tests/$suite.mjs"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -263,6 +271,15 @@ jobs:
           PENA_RULES_SCENARIO='Stable progress during|Bounded warm audit|Independent card queue|Change feed rejects|Grouped edit cannot|Review reuses|Packet limits on' node tests/rules-live-regression.mjs
           node tests/time-user-calendar-regression.mjs
           node tests/native-rest-queue.mjs
+          node tests/time-search-queue-regression.mjs
+          node tests/time-search-races-regression.mjs
+          node tests/time-search-ui-regression.mjs
+          node tests/time-windows-regression.mjs
+          node tests/time-today-preview-regression.mjs
+          node tests/time-acceptance-regression.mjs
+          node tests/time-contact-project-exception-regression.mjs
+          node tests/time-counter-reset-regression.mjs
+          node tests/time-startup-preview-regression.mjs
           node tests/resorting-coordinator-regression.mjs
           node tests/resorting-selection-regression.mjs
           node tests/resorting-modes-regression.mjs

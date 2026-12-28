@@ -1513,8 +1513,9 @@
 			(!options.isCurrent || options.isCurrent());
 		if (!_dialogRestQueue) return run();
 		const interactiveRead = options.interactiveRead === true &&
-			['im.search.user.list', 'user.search', 'sonet_group.get', 'tasks.task.get', 'tasks.task.list'].includes(method);
-		const enqueue = () => _dialogRestQueue.run(method, key, run, { ...options, isCurrent, interactiveRead });
+			['im.search.user.list', 'user.search', 'sonet_group.get', 'tasks.task.get', 'tasks.task.list', 'batch:tasks.task.get'].includes(method);
+		const dispatch = options.onDispatch ? () => { options.onDispatch(); return run(); } : run;
+		const enqueue = () => _dialogRestQueue.run(method, key, dispatch, { ...options, isCurrent, interactiveRead });
 		const request = enqueue();
 		// A new search for the same text or a different day in the same
 		// month can join a queued read whose first caller has gone away.
@@ -5440,7 +5441,7 @@
 		if (!/^\d+$/.test(id) || !_getDialogTimeIdentityScopeKey() || !_getDialogTimeProjectScopeKey()) return false;
 		return _isDialogTimeProjectTask(id) || _getDialogTimeContactExceptionTaskIds({from:dateKey,to:dateKey}).has(id);
 	}
-	function _rememberDialogTimeProjectTask(task) {
+	function _rememberDialogTimeProjectTask(task, order) {
 		const id = String(task?.ID ?? task?.id ?? '');
 		if (!/^\d+$/.test(id) || _dialogTimeCatalogScope !== _getDialogTimeProjectScopeKey() || !_dialogTimeCatalogCursor) return;
 		if (task?.GROUP_ID == null && task?.groupId == null && task?.group?.id == null) return;
@@ -5448,7 +5449,7 @@
 		const included = _matchesDialogTimeProjectTask(task);
 		if (included) _dialogTimeProjectTaskIds.add(id); else _dialogTimeProjectTaskIds.delete(id);
 		if (included !== wasIncluded) {
-			_dialogTimeTaskRevisions.set(id, (_dialogTimeTaskRevisions.get(id) || 0) + 1);
+			_dialogTimeTaskRevisions.set(id, (_dialogTimeTaskRevisions.get(id) || 0) + 1, order);
 			if (!included) _pruneDialogTimeProjectSnapshots();
 			if (included) {
 				const closedTodayReady = _dialogControlNativeWorkspaceTab !== 'time' && document.visibilityState !== 'hidden' &&
@@ -5460,22 +5461,12 @@
 			_queueDialogTimeUiSync();
 		}
 	}
+	// Only the portal report knows about archived tasks and historical
+	// entries. A project picker update cannot revise those totals.
 	function _pruneDialogTimeProjectSnapshots() {
 		const scope = _getDialogTimeProjectScopeKey();
-		for (const [key, record] of Array.from(_dialogTimeCache)) {
-			if (!key.startsWith(`${scope}:`) || !record.data?.items) continue;
-			// A day's own report includes group IDs even for archived tasks
-			// absent from the current task picker.
-			if (record.dayReportVersion != null) continue;
-			const allowed = new Set(_getDialogTimeWorkingTaskIds(record.range || record.data.range));
-			const items=record.data.items.filter(item => allowed.has(String(item.taskId)));
-			const taskFreshness=Object.fromEntries(Object.entries(record.taskFreshness || {}).filter(([id]) => allowed.has(id)));
-			if (items.length === record.data.items.length && Object.keys(taskFreshness).length===Object.keys(record.taskFreshness || {}).length) continue;
-			_dialogTimeRangeRevisions.set(key,(_dialogTimeRangeRevisions.get(key)||0)+1);
-			const checkedTasks=Array.from(allowed).filter(id => taskFreshness[id] && !taskFreshness[id].unavailable && taskFreshness[id].revision===(_dialogTimeTaskRevisions.get(id)||0)).length;
-			const complete=checkedTasks===allowed.size;
-			const data={ ...record.data, ..._PENA_TIME_CONTROL.aggregateElapsedItems(items), totalAvailable:items.length, coverage:{checkedTasks,totalTasks:allowed.size,complete} };
-			_setDialogTimeCacheRecord(key,{...record,data,taskFreshness,hasCompleteSnapshot:complete});
+		for (const [key, record] of _dialogTimeCache) {
+			if (key.startsWith(scope+':') && record.data && !record.data.moduleReport) _dialogTimeCache.delete(key);
 		}
 	}
 	function _migrateDialogTimeProjectSnapshots(previous, next, previousScope, nextScope, { persistPreview = true } = {}) {
@@ -5502,11 +5493,11 @@
 		}
 		if (!persistPreview) return;
 		// Keep this transition across reloads without promoting the old selection
-		// to a complete new snapshot. The reader still validates day/user/items.
+		// to a complete new snapshot. The reader still validates day, user and rows.
 		try {
 			const key = `pena.timeToday.v1.${identity}`;
 			const saved = JSON.parse(localStorage.getItem(key) || 'null');
-			if (saved?.version !== 1 || saved.scope !== previousScope.replace(/:g\d+$/, '')) return;
+			if (saved?.version !== 2 || saved.scope !== previousScope.replace(/:g\d+$/, '')) return;
 			localStorage.setItem(key, JSON.stringify({ ...saved, scope:nextScope.replace(/:g\d+$/, ''),
 				scopeSelectionPending:!expands || saved.scopeSelectionPending === true }));
 		} catch { /* The saved preference and in-memory confirmed snapshot remain usable. */ }
@@ -5647,9 +5638,15 @@
 	}
 	async function _loadDialogTimeProjects() {
 		const scope = _getDialogTimeIdentityScopeKey();
-		if (_dialogTimeProjectListOwner?.scope === scope) return _dialogTimeProjectListOwner.promise;
-		const owner = { scope, promise:null };
-		const current = () => !!scope && scope === _getDialogTimeIdentityScopeKey();
+		if (!scope) return [];
+		const previous = _dialogTimeProjectListOwner;
+		if (previous?.scope === scope) {
+			const age = Date.now() - previous.loadedAt;
+			if (!previous.loadedAt || (age >= 0 && age < 60000)) return previous.promise;
+		}
+		const owner = {scope, promise:null, loadedAt:0};
+		_dialogTimeProjectListOwner = owner;
+		const current = () => _dialogTimeProjectListOwner === owner && scope === _getDialogTimeIdentityScopeKey();
 		owner.promise = (async () => {
 			const projects = new Map();
 			let start = 0;
@@ -5660,13 +5657,18 @@
 				if (!Array.isArray(data)) throw new Error('Битрикс24 не вернул список проектов');
 				const rows = data;
 				for (const row of rows) if (/^[1-9]\d*$/.test(String(row.ID ?? row.id))) projects.set(String(row.ID ?? row.id), {id:String(row.ID ?? row.id), name:String(row.NAME ?? row.name ?? `Проект #${row.ID ?? row.id}`)});
-				if (page.next == null) return [...projects.values()].sort((a,b) => a.name.localeCompare(b.name,'ru'));
-				if (Number(page.next) <= start) throw new Error('Битрикс24 повторил страницу проектов');
+				if (page.next == null) {
+					const list = [...projects.values()].sort((a,b) => a.name.localeCompare(b.name,'ru'));
+					owner.loadedAt = Date.now();
+					return list;
+				}
+				if (!Number.isSafeInteger(Number(page.next)) || Number(page.next) <= start) throw new Error('Битрикс24 повторил страницу проектов');
 				start = Number(page.next);
 			}
 			return [];
-		})().catch(error => { if (_dialogTimeProjectListOwner === owner) _dialogTimeProjectListOwner = null; throw error; });
-		_dialogTimeProjectListOwner = owner;
+		})().finally(() => {
+			if (_dialogTimeProjectListOwner === owner && (!owner.loadedAt || !current())) _dialogTimeProjectListOwner = null;
+		});
 		return owner.promise;
 	}
 	function _openDialogTimeProjectSettings(panel) {
@@ -5751,7 +5753,7 @@
 				for (const id of state.ids) if (!projects.some(project => project.id===id)) projects.push({id,name:`Проект #${id} (сейчас недоступен)`});
 				status.textContent=projects.length ? '' : 'Доступных проектов нет. Можно учитывать задачи без проекта.'; status.hidden=projects.length>0; renderList(); updateSave();
 			}).catch(() => {
-				if (panel._penaTimeProjectSettings !== state) return;
+				if (panel._penaTimeProjectSettings !== state || scope !== _getDialogTimeIdentityScopeKey()) return;
 				status.hidden=false; status.classList.add('--error'); status.textContent='Не удалось загрузить проекты. ';
 				const retry=document.createElement('button'); retry.type='button'; retry.textContent='Повторить'; retry.addEventListener('click',load); status.append(retry);
 			});
@@ -5785,18 +5787,7 @@
 			if (!current() || !taskError || !_PENA_TIME_CONTROL.isElapsedAccessError(error) || /method|метод/i.test(message)) return false;
 			(_isDialogTimeTaskExcluded.proofs ||= new Map()).set(`${identity}:${id}`,{at:Date.now(),revision});
 			_dialogTimeTaskLogEvidence.delete(id);
-			for (const [key,record] of Array.from(_dialogTimeCache)) {
-				if (!record.data || record.data.moduleReport || !record.range || key !== _getDialogTimeCacheKey(record.range)) continue;
-				const allowed = _getDialogTimeWorkingTaskIds(record.range), freshness = {...record.taskFreshness};
-				delete freshness[id];
-				const checkedTasks = allowed.filter(task => freshness[task] && !freshness[task].unavailable && freshness[task].revision === (_dialogTimeTaskRevisions.get(task) || 0)).length;
-				const complete = checkedTasks === allowed.length;
-				const data = {...record.data,..._PENA_TIME_CONTROL.replaceElapsedTasks(record.data,{items:[]},[id]),coverage:{checkedTasks,totalTasks:allowed.length,complete}};
-				const recovered = complete && (!record.error || record.errorCode === 'TIME_TASKS_UNAVAILABLE');
-				_setDialogTimeCacheRecord(key,{...record,data,taskFreshness:freshness,hasCompleteSnapshot:complete,
-					...(recovered ? {error:'',errorCode:'',failedAt:0,status:record.status === 'loading' ? 'loading' : 'ready'} : {})});
-				if (key !== options.key) _dialogTimeRangeRevisions.set(key,(_dialogTimeRangeRevisions.get(key)||0)+1);
-			}
+			// Denied entry details never invalidate a total from the portal.
 			return true;
 		}
 	}
@@ -10873,7 +10864,8 @@ function _rememberTaskMetaForDialogControlItem(item, meta) {
 		const id = String(taskId || '').trim();
 		if (!/^\d+$/.test(id)) return null;
 		const task = _extractTaskRecordFromData(data);
-		if (options.projectScope == null || options.projectScope === _getDialogTimeProjectScopeKey()) _rememberDialogTimeProjectTask(task);
+		if (String(task?.ID ?? task?.id ?? id) !== id) return null;
+		if (options.projectScope == null || options.projectScope === _getDialogTimeProjectScopeKey()) _rememberDialogTimeProjectTask(task,options.order);
 		const taskChatDialogId = _rememberDialogTimeTaskChat(id, task?.CHAT_ID ?? task?.chatId ?? task?.chat?.id) ||
 			_getDialogTimeTaskChatDialogId(id);
 		const enabled = _readDialogTaskTimeTrackingFlag(task);
@@ -10926,37 +10918,85 @@ function _rememberTaskMetaForDialogControlItem(item, meta) {
 			(typeof options.isCurrent !== 'function' || options.isCurrent());
 		if (!isCurrent()) return Promise.resolve(null);
 		const fresh = _getFreshDialogTimeTaskEligibility(id);
-		if (fresh != null && options.force !== true) return Promise.resolve(fresh);
+		if (fresh != null && !options.needTask && !options.force) return Promise.resolve(fresh);
 		const running = _dialogTimeTaskEligibilityInFlight.get(id);
-		if (running?.identityScope === scope && running?.projectScope === projectScope) return running.then(value => isCurrent() ? value : null);
+		// The tracking flag belongs to the task. Two search terms can need
+		// the same read even after the first input has been superseded.
+		const resultForCaller = (owner, value) => {
+			if (!isCurrent()) return null;
+			if (options.onTask && owner.taskData) options.onTask(_extractTaskRecordFromData(owner.taskData));
+			return value;
+		};
+		if (running?.identityScope === scope && running?.projectScope === projectScope) {
+			running.join(isCurrent, options.interactiveRead, options.force);
+			return running.then(value => resultForCaller(running,value));
+		}
+		const readers = new Set([isCurrent]);
+		const needed = () => {
+			for (const reader of readers) if (reader()) return true;
+			return false;
+		};
+		let promote, order, newerTask, confirmation = options.force === true;
+		const readOptions = {isCurrent:needed, interactiveRead:options.interactiveRead, onQueued:fn => { promote=fn; }};
+		const params = {taskId:id, select:['ID','TITLE','CHAT_ID','GROUP_ID','ALLOW_TIME_TRACKING']};
 		const request = (async () => {
 			// A qualified contact can invalidate a GET already joined by Add/Start.
 			// Replace that stale read once inside its shared owner, never per waiter.
 			for (let attempt = 0; attempt < 2; attempt++) {
-				if (!isCurrent()) return null;
-				const revision = _dialogTimeTaskRevisions.get(id) || 0;
-				const data = await _callBxRestMethod('tasks.task.get', {
-					taskId: id,
-					select: ['ID', 'TITLE', 'CHAT_ID', 'GROUP_ID', 'ALLOW_TIME_TRACKING']
-				}, options);
-				if (!isCurrent()) return null;
-				if (revision !== (_dialogTimeTaskRevisions.get(id) || 0)) continue;
-				const enabled = _rememberDialogTimeTaskEligibility(id, data, {projectScope});
+				if (!needed()) return null;
+				// A title search can discover project membership while this
+				// GET is still queued. Only a change after dispatch invalidates it.
+				let revision = _dialogTimeTaskRevisions.get(id) || 0;
+				let confirming = confirmation;
+				readOptions.onDispatch = () => {
+					revision = _dialogTimeTaskRevisions.get(id) || 0;
+					confirming = confirmation;
+					order = _dialogTimeTaskRevisions.issue?.();
+					newerTask = null;
+				};
+				readOptions.onDispatch();
+				let data = !attempt && options.batchRead
+					? await options.batchRead(params,readOptions)
+					: await _callBxRestMethod('tasks.task.get',params,readOptions);
+				if (!needed()) return null;
+				// A read sent before Add or Start was clicked can still
+				// serve a search. It cannot confirm the pending write.
+				if ((confirmation && !confirming) || revision !== (_dialogTimeTaskRevisions.get(id) || 0)) continue;
+				if (newerTask) {
+					// A second field already has a newer explicit answer. A
+					// pending edit still requires its own current card check.
+					if (confirmation) continue;
+					data = {task:newerTask};
+				}
+				_dialogTimeTaskRevisions.note?.(id,order);
+				const enabled = _rememberDialogTimeTaskEligibility(id, data, {projectScope,order});
+				request.taskData = data;
 				return enabled == null ? null : enabled === true;
 			}
 			return null;
 		})()
-			// Network/permission transport errors are not an explicit ALLOW_TIME_TRACKING=N.
-			// Keep already collected work and retry instead of deleting it.
+			// A transport failure does not revoke permission.
 			.catch(() => null)
 			.finally(() => {
 				if (_dialogTimeTaskEligibilityInFlight.get(id) === request) _dialogTimeTaskEligibilityInFlight.delete(id);
-				if (isCurrent()) _queueDialogTimeUiSync();
+				if (needed()) _queueDialogTimeUiSync();
+				readers.clear();
 			});
 		request.identityScope = scope;
 		request.projectScope = projectScope;
+		request.observe = (row, issued) => {
+			if (issued > order) { newerTask = row; order = issued; }
+		};
+		request.join = (reader, interactive, force) => {
+			readers.add(reader);
+			if (force) confirmation = true;
+			if (interactive && !readOptions.interactiveRead) {
+				readOptions.interactiveRead = true;
+				promote?.();
+			}
+		};
 		_dialogTimeTaskEligibilityInFlight.set(id, request);
-		return request;
+		return options.isCurrent || options.onTask ? request.then(value => resultForCaller(request,value)) : request;
 	}
 
 	async function _resolveTaskTitleForDialogControlItem(item) {
@@ -11436,7 +11476,19 @@ let _dialogControlTitleLastSyncAt = 0;
 	// A daily rollup also covers tasks which did not yet exist in the local catalog.
 	const _dialogTimeTaskRevisions = new class extends Map {
 		version = 0;
-		set(id, revision) { this.version++; return super.set(id, revision); }
+		// Track only pages that are awaiting a response. No copy of a
+		// large project's revision map is needed on each keystroke.
+		sequence = 0;
+		pages = new Map();
+		issue() { return ++this.sequence; }
+		note(id, order = Infinity) {
+			for (const [page, started] of this.pages) if (started < order) page.add(id);
+		}
+		set(id, revision, order) {
+			this.version++;
+			this.note(id, order);
+			return super.set(id, revision);
+		}
 	}();
 	const _dialogTimeTaskLogEvidence = new Map();
 	const _dialogTimeTaskChangedAt = new Map();
@@ -11499,6 +11551,7 @@ let _dialogControlTitleLastSyncAt = 0;
 	let _dialogTimeManualSearchLoading = false;
 	let _dialogTimeManualSearchTimer = null;
 	let _dialogTimeManualSearchToken = 0;
+	let _dialogTimeManualSearchScope = null;
 	let _dialogTimeManualActiveIndex = -1;
 	const _dialogTimeTrackerSearch = { scope:'', query:'', selectedTask:null, results:[], loading:false, error:'', activeIndex:-1, token:0, timer:null };
 	let _dialogTimeTrackedExpanded = true;
@@ -19897,7 +19950,7 @@ if (_presetChannel) {
 	}
 
 	function _hasDialogTimeVerifiedData(record) {
-		return !!record?.data && record.hasVerifiedData === true;
+		return record?.data?.moduleReport === true && record.hasVerifiedData === true;
 	}
 
 	function _formatDialogTimeDate(dateKey) {
@@ -20741,6 +20794,8 @@ if (_presetChannel) {
 		_dialogTimeTitleLoadPromise = (async () => {
 			for (let offset = 0; offset < missing.length && isCurrent(); offset += 50) {
 				const ids = missing.slice(offset, offset + 50);
+				const revisions = ids.map(id => _dialogTimeTaskRevisions.get(id));
+				const checked = ids.map(id => _dialogTimeTaskEligibilityCheckedAt.get(id));
 				let pages = [];
 				try {
 					pages = await _callBxRestPagesFast(ids.map(taskId => ({ method:'tasks.task.get', params:{
@@ -20753,6 +20808,7 @@ if (_presetChannel) {
 				}
 				if (!isCurrent()) break;
 				ids.forEach((id, index) => {
+					if (revisions[index] !== _dialogTimeTaskRevisions.get(id) || checked[index] !== _dialogTimeTaskEligibilityCheckedAt.get(id)) return;
 					_dialogTimeTaskTitleAttempted.set(id, Date.now());
 					if (pages[index]?.data != null) _rememberDialogTimeTaskEligibility(id, pages[index].data, {projectScope:scope});
 				});
@@ -20836,13 +20892,6 @@ if (_presetChannel) {
 			});
 		}
 		return Array.from(map.values()).filter(task => writableIds.has(task.taskId)).sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0) || (b.trackedSeconds || 0) - (a.trackedSeconds || 0));
-	}
-
-	function _filterDialogTimeDataByEligibility(data) {
-		// Eligibility gates new work, not entries already confirmed by Bitrix.
-		if (!data || data.moduleReport) return data;
-		const items = (data.items || []).filter(item => !_isDialogTimeTaskExcluded(item.taskId));
-		return items.length === (data.items || []).length ? data : {...data,..._PENA_TIME_CONTROL.aggregateElapsedItems(items)};
 	}
 
 	function _readDialogTimeManualDraft() {
@@ -21031,13 +21080,27 @@ if (_presetChannel) {
 	}
 
 	function _getDialogTimeTaskSearchState(target = 'manual') {
+		const scope = _getDialogTimeProjectScopeKey();
 		if (target === 'tracker') {
-			const scope = _getDialogTimeProjectScopeKey();
 			if (_dialogTimeTrackerSearch.scope !== scope) {
 				if (_dialogTimeTrackerSearch.timer) clearTimeout(_dialogTimeTrackerSearch.timer);
 				Object.assign(_dialogTimeTrackerSearch, { scope, query:'', selectedTask:null, results:[], loading:false, error:'', activeIndex:-1, token:_dialogTimeTrackerSearch.token + 1, timer:null });
 			}
 			return _dialogTimeTrackerSearch;
+		}
+		if (_dialogTimeManualSearchScope !== scope) {
+			if (_dialogTimeManualSearchScope !== null) {
+				clearTimeout(_dialogTimeManualSearchTimer);
+				_dialogTimeManualSearchTimer = null;
+				_dialogTimeManualSearchToken++;
+				_dialogTimeManualSearchQuery = '';
+				_dialogTimeManualSelectedTask = null;
+				_dialogTimeManualSearchResults = [];
+				_dialogTimeManualSearchLoading = false;
+				_dialogTimeManualActiveIndex = -1;
+				_dialogTimeManualError = '';
+			}
+			_dialogTimeManualSearchScope = scope;
 		}
 		return {
 			get query(){ return _dialogTimeManualSearchQuery; }, set query(value){ _dialogTimeManualSearchQuery=value; },
@@ -21067,10 +21130,12 @@ if (_presetChannel) {
 		const optionIdPrefix = target === 'manual' ? 'pena-time-task-option-' : 'pena-time-tracker-task-option-';
 		const results = panel.querySelector(`.pena-native-time-${target}-results`);
 		const selected = panel.querySelector(`.pena-native-time-${target}-selected`);
-		if (input && document.activeElement !== input && input.value !== state.query) {
-			input.value = state.query;
+		if (input) {
+			const scope = _getDialogTimeProjectScopeKey();
+			if ((input._penaTimeScope !== scope || document.activeElement !== input) && input.value !== state.query) input.value = state.query;
+			input._penaTimeScope = scope;
+			input.hidden = !!state.selectedTask;
 		}
-		if (input) input.hidden = !!state.selectedTask;
 		if (selected) {
 			selected.hidden = !state.selectedTask;
 			const title = selected.querySelector('span');
@@ -21079,15 +21144,27 @@ if (_presetChannel) {
 			_setDialogTimeFullTaskTitle(selected, fullTitle, 'Сменить задачу');
 		}
 		if (!results) return;
+		// Another field or a write-time check can disqualify an option
+		// after this search has finished. Never keep a stale clickable row.
+		if (state.results.length) {
+			const active = state.results[state.activeIndex];
+			const valid = state.results.filter(task => task.dialogId && _getFreshDialogTimeTaskEligibility(task.taskId) === true &&
+				!_isDialogTimeTaskExcluded(task.taskId));
+			if (valid.length !== state.results.length) {
+				state.results = valid;
+				state.activeIndex = valid.indexOf(active);
+			}
+		}
 		if (state.results.length && (state.activeIndex < 0 || state.activeIndex >= state.results.length)) state.activeIndex = 0;
 		const renderKey = JSON.stringify([state.query,state.selectedTask?.taskId,state.selectedTask?.title,state.loading,state.error,state.activeIndex,_dialogTimeActionInFlight,state.results.map(task => [task.taskId,task.title])]);
 		if (results.dataset.penaRenderKey === renderKey) return;
 		results.dataset.penaRenderKey = renderKey;
+		panel._penaTimeReleaseTitles?.(results);
+		input?.removeAttribute('aria-activedescendant');
 		results.replaceChildren();
 		if (state.selectedTask || !state.query.trim()) {
 			results.hidden = true;
 			input?.setAttribute('aria-expanded', 'false');
-			input?.removeAttribute('aria-activedescendant');
 			return;
 		}
 		results.hidden = false;
@@ -21157,10 +21234,12 @@ if (_presetChannel) {
 		const add = (taskId, title, dialogId = '') => {
 			const id = String(taskId || '').trim();
 			const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
-			if (!writableIds.has(id) || !/^\d+$/.test(id) || !cleanTitle || !_getDialogTimeTaskEligibilityForDisplay(id)) return;
+			if (!writableIds.has(id) || !/^\d+$/.test(id) || !cleanTitle || _getFreshDialogTimeTaskEligibility(id) !== true ||
+				_isDialogTimeTaskExcluded(id)) return;
 			const haystack = `${cleanTitle} ${id}`.toLocaleLowerCase('ru');
 			if (!haystack.includes(normalizedQuery)) return;
-			byId.set(id, { taskId: id, title: cleanTitle, dialogId: normId(dialogId || '') });
+			const linked = normId(dialogId || _dialogTimeTaskChatDialogIds.get(id) || '');
+			if (linked) byId.set(id, { taskId: id, title: cleanTitle, dialogId: linked });
 		};
 		_getDialogRecentUniqueMeta().forEach(meta => {
 			if (meta?.isTask !== true) return;
@@ -21187,6 +21266,33 @@ if (_presetChannel) {
 		return 'Поиск недоступен. Повторите';
 	}
 
+	// One page of unresolved tracking flags can share a single Bitrix
+	// batch. Cached flags and lookups already in flight never enter it.
+	function _createDialogTimeSearchBatch() {
+		const jobs = [];
+		let flight;
+		return (params, options) => {
+			const index = jobs.push({params, options}) - 1;
+			flight ||= Promise.resolve().then(async () => {
+				if (jobs.length === 1) return [await _callBxRestPage('tasks.task.get', jobs[0].params, jobs[0].options)];
+				const requests = jobs.map(job => ({method:'tasks.task.get', params:job.params}));
+				const isCurrent = () => jobs.some(job => job.options.isCurrent());
+				try {
+					return await _callBxRestPagesFast(requests, 12000, {isCurrent, interactiveRead:true});
+				} catch (error) {
+					// Successful siblings remain usable. A timeout must not
+					// fan out into duplicate individual requests.
+					return error.partialPages || [];
+				}
+			});
+			return flight.then(pages => {
+				const data = pages[index]?.data;
+				const row = _extractTaskRecordFromData(data);
+				if (String(row?.ID ?? row?.id ?? '') !== params.taskId) throw new Error('Нет ответа по задаче');
+				return data;
+			});
+		};
+	}
 	async function _searchDialogTimeEligibleTasks(query, token = null, target = 'manual') {
 		const state = _getDialogTimeTaskSearchState(target);
 		if (token == null) token = ++state.token;
@@ -21208,62 +21314,100 @@ if (_presetChannel) {
 		_renderDialogTimeManualSearch(undefined, target);
 		try {
 			const byId = new Map(localResults.map(task => [task.taskId, task]));
-			const unknown = [];
-			let orderIndex = 0;
+			const unknown = new Map(), checked = new Set();
+			let orderIndex = 0, incomplete = false;
 			const normalizedLower = normalizedQuery.toLocaleLowerCase('ru');
+			const rank = task => {
+				const title = String(task.title || '').toLocaleLowerCase('ru');
+				if (String(task.taskId) === normalizedQuery) return 0;
+				if (title === normalizedLower) return 1;
+				return title.startsWith(normalizedLower) ? 2 : 3;
+			};
+			const compare = (a,b) => rank(a) - rank(b) || (a.orderIndex || 0) - (b.orderIndex || 0) ||
+				a.title.localeCompare(b.title,'ru');
 			const currentQuery = () => String(state.query || '').replace(/\s+/g, ' ').trim();
 			const publishResults = () => {
 				if (!isCurrent() || normalizedQuery !== currentQuery()) return [];
+				for (const [id, task] of byId) {
+					if (!task.dialogId || _getFreshDialogTimeTaskEligibility(id) !== true || _isDialogTimeTaskExcluded(id)) byId.delete(id);
+				}
 				state.results = Array.from(byId.values())
-					.sort((a, b) => {
-						const rank = task => {
-							const title = String(task.title || '').toLocaleLowerCase('ru');
-							if (String(task.taskId) === normalizedQuery) return 0;
-							if (title === normalizedLower) return 1;
-							if (title.startsWith(normalizedLower)) return 2;
-							return 3;
-						};
-						return rank(a) - rank(b) || (a.orderIndex || 0) - (b.orderIndex || 0) || a.title.localeCompare(b.title, 'ru');
-					})
+					.sort(compare)
 					.slice(0, 50)
 					.map(({ orderIndex: _orderIndex, ...task }) => task);
 				lastPublishedResults = state.results;
 				_renderDialogTimeManualSearch(undefined, target);
 				return state.results;
 			};
-			const collectTask = task => {
+			const collectTask = (task, {detail = false, issued} = {}) => {
 				const taskId = String(task?.ID ?? task?.id ?? '').trim();
 				const title = String(task?.TITLE ?? task?.title ?? '').replace(/\s+/g, ' ').trim();
-				if (!/^\d+$/.test(taskId) || !title || !_matchesDialogTimeProjectTask(task)) return;
-				_rememberDialogTimeProjectTask(task);
+				if (!/^\d+$/.test(taskId) || !title) return;
+				if (!_matchesDialogTimeProjectTask(task) || _isDialogTimeTaskExcluded(taskId)) {
+					byId.delete(taskId);
+					unknown.delete(taskId);
+					return;
+				}
+				_rememberDialogTimeProjectTask(task,issued);
 				if (taskId !== normalizedQuery && !title.toLocaleLowerCase('ru').includes(normalizedLower)) return;
 				const rawChatId = String(task?.CHAT_ID ?? task?.chatId ?? '').trim();
-				const dialogId = normId(rawChatId && !/^chat/i.test(rawChatId) ? `chat${rawChatId}` : rawChatId);
-				_rememberDialogTimeTaskChat(taskId, dialogId);
+				const dialogId = _rememberDialogTimeTaskChat(taskId,rawChatId) || _dialogTimeTaskChatDialogIds.get(taskId);
 				const candidate = { taskId, title, dialogId, orderIndex: orderIndex++ };
 				if (!isCurrent()) return;
 				const enabled = _readDialogTaskTimeTrackingFlag(task);
 				_dialogTimeTaskTitles.set(taskId, title);
-				if (enabled === false) {
-					_setDialogTimeTaskEligibility(taskId, false);
-					byId.delete(taskId);
+				if (enabled != null && !detail) {
+					_dialogTimeTaskRevisions.note(taskId,issued);
+					const running = _dialogTimeTaskEligibilityInFlight.get(taskId);
+					if (running?.projectScope === scope) running.observe(task,issued);
+					_setDialogTimeTaskEligibility(taskId,enabled);
+				}
+				if (detail || enabled === false || (enabled === true && dialogId)) {
+					unknown.delete(taskId);
+					checked.add(taskId);
+					if (enabled === true && dialogId) byId.set(taskId, candidate);
+					else byId.delete(taskId);
 					return;
 				}
-				if (enabled === true) {
-					_setDialogTimeTaskEligibility(taskId, true);
-					byId.set(taskId, candidate);
-					return;
+				if (!checked.has(taskId) && !unknown.has(taskId)) unknown.set(taskId,candidate);
+			};
+			const verifyPage = async () => {
+				if (!unknown.size) return;
+				const pending = [...unknown.values()].sort(compare);
+				unknown.clear();
+				const batchSize = pending.length > 1 && _bxRestBatchClient() ? 50 : 2;
+				while (pending.length && isCurrent()) {
+					const last = byId.size >= 50 && [...byId.values()].sort(compare)[49];
+					if (last && compare(pending[0],last) >= 0) break;
+					const group = pending.splice(0, Math.min(batchSize, last ? 50 : 50 - byId.size));
+					const batchRead = group.length > 1 && batchSize > 2 ? _createDialogTimeSearchBatch() : null;
+					const details = new Map();
+					const results = await Promise.all(group.map(({taskId,dialogId}) =>
+						_ensureDialogTimeTaskEligibility(taskId, {isCurrent, interactiveRead:true, batchRead,
+							needTask:!dialogId, onTask:row => details.set(taskId,row)})));
+					if (!isCurrent()) return;
+					group.forEach((candidate,index) => {
+						const id = candidate.taskId;
+						checked.add(id);
+						const row = details.get(id);
+						const dialogId = _dialogTimeTaskChatDialogIds.get(id) || candidate.dialogId;
+						if (results[index] === true && dialogId && (!row || _matchesDialogTimeProjectTask(row))) {
+							byId.set(id,{...candidate,dialogId});
+						} else {
+							byId.delete(id);
+							if (results[index] == null) incomplete = true;
+						}
+					});
+					publishResults();
 				}
-				unknown.push({ index: candidate.orderIndex, candidate });
 			};
 			if (/^\d+$/.test(normalizedQuery)) {
 				try {
-					const exactData = await _callBxRestMethod('tasks.task.get', {
-						taskId: normalizedQuery,
-						select: ['ID', 'TITLE', 'CHAT_ID', 'GROUP_ID', 'ALLOW_TIME_TRACKING']
-					}, { isCurrent, interactiveRead: true });
+					let exact;
+					await _ensureDialogTimeTaskEligibility(normalizedQuery, {isCurrent, interactiveRead:true, needTask:true,
+						onTask:row => { exact = row; }});
 					if (!isCurrent()) return [];
-					collectTask(_extractTaskRecordFromData(exactData));
+					if (String(exact?.ID ?? exact?.id) === normalizedQuery) collectTask(exact,{detail:true});
 					publishResults();
 				} catch {}
 			}
@@ -21272,16 +21416,39 @@ if (_presetChannel) {
 			for (let pageIndex = 0; pageIndex < 40 && !seenStarts.has(start); pageIndex += 1) {
 				if (!isCurrent()) return [];
 				seenStarts.add(start);
-				const page = await _callBxRestReadPage('tasks.task.list', {
-					filter: { ..._getDialogTimeProjectFilter(), TITLE: `%${normalizedQuery}%` },
-					select: ['ID', 'TITLE', 'CHAT_ID', 'GROUP_ID', 'ALLOW_TIME_TRACKING', 'ACTIVITY_DATE'],
-					order: { ACTIVITY_DATE: 'desc' },
-					start
-				}, { timeoutMs: 12000, attempts: 2, isCurrent, interactiveRead: true });
+				const invalidated = new Set(), issued = _dialogTimeTaskRevisions.issue();
+				_dialogTimeTaskRevisions.pages.set(invalidated,issued);
+				let page;
+				try {
+					page = await _callBxRestReadPage('tasks.task.list', {
+						filter: { ..._getDialogTimeProjectFilter(), TITLE: `%${normalizedQuery}%` },
+						select: ['ID', 'TITLE', 'CHAT_ID', 'GROUP_ID', 'ALLOW_TIME_TRACKING', 'ACTIVITY_DATE'],
+						order: { ACTIVITY_DATE: 'desc' },
+						start
+					}, { timeoutMs: 12000, attempts: 2, isCurrent, interactiveRead: true });
+				} finally {
+					_dialogTimeTaskRevisions.pages.delete(invalidated);
+				}
 				if (!isCurrent() || normalizedQuery !== currentQuery()) return [];
 				const batch = _extractDialogTaskCatalogRows(page?.data);
-				batch.forEach(collectTask);
+				for (const task of batch) {
+					const id = String(task?.ID ?? task?.id ?? '');
+					if (invalidated.has(id)) {
+						byId.delete(id);
+						continue;
+					}
+					collectTask(task,{issued});
+				}
+				if (invalidated.size) {
+					// A current detail response may still match this query even
+					// when its older list row had to be discarded.
+					for (const task of _getDialogTimeLocalTaskSearchResults(normalizedQuery)) {
+						if (invalidated.has(task.taskId)) byId.set(task.taskId,task);
+					}
+				}
 				publishResults();
+				await verifyPage();
+				if (!isCurrent()) return [];
 				if (byId.size >= 50) break;
 				const root = page?.data?.result || page?.data || {};
 				const explicitNext = Number(page?.next);
@@ -21295,17 +21462,8 @@ if (_presetChannel) {
 				if (!batch.length || explicitEnd || (!hasMore && batch.length < 50)) break;
 				start += 50;
 			}
-			let cursor = 0;
-			const verified = [];
-			const workers = Array.from({ length: Math.min(2, unknown.length) }, async () => {
-				while (cursor < unknown.length && isCurrent()) {
-					const entry = unknown[cursor++];
-					if (await _ensureDialogTimeTaskEligibility(entry.candidate.taskId, { isCurrent, interactiveRead: true }) === true) verified.push(entry);
-				}
-			});
-			await Promise.allSettled(workers);
 			if (!isCurrent() || normalizedQuery !== currentQuery()) return [];
-			verified.sort((a, b) => a.index - b.index).forEach(entry => byId.set(entry.candidate.taskId, entry.candidate));
+			if (incomplete && !byId.size) state.error = 'Поиск недоступен. Повторите';
 			return publishResults();
 		} catch (error) {
 			const currentQuery = String(state.query || '').replace(/\s+/g, ' ').trim();
@@ -21314,8 +21472,10 @@ if (_presetChannel) {
 			state.error = lastPublishedResults.length ? '' : _getDialogTimeTaskSearchError(error);
 			return lastPublishedResults;
 		} finally {
-			if (isCurrent()) {
+			if (token === state.token) {
 				state.loading = false;
+				// The mounted messenger can change user while waiting. A
+				// cancelled query must not leave either field permanently busy.
 				_renderDialogTimeManualSearch(undefined, target);
 				_queueDialogTimeUiSync();
 			}
@@ -21338,7 +21498,12 @@ if (_presetChannel) {
 		if (state.timer) clearTimeout(state.timer);
 		state.timer = setTimeout(() => {
 			state.timer = null;
-			if (scope !== _getDialogTimeIdentityScopeKey() || token !== state.token) return;
+			if (token !== state.token) return;
+			if (scope !== _getDialogTimeIdentityScopeKey() || _dialogControlNativeWorkspaceTab !== 'time') {
+				state.loading = false;
+				_renderDialogTimeManualSearch(undefined,target);
+				return;
+			}
 			_searchDialogTimeEligibleTasks(scheduledQuery, token, target).catch(() => {});
 		}, 240);
 		_renderDialogTimeManualSearch(undefined, target);
@@ -22032,20 +22197,8 @@ if (_presetChannel) {
 			(_receiveDialogTimeElapsedMutation.deleted ||= new Set()).add(`${identity}:${id}`);
 			_dialogTimeProjectTaskIds.delete(id);
 			_setDialogTimeTaskEligibility(id, false);
-			// A confirmed deletion removes its journal immediately and fences older
-			// reads. It never creates a work contact or an elapsed write.
-			for (const [key, record] of Array.from(_dialogTimeCache)) {
-				if (!key.startsWith(`${identity}:`) || !record.data || record.data.moduleReport) continue;
-				const taskFreshness = {...record.taskFreshness}; delete taskFreshness[id];
-				const allowed = _getDialogTimeWorkingTaskIds(record.range || record.data.range);
-				const checkedTasks = allowed.filter(taskId => taskFreshness[taskId] && !taskFreshness[taskId].unavailable && taskFreshness[taskId].revision === (_dialogTimeTaskRevisions.get(taskId)||0)).length;
-				const complete = checkedTasks === allowed.length;
-				const data = {...record.data,..._PENA_TIME_CONTROL.replaceElapsedTasks(record.data, null, [id]),coverage:{checkedTasks,totalTasks:allowed.length,complete}};
-				data.totalAvailable=data.entryCount;
-				_dialogTimeRangeRevisions.set(key,(_dialogTimeRangeRevisions.get(key)||0)+1);
-				_setDialogTimeCacheRecord(key,{...record,data,taskFreshness,hasCompleteSnapshot:complete});
-			}
-			_pruneDialogTimeProjectSnapshots();
+			// The revision above invalidates outstanding reads. The module
+			// decides whether the deleted task still has reportable time.
 		} else if (!known) _dialogTimeProjectCatalogDirty = true;
 		_queueDialogTimeUiSync();
 		// The closed toolbar can have a verified report without a task picker.
@@ -22263,6 +22416,19 @@ if (_presetChannel) {
 		}, true);
 		window.addEventListener('storage', event => {
 			if (!event.key) return;
+			if (event.key.startsWith('pena.timeToday.v1.') && event.newValue) {
+				if (event.key !== 'pena.timeToday.v1.' + _getDialogTimeIdentityScopeKey()) return;
+				const today = _getDialogTimeRange('today');
+				const snapshot = _getDialogTimeRecord(today);
+				if (snapshot?.requestedAt && snapshot.status === 'ready' && !_getDialogDayRead(today) &&
+					_conflictingDialogDayReport(today,snapshot.requestedAt,snapshot.data,event.newValue,snapshot.updatedAt)) {
+					// The previous request may have finished during the other
+					// tab's 250 ms write delay. A quiet refresh also covers that case.
+					snapshot.updatedAt = 0;
+					_scheduleDialogTimeElapsedRefresh();
+				}
+				return;
+			}
 			if (event.key === _getDialogTimeProjectStorageKey()) {
 				const previous = _readDialogTimeProjectPreference();
 				const previousScope = _getDialogTimeProjectScopeKey();
@@ -22328,11 +22494,14 @@ if (_presetChannel) {
 					if (!activeFrame && document.visibilityState!=='hidden' && !document.hidden) return;
 					const command = String(args[0]?.command || args[0] || '');
 					if (!/task.*(?:add|update|delete|remove)|(?:add|update|delete|remove).*task|elapsed/i.test(command)) return;
+					// Comment and checklist IDs are not task IDs. Their events
+					// must not invalidate a transfer or a confirmed time report.
+					if (!/elapsed/i.test(command) && /comment|check[_-]?list/i.test(command)) return;
 					const payload = args[0]?.params || args[1] || {};
 					const task = payload.task || payload.TASK || payload;
 					const after = payload.FIELDS_AFTER || payload.fieldsAfter;
 					const before = payload.FIELDS_BEFORE || payload.fieldsBefore;
-					const explicitTaskId = task.taskId ?? task.TASK_ID ?? payload.taskId ?? payload.TASK_ID ?? after?.TASK_ID ?? after?.taskId;
+					const explicitTaskId = task.taskId ?? task.TASK_ID ?? payload.taskId ?? payload.TASK_ID ?? after?.TASK_ID ?? after?.taskId ?? before?.TASK_ID ?? before?.taskId;
 					const id = String(explicitTaskId ?? (/elapsed/i.test(command) ? '' : task.ID ?? task.id ?? after?.ID ?? after?.id ?? before?.ID ?? before?.id ?? ''));
 					if (!/^\d+$/.test(id)) return;
 					if (/elapsed|delete|remove/i.test(command)) {
@@ -22350,12 +22519,17 @@ if (_presetChannel) {
 					const changedFields = after || task;
 					if (typeof changedTitle === 'string' && Object.keys(changedFields).every(key =>
 						['id','taskid','title','changedby','changeddate'].includes(key.replace(/_/g,'').toLowerCase()))) return;
-					if (!_isDialogTimeProjectTask(id)) _dialogTimeProjectCatalogDirty=true;
-					if (_dialogControlNativeWorkspaceTab !== 'time' && !_dialogTimePendingActivities.has('task:' + id) && !_isDialogTimeProjectTask(id)) return;
+					const inCatalog = _isDialogTimeProjectTask(id);
+					if (!inCatalog) _dialogTimeProjectCatalogDirty = true;
+					// The toolbar reads the report long before the picker is
+					// opened. A reported task can also be absent from the picker.
+					const today = _dialogControlNativeWorkspaceTab !== 'time' && _dialogTimeCache.size && _getDialogTimeRecord(_getDialogTimeRange('today'));
+					if (_dialogControlNativeWorkspaceTab !== 'time' && !inCatalog && !_dialogTimePendingActivities.has('task:' + id) &&
+						!(today?.hasCompleteSnapshot && today.dayReportVersion != null && today.data?.moduleReport &&
+							today.data.tasks.some(row => row.taskId === id))) return;
 					_dialogTimeTaskRevisions.set(id, (_dialogTimeTaskRevisions.get(id) || 0) + 1);
 					_dialogTimeTaskEligibilityCheckedAt.delete(id);
-					if (_dialogControlNativeWorkspaceTab !== 'time' && document.visibilityState !== 'hidden' &&
-						_getDialogTimeRecord(_getDialogTimeRange('today'))?.hasCompleteSnapshot) _scheduleDialogTimeElapsedRefresh();
+					if (today?.hasCompleteSnapshot && document.visibilityState !== 'hidden') _scheduleDialogTimeElapsedRefresh();
 					// Every cached task receives portal-wide Pull updates, including changes
 					// made by other users. A closed panel only needs invalidation: contact
 					// qualification always makes its own fresh eligibility request.
@@ -22533,49 +22707,96 @@ if (_presetChannel) {
 		const scope = _getDialogTimeProjectScopeKey();
 		if (!scope) return;
 		const fingerprint = scope.replace(/:g\d+$/, '');
-		const storageKey = `pena.timeToday.v1.${_getDialogTimeIdentityScopeKey()}`;
-		const readKey = `${scope}:${today.from}`;
+		const identity = _getDialogTimeIdentityScopeKey();
+		if (!identity) return;
+		const storageKey = `pena.timeToday.v1.${identity}`;
+		const readKey = _getDialogTimeCacheKey(today);
+		const readSaved = () => {
+			const raw = localStorage.getItem(storageKey);
+			if (!raw || raw.length > 524288) return null;
+			try { return JSON.parse(raw); } catch { return null; }
+		};
 		if (_dialogTimeTodayPreviewReadKey !== readKey) {
 			_dialogTimeTodayPreviewReadKey = readKey;
 			try {
-				const raw = localStorage.getItem(storageKey);
-				const saved = raw && raw.length <= 524288 ? JSON.parse(raw) : null;
+				// A request can settle before the toolbar mounts. Never
+				// replace its result, error or pending state with storage.
+				const saved = !_getDialogTimeRecord(today) && readSaved();
 				const zone = _getDialogTimeCalendarZone(), zoneKey = zone.timeZone || `offset:${zone.utcOffsetMinutes}`;
 				const savedToday = _PENA_TIME_CONTROL.calendarDateKey(_getDialogTimeCalendarNow(), zone);
-				if (saved?.version === 1 && saved.calendar === 'user-v1' && saved.zone === zoneKey && Number.isFinite(saved.offset) && saved.offset === _PENA_TIME_CONTROL.calendarOffsetAt(saved.savedAt, zone) && saved.scope === fingerprint && saved.day === today.from && saved.day === savedToday && Number.isFinite(saved.savedAt) && saved.savedAt > Date.now() - 86400000 && saved.savedAt <= Date.now() &&
-					Array.isArray(saved.items) && saved.items.length <= 2000 && new Set(saved.items.map(item => String(item?.id))).size === saved.items.length && !_getDialogTimeRecord(today)?.data &&
-					saved.items.every(item => /^[1-9]\d*$/.test(String(item.id)) && /^[1-9]\d*$/.test(String(item.taskId)) &&
-						item.userId === String(_getCurrentBitrixUserId()) && item.dateKey === today.from && _PENA_TIME_CONTROL.normalizeElapsedItem(item).dateKey === today.from && Number.isFinite(item.seconds) && item.seconds >= 0)) {
-					const data = { ..._PENA_TIME_CONTROL.aggregateElapsedItems(saved.items), range:today };
-					_setDialogTimeCacheRecord(_getDialogTimeCacheKey(today), { range:today, data, status:'ready', restored:true, restoredAt:saved.savedAt,
-						hasVerifiedData:saved.scopeSelectionPending !== true, hasCompleteSnapshot:false, scopeSelectionPending:saved.scopeSelectionPending === true, taskFreshness:{}, updatedAt:saved.savedAt });
+				// Version 1 only contains editable journal seconds. Their sum
+				// can disagree with the portal, even when every entry is valid.
+				if (saved?.version === 2 && saved.calendar === 'user-v1' && saved.zone === zoneKey &&
+					saved.userId === String(_getCurrentBitrixUserId()) && saved.scope === fingerprint &&
+					saved.day === today.from && saved.day === savedToday && Number.isFinite(saved.savedAt) &&
+					saved.savedAt > Date.now() - 86400000 && saved.savedAt <= Date.now() &&
+					_PENA_TIME_CONTROL.calendarDateKey(saved.savedAt,zone) === today.from &&
+					(saved.scopeSelectionPending === undefined || typeof saved.scopeSelectionPending === 'boolean') &&
+					Number.isFinite(saved.offset) && saved.offset === _PENA_TIME_CONTROL.calendarOffsetAt(saved.savedAt,zone) &&
+					Array.isArray(saved.tasks) && saved.tasks.length <= 2000 &&
+					saved.tasks.every(row => typeof row?.taskId === 'string' && /^[1-9]\d*$/.test(row.taskId) &&
+						Number.isSafeInteger(Number(row.taskId)) && Number.isSafeInteger(row.seconds) && row.seconds >= 0 && row.seconds % 60 === 0) &&
+					new Set(saved.tasks.map(row => row.taskId)).size === saved.tasks.length) {
+					const data = _PENA_TIME_CONTROL.reportSummary(saved.tasks.map(({taskId, seconds}) => ({taskId,seconds})), today);
+					if (Number.isSafeInteger(saved.totalSeconds) && data.totalSeconds === saved.totalSeconds) {
+						data.coverage.complete = false;
+						_setDialogTimeCacheRecord(_getDialogTimeCacheKey(today), { range:today, data, status:'ready', restored:true, restoredAt:saved.savedAt,
+							hasVerifiedData:saved.scopeSelectionPending !== true, hasCompleteSnapshot:false, scopeSelectionPending:saved.scopeSelectionPending === true,
+							taskFreshness:{}, updatedAt:saved.savedAt });
+					}
 				}
 			} catch {}
 		}
 		const record = _getDialogTimeRecord(today);
-		if (record?.data?.detailsPending || record?.data?.detailsError || !record?.hasCompleteSnapshot || record.status !== 'ready' || record.error || !Array.isArray(record.data?.items) || record.data.items.length > 2000) return;
-		const keyFor = value => `${readKey}:${value.updatedAt}:${value.data.totalSeconds}:${value.data.entryCount}`;
+		const canSave = value => value?.data?.moduleReport === true && value.hasVerifiedData && value.hasCompleteSnapshot &&
+			value.data.coverage?.complete === true && value.status === 'ready' && !value.error &&
+			value.updatedAt > 0 && value.updatedAt <= Date.now() && Array.isArray(value.data.tasks) && value.data.tasks.length <= 2000;
+		if (!canSave(record)) return;
+		const keyFor = value => `${readKey}:${value.updatedAt}:${value.data.totalSeconds}:${value.data.taskCount}`;
 		if (_dialogTimeTodayPreviewWriteKey === keyFor(record)) return;
 		if (_dialogTimeTodayPreviewRetry?.key === readKey && Date.now() < _dialogTimeTodayPreviewRetry.at) return;
 		// Repeated UI syncs update the pending snapshot, not its deadline.
 		if (_dialogTimeTodayPreviewTimer && _dialogTimeTodayPreviewPendingKey === readKey) return;
 		if (_dialogTimeTodayPreviewTimer) clearTimeout(_dialogTimeTodayPreviewTimer);
 		_dialogTimeTodayPreviewPendingKey = readKey;
-		_dialogTimeTodayPreviewTimer = setTimeout(() => {
-			_dialogTimeTodayPreviewTimer = null;
-			_dialogTimeTodayPreviewPendingKey = '';
-			if (scope !== _getDialogTimeProjectScopeKey() || today.from !== _getDialogTimeTodayKey()) return;
+		const retry = () => { _dialogTimeTodayPreviewRetry = { key:readKey, at:Date.now() + 15000 }; };
+		const persist = () => {
+			if (readKey !== _getDialogTimeCacheKey(today) || today.from !== _getDialogTimeTodayKey()) return;
 			const latest = _getDialogTimeRecord(today);
-			if (latest?.data?.detailsPending || latest?.data?.detailsError || !latest?.hasCompleteSnapshot || latest.status !== 'ready' || latest.error || !Array.isArray(latest.data?.items) || latest.data.items.length > 2000 ||
+			if (!canSave(latest) || identity !== _getDialogTimeIdentityScopeKey() ||
 				!Number.isFinite(_dialogTimePortalUtcOffsetMinutes) || Math.abs(_dialogTimePortalUtcOffsetMinutes) > 840) return;
-			try {
-				const zone = _getDialogTimeCalendarZone();
-				const payload = JSON.stringify({ version:1, calendar:'user-v1', zone:zone.timeZone || `offset:${zone.utcOffsetMinutes}`, scope:fingerprint, day:today.from, offset:_dialogTimePortalUtcOffsetMinutes, savedAt:Date.now(), items:latest.data.items });
-				if (payload.length > 524288) { _dialogTimeTodayPreviewRetry = { key:readKey, at:Date.now() + 15000 }; return; }
-				localStorage.setItem(storageKey, payload);
+			const zone = _getDialogTimeCalendarZone();
+			const zoneKey = zone.timeZone || `offset:${zone.utcOffsetMinutes}`;
+			const userId = String(_getCurrentBitrixUserId());
+			// A background window can wake after a newer report (including
+			// zero minutes) was saved in another tab. Compare under the lock.
+			const saved = readSaved();
+			const savedAt = latest.requestedAt || latest.updatedAt;
+			if (saved?.version === 2 && saved.userId === userId && saved.day === today.from && saved.zone === zoneKey &&
+				Number.isFinite(saved.savedAt) && saved.savedAt > savedAt && saved.savedAt <= Date.now()) {
 				_dialogTimeTodayPreviewWriteKey = keyFor(latest);
-				_dialogTimeTodayPreviewRetry = null;
-			} catch { _dialogTimeTodayPreviewRetry = { key:readKey, at:Date.now() + 15000 }; }
+				return;
+			}
+			const payload = JSON.stringify({ version:2, calendar:'user-v1', zone:zoneKey,
+				scope:fingerprint, userId, day:today.from, offset:_dialogTimePortalUtcOffsetMinutes,
+				savedAt, totalSeconds:latest.data.totalSeconds,
+				tasks:latest.data.tasks.map(({taskId,seconds}) => ({taskId,seconds})) });
+			if (payload.length > 524288) return retry();
+			localStorage.setItem(storageKey, payload);
+			_dialogTimeTodayPreviewWriteKey = keyFor(latest);
+			_dialogTimeTodayPreviewRetry = null;
+		};
+		const timer = _dialogTimeTodayPreviewTimer = setTimeout(async () => {
+			try {
+				if (typeof navigator !== 'undefined' && navigator.locks?.request) await navigator.locks.request(storageKey, persist);
+				else persist();
+			} catch { retry(); }
+			finally {
+				if (_dialogTimeTodayPreviewTimer === timer) {
+					_dialogTimeTodayPreviewTimer = null;
+					_dialogTimeTodayPreviewPendingKey = '';
+				}
+			}
 		}, 250);
 	}
 
@@ -22584,8 +22805,7 @@ if (_presetChannel) {
 		const today = _getDialogTimeRange('today');
 		_syncDialogTimeTodayPreview(today);
 		const todayRecord = _getDialogTimeRecord(today);
-		const rawTodayData = _hasDialogTimeVerifiedData(todayRecord) && todayRecord.hasCompleteSnapshot === true && todayRecord.data?.coverage?.complete !== false ? todayRecord.data : null;
-		const visibleTodayData = _filterDialogTimeDataByEligibility(rawTodayData);
+		const visibleTodayData = _hasDialogTimeVerifiedData(todayRecord) && todayRecord.hasCompleteSnapshot === true && todayRecord.data.coverage?.complete !== false ? todayRecord.data : null;
 		const todayRead = !visibleTodayData && _getDialogDayRead(today);
 		const tracker = _readDialogTimeTracker();
 		const timeButton = switcher.querySelector('.pena-native-time-button');
@@ -22611,6 +22831,27 @@ if (_presetChannel) {
 			_ensureDialogTimeTrackerTick();
 			return;
 		}
+		const identity = _getDialogTimeIdentityScopeKey();
+		if (!identity || (panel._penaTimeIdentity && panel._penaTimeIdentity !== identity)) {
+			// A desktop window can survive a sign-out. Clear both completed
+			// and pending suggestions before any early return for settings.
+			panel._penaTimeReleaseTitles?.(panel);
+			_renderDialogTimeManualSearch(panel,'manual');
+			_renderDialogTimeManualSearch(panel,'tracker');
+			if (panel._penaTimeProjectSettings) {
+				panel._penaTimeProjectSettings = null;
+				panel.classList.remove('--project-settings');
+				panel.querySelector('.pena-native-time-project-settings').hidden = true;
+			}
+			if (!identity) {
+				panel._penaTimeIncompleteViewKey = '';
+				_syncDialogTimeLoadingOverlay(panel,{range:_getDialogTimeSelectedRange(),readError:'Войдите в Битрикс24 и обновите страницу'});
+				const proceed = panel.querySelector('.pena-native-time-loading-continue');
+				if (proceed) proceed.hidden = true;
+				return;
+			}
+		}
+		panel._penaTimeIdentity = identity;
 		if (!_readDialogTimeProjectPreference() && !panel._penaTimeProjectSettings) _openDialogTimeProjectSettings(panel);
 		if (panel._penaTimeProjectSettings) {
 			_syncDialogTimeLoadingOverlay(panel, { range:_getDialogTimeSelectedRange() });
@@ -22620,13 +22861,10 @@ if (_presetChannel) {
 		const visibleRange = (_dialogTimeView === 'stats' || _dialogTimeView === 'stats30') ? _getDialogTimeStatsRange() : selectedDay;
 		const record = _getDialogTimeRecord(visibleRange);
 		const dayRead = _getDialogDayRead(visibleRange);
-		const rawData = _hasDialogTimeVerifiedData(record) ? record.data : null;
-		const completeData = (record?.hasCompleteSnapshot === true && record.data?.coverage?.complete !== false);
-		// A revoked task can retain an older cached journal. It must not inflate
-		// the confirmed subtotal while its current contents cannot be verified.
-		const visibleData = rawData && !completeData ? {...rawData,..._PENA_TIME_CONTROL.aggregateElapsedItems(
-			(rawData.items || []).filter(item => !record.taskFreshness?.[item.taskId]?.unavailable))} : rawData;
-		const data = _filterDialogTimeDataByEligibility(visibleData);
+		// During project changes, keep the module's confirmed minutes.
+		// Individual entries are only for the editor, never for a subtotal.
+		const data = _hasDialogTimeVerifiedData(record) ? record.data : null;
+		const completeData = !!data && record.hasCompleteSnapshot === true && data.coverage?.complete !== false;
 		const initializing = panel._penaTimeInitialization?.pending === true;
 		const initializationError = panel._penaTimeInitialization?.error || (_dialogTimeProjectCatalogError?.scope === _getDialogTimeProjectScopeKey() ? _dialogTimeProjectCatalogError.message : '');
 		panel.classList.toggle('--loading', record?.status === 'loading');
@@ -22749,7 +22987,7 @@ if (_presetChannel) {
 		}
 
 		const visits = _readDialogTimeVisits(selectedDay.from);
-		_loadDialogTimeTaskTitles(rawData, visits).catch(() => {});
+		_loadDialogTimeTaskTitles(data, visits).catch(() => {});
 		const selectedIsToday = selectedDay.from === today.from;
 		const trackerTitle = panel.querySelector('.pena-native-time-tracker-title');
 		const trackerDuration = panel.querySelector('.pena-native-time-tracker-duration');
@@ -22903,6 +23141,7 @@ if (_presetChannel) {
 		if (suggestionsList) {
 			const suggestionsKey = `${+!!checkingContacts}:${_dialogTimeActionInFlight ? 'busy' : 'ready'}:${suggestions.map(task => `${task.activityId || task.taskId}:${task.taskId ? _getDialogTimeTaskTitle(task.taskId, task.title) : task.title}:${task.pendingContacts}:${task.trackedSeconds}:${task.trackedEntries}:${task.trackedKnown}:${task.contactCutoffAt}`).join('|')}`;
 			if (suggestionsList.dataset.penaRenderKey !== suggestionsKey) {
+				panel._penaTimeReleaseTitles?.(suggestionsList);
 				suggestionsList.replaceChildren(...(suggestions.length
 					? suggestions.map(task => createTaskRow(task, {
 						activityAction: true,
@@ -23039,6 +23278,7 @@ if (_presetChannel) {
 			trackedToggle.querySelector('.pena-native-time-tracked-total').textContent = data ? _PENA_TIME_CONTROL.formatDuration(data.totalSeconds || 0) : '—';
 		}
 		if (trackedList) {
+			if (!_dialogTimeTrackedExpanded) panel._penaTimeReleaseTitles?.(trackedList);
 			trackedList.hidden = !_dialogTimeTrackedExpanded;
 			const emptyLabel = record?.error || data?.detailsError ? 'Не удалось сверить записи. Обновите отчёт.' : data?.detailsPending ? 'Загружаем записи…' : !data && (initializing || record?.status === 'loading') ? 'Загружаем записи…' : !data ? 'Записи ещё не загружены полностью' : 'За выбранную дату записей нет';
 			const rangeKey = _getDialogTimeCacheKey(visibleRange);
@@ -23082,7 +23322,12 @@ if (_presetChannel) {
 					if (row === cursor) cursor = cursor.nextSibling;
 					else trackedList.insertBefore(row, cursor);
 				}
-				while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next; }
+				while (cursor) {
+					const next = cursor.nextSibling;
+					panel._penaTimeReleaseTitles?.(cursor);
+					cursor.remove();
+					cursor = next;
+				}
 			}
 		}
 		_ensureDialogTimeTrackerTick();
@@ -23193,6 +23438,25 @@ if (_presetChannel) {
 		return owner?.current() ? owner : null;
 	}
 
+	// Another tab's snapshot is a hint to ask this portal again, never
+	// an authority to display its numbers or enable edits.
+	function _conflictingDialogDayReport(range, requestedAt, data, raw, completedAt = Infinity) {
+		if (!data?.moduleReport || range.from !== range.to || !requestedAt) return false;
+		try {
+			if (range.from !== _getDialogTimeTodayKey()) return false;
+			raw ??= localStorage.getItem('pena.timeToday.v1.' + _getDialogTimeIdentityScopeKey());
+			if (!raw || raw.length > 524288) return false;
+			const saved = JSON.parse(raw);
+			if (saved?.version !== 2 || saved.calendar !== 'user-v1' || saved.day !== range.from ||
+				saved.userId !== String(_getCurrentBitrixUserId()) || saved.zone !== _getDialogTimeCalendarZoneKey() ||
+				saved.scope !== _getDialogTimeProjectScopeKey().replace(/:g\d+$/, '') || saved.scopeSelectionPending ||
+				!Number.isFinite(saved.savedAt) || saved.savedAt <= requestedAt || saved.savedAt > completedAt || saved.savedAt > Date.now() ||
+				!Array.isArray(saved.tasks) || saved.tasks.length > 2000) return false;
+			if (saved.totalSeconds !== data.totalSeconds || saved.tasks.length !== data.taskCount) return true;
+			const seconds = new Map(data.tasks.map(task => [task.taskId,task.seconds]));
+			return saved.tasks.some(row => row.seconds !== seconds.get(row.taskId));
+		} catch { return false; }
+	}
 	function _readDialogDayReport({ key, range, userId, current, force, revision, cached }) {
 		const pending = _readDialogDayReport.pending ||= new Map();
 		const version = _dialogTimeTaskRevisions.version;
@@ -23214,36 +23478,45 @@ if (_presetChannel) {
 			const early = _dialogTimeBootstrapToken?.earlyReport;
 			const reuse = early && early.key === key && early.version === version && early.userId === userId && !force;
 			if (reuse) _dialogTimeBootstrapToken.earlyReport = null;
-			let result;
-			for (let attempt=0; attempt<2; attempt++) {
-				diagnostics.attempts++;
-				result = await (!attempt && reuse ? early.promise : _fetchDialogDayReport(range.to,userId,range.from,period));
-				if (!owner.current()) return null;
-				if (!result.retry || attempt) break;
-				await _sleepDialogControl(350);
-				if (!owner.current()) return null;
+			let data, tasks, requestedAt;
+			for (let round=0; round<2; round++) {
+				let result;
+				for (let attempt=0; attempt<2; attempt++) {
+					diagnostics.attempts++;
+					const preloaded = !round && !attempt && reuse;
+					requestedAt = preloaded ? early.requestedAt || start : Date.now();
+					result = await (preloaded ? early.promise : _fetchDialogDayReport(range.to,userId,range.from,period));
+					if (!owner.current()) return null;
+					if (!result.retry || attempt) break;
+					await _sleepDialogControl(350);
+					if (!owner.current()) return null;
+				}
+				if (result.error) throw Object.assign(new Error(),{code:result.error});
+				let rows = result.rows;
+				if (!rows.length && !period) {
+					// A blank filter form has no grid. Ask the same module for an
+					// overlapping period to catch a missing row on the selected day.
+					const wider = await _fetchDialogDayReport(range.to,userId,_PENA_TIME_CONTROL.addDays(range.to,-3));
+					if (!owner.current()) return null;
+					if (wider.error) throw Object.assign(new Error(),{code:wider.error});
+					rows = wider.rows;
+				}
+				const exceptions = new Set(_getDialogTimeWorkingTaskIds(range,false));
+				const preference = _readDialogTimeProjectPreference();
+				const groups = new Set(preference.ids);
+				tasks = rows.filter(({taskId,groupId}) => exceptions.has(taskId) ||
+					(groupId === '0' ? preference.includeUnassigned : preference.all || groups.has(groupId)));
+				data = _PENA_TIME_CONTROL.reportSummary(tasks,range);
+				// A tab can finish a slow request after a different window
+				// has already confirmed a newer result. Recheck at most once.
+				if (round || period || !_conflictingDialogDayReport(range,requestedAt,data)) break;
+				diagnostics.concurrentRefresh = true;
 			}
-			if (result.error) throw Object.assign(new Error(),{code:result.error});
-			let rows = result.rows;
-			if (!rows.length && !period) {
-				// A blank filter form has no grid. Ask the same module for an
-				// overlapping period to catch a missing row on the selected day.
-				const wider = await _fetchDialogDayReport(range.to,userId,_PENA_TIME_CONTROL.addDays(range.to,-3));
-				if (!owner.current()) return null;
-				if (wider.error) throw Object.assign(new Error(),{code:wider.error});
-				rows = wider.rows;
-			}
-			const exceptions = new Set(_getDialogTimeWorkingTaskIds(range,false));
-			const preference = _readDialogTimeProjectPreference();
-			const groups = new Set(preference.ids);
-			const tasks = rows.filter(({taskId,groupId}) => exceptions.has(taskId) ||
-				(groupId === '0' ? preference.includeUnassigned : preference.all || groups.has(groupId)));
-			const data = _PENA_TIME_CONTROL.reportSummary(tasks,range);
 			for (const {taskId,title} of tasks) if (title) _dialogTimeTaskTitles.set(taskId,title);
 			const updatedAt = Date.now();
 			Object.assign(diagnostics,{state:'ready',tasks:tasks.length,durationMs:updatedAt-start});
 			_readDialogDayReport.diagnostics = diagnostics;
-			_setDialogTimeCacheRecord(key,{range,data,dayReportVersion:version,hasCompleteSnapshot:true,hasVerifiedData:true,
+			_setDialogTimeCacheRecord(key,{range,data,requestedAt,dayReportVersion:version,hasCompleteSnapshot:true,hasVerifiedData:true,
 				updatedAt,auditedAt:updatedAt,taskFreshness:{},status:'ready',error:'',diagnostics});
 			return data;
 		})().catch(error => {
@@ -23344,7 +23617,7 @@ if (_presetChannel) {
 					const day = _getDialogTimeTodayKey(), userId = _getCurrentBitrixUserId();
 					const key = _getDialogTimeCacheKey({from:day,to:day});
 					if (userId && !_dialogTimeCache.has(key) && !_readDialogDayReport.pending?.has(key)) {
-						token.earlyReport = { key, userId, version:_dialogTimeTaskRevisions.version,
+						token.earlyReport = { key, userId, requestedAt:Date.now(), version:_dialogTimeTaskRevisions.version,
 							promise:_fetchDialogDayReport(day,userId) };
 					}
 				}
@@ -23412,6 +23685,10 @@ if (_presetChannel) {
 		}, 100);
 	}
 	async function _reconcileDialogTimeVisible(event) {
+		if (_dialogControlNativeWorkspaceTab === 'time' && _dialogControlNativeSwitcherNode &&
+			(_dialogTimeManualSearchScope !== _getDialogTimeProjectScopeKey() || !_getDialogTimeIdentityScopeKey())) {
+			_syncDialogTimeUi(_dialogControlNativeSwitcherNode);
+		}
 		if (_dialogControlNativeWorkspaceTab !== 'time' || !_isDialogTimeFrameActive() || document.visibilityState === 'hidden' || navigator.onLine === false) return;
 		// The capture listener can run before the ordinary focus handler after sleep.
 		if (event?.type==='focus' || event?.type==='online') _getDialogTimeCalendarZone.browser = null;
@@ -23618,6 +23895,7 @@ if (_presetChannel) {
 		const wasBlocked = !overlay.hidden;
 		overlay.hidden = !blocked;
 		panel.classList.toggle('--read-blocked', blocked);
+		if (blocked) panel._penaTimeReleaseTitles?.(panel);
 		panel.setAttribute('aria-busy', loading ? 'true' : 'false');
 		for (const node of [panel.querySelector('.pena-native-time-panel-head'), panel.querySelector('.pena-native-time-scroll'), panel.querySelector('.pena-native-time-tracker')]) if (node) node.inert = blocked;
 		if (!blocked) {
@@ -23886,9 +24164,9 @@ if (_presetChannel) {
 					}
 				});
 				_loadDialogTimeTaskTitles(data, visits).catch(() => {});
-				const visible = _filterDialogTimeDataByEligibility(data);
-				const duration = _PENA_TIME_CONTROL?.formatDuration?.(visible?.totalSeconds || 0) || '0 мин';
-				const taskCount = visible?.taskCount || 0;
+				if (!data.moduleReport || !Number.isFinite(data.totalSeconds)) return;
+				const duration = _PENA_TIME_CONTROL.formatDuration(data.totalSeconds);
+				const taskCount = data.taskCount;
 				if (ownsVisibleOutcome() && data.coverage?.complete !== false && _getDialogTimeRecord(range)?.hasCompleteSnapshot) _showDialogDockToast(`Обновлено · ${duration} · ${taskCount} ${_ruPlural(taskCount, 'задача', 'задачи', 'задач')}`, 'ok');
 			}).catch(error => {
 				if (scope !== _getDialogTimeIdentityScopeKey()) return;
@@ -24077,6 +24355,7 @@ if (_presetChannel) {
 		manualSubmit.type = 'button';
 		manualSubmit.className = 'pena-native-time-manual-submit';
 		manualSubmit.textContent = 'Добавить';
+		_getDialogTimeTaskSearchState('manual');
 		if (!_dialogTimeManualSearchQuery && draft.query) _dialogTimeManualSearchQuery = draft.query;
 		if (!_dialogTimeManualSelectedTask && /^\d+$/.test(draft.taskId) && draft.title) {
 			_dialogTimeManualSelectedTask = { taskId: draft.taskId, title: draft.title, dialogId: '' };
@@ -24330,6 +24609,10 @@ if (_presetChannel) {
 			active = null;
 			tooltip.hidden = true;
 			tooltip.textContent = '';
+		};
+		panel._penaTimeReleaseTitles = root => {
+			if (pointerAnchor && root.contains(pointerAnchor)) pointerAnchor = null;
+			if (active && root.contains(active)) hide();
 		};
 		const show = anchor => {
 			const title = String(anchor?.dataset?.penaFullTaskTitle || '').trim();

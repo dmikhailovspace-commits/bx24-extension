@@ -1,4 +1,5 @@
 import {installTimeVmDependencies} from './lib/time-vm-dependencies.mjs';
+import {report as moduleReport} from './lib/report-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -25,7 +26,7 @@ function fixture(storage=new Map()) {
   _dialogTimeCatalogCursor:1,_dialogTimeCatalogScope:'portal.test~7:projects:1:g0',_dialogTimeProjectTaskIds:new Set(['101']),
   _getDialogTimeSelectedRange:()=>range,_getDialogTimeTodayKey:()=>day,_dialogTimeRange:range,
   _readDialogTimeManualDraft:()=>structuredClone(s.draft),_readDialogTimeTracker:opts=>{if(opts?.fresh)s.freshTrackerRead=true;return structuredClone(s.tracker);},
-  _dialogTimeTaskTitles:new Map(),_getDialogTimeTaskEligibilityForDisplay:()=>true,
+  _dialogTimeTaskTitles:new Map(),_getDialogTimeTaskEligibilityForDisplay:()=>true,_getFreshDialogTimeTaskEligibility:()=>true,
   _getDialogRecentUniqueMeta:()=>[],_getDialogControlItemsForMode:()=>[],_isDialogControlFolder:()=>false,
   _extractTaskIdFromTaskUrl:()=>'',normId:id=>String(id||''),
   _getDialogTimeEligibleTaskIds:()=>[...a._dialogTimeTaskTitles.keys()],_dialogTimeTaskChatDialogIds:new Map(),
@@ -42,8 +43,8 @@ function fixture(storage=new Map()) {
   _writeDialogTimeManualDraft:draft=>{s.draft=structuredClone(draft);return true;},_getDialogTimeWriteIntentKey:()=>'',
   _callBxRestMethod:async(method,params)=>{s.writes.push({method,params});return '901';},
   _buildDialogTimeWriteFields:seconds=>({SECONDS:seconds}),_getDialogTimeSavedItemId:id=>String(id),
-  _invalidateDialogTimeCachesForDates:()=>{},_applyDialogTimeOptimisticEntry:(...args)=>{s.optimistic=args;},
-  _isDialogTimeDefiniteWriteFailure:()=>true,_getDialogTimeFriendlyError:e=>e.message,_loadDialogTimeRange:async()=>{},
+  _invalidateDialogTimeCachesForDates:(...args)=>{s.invalidated=plain(args);},
+  _isDialogTimeDefiniteWriteFailure:()=>true,_getDialogTimeFriendlyError:e=>e.message,_loadDialogTimeRange:async selected=>{s.refreshed=plain(selected);},
   _withDialogTimeTrackerLock:async action=>action(s.tracker),_writeDialogTimeTracker:value=>{s.tracker=value;return true;},
   _rememberDialogTimeTaskVisit:()=>{},_ensureDialogTimeTrackerTick:()=>{},_dialogTimeTrackerCancelConfirmTaskId:'',
  };
@@ -89,6 +90,7 @@ try {
   const {a,s,visits}=fixture();const rows=[contact(4000)];visits(rows);
   a._dialogTimeProjectTaskIds=new Set(Array.from({length:149},(_,i)=>String(i+1)));
   a._dialogTimeTaskTitles=new Map(Array.from({length:4149},(_,i)=>[String(i+1),`Задача ${i+1}`]));
+  a._dialogTimeTaskChatDialogIds.set('4000','chat4400');
   s.reads=0;const found=a._getDialogTimeLocalTaskSearchResults('4000');assert.deepEqual(found.map(x=>x.taskId).join(','),'4000');assert.equal(s.reads,1);
   s.reads=0;const candidates=a._getDialogTimeTaskCandidates(null,rows);assert.equal(candidates.length,150);assert.equal(s.reads,0);
   return {titles:4149,selected:149,contactExceptions:1,searchLedgerReads:1,renderLedgerReads:0};
@@ -101,8 +103,12 @@ try {
  });
  await phase('ADD revalidates fresh eligibility and writes exactly once for a qualified foreign task',async()=>{
   const {a,s,visits}=fixture();visits([contact(5)]);await a._commitDialogTimeManualEntry({taskId:'5'},0,10,day);
-  assert.equal(s.writes.length,1);assert.equal(s.writes[0].params.TASKID,5);assert.equal(s.writes[0].params.ARFIELDS.SECONDS,600);assert.equal(s.checks[0].options.force,true);
-  assert.equal(s.draft.pendingWrite.status,'acknowledged');assert.equal(s.optimistic[0],'5');assert.equal(a._isDialogTimeProjectTask('5'),false);
+  assert.deepEqual(plain(s.checks),[{id:'5',options:{force:true}}]);
+  assert.deepEqual(plain(s.writes),[{method:'task.elapseditem.add',params:{TASKID:5,ARFIELDS:{SECONDS:600}}}]);
+  const {status,taskId,itemId,dateKey,seconds}=s.draft.pendingWrite;
+  assert.deepEqual({status,taskId,itemId,dateKey,seconds},{status:'acknowledged',taskId:'5',itemId:'901',dateKey:day,seconds:600});
+  assert.deepEqual(s.invalidated,[day,{taskId:'5'}]);assert.deepEqual(s.refreshed,range);
+  assert.equal(a._isDialogTimeProjectTask('5'),false);
  });
  await phase('disabled or unavailable tracking rejects ADD despite a prior contact',async()=>{
   for(const eligibility of [false,null]){const {a,s,visits}=fixture();visits([contact(5)]);s.eligibility=eligibility;await a._commitDialogTimeManualEntry({taskId:'5'},0,10,day);assert.equal(s.writes.length,0);assert.equal(s.checks[0].options.force,true);}
@@ -157,7 +163,19 @@ try {
     const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:Number(process.env.PENA_CONTACT_EXCEPTION_CPU)});
     report.cpuThrottle=Number(process.env.PENA_CONTACT_EXCEPTION_CPU);
    }
-   const snapshots=[];
+   const snapshots=[],moduleReads=[];
+   let gate;
+   const holdReport=()=>{
+    gate=Promise.withResolvers();
+    return page.waitForRequest('**/services/timecontrol-new/**');
+   };
+   const releaseReport=()=>{gate?.resolve();gate=null;};
+   const waitForReport=seconds=>page.waitForFunction(expected=>{
+    const record=window.contactExceptionProbe.record();
+    return window.contactExceptionProbe.project('101') && record?.hasCompleteSnapshot && record.data?.moduleReport && record.data.totalSeconds===expected &&
+     !record.data.detailsPending && record.data.items?.length===(expected===5400?2:3) &&
+     document.querySelector('.pena-native-time-total-value')?.textContent===(expected===5400?'1 ч 30 мин':'1 ч 40 мин');
+   },seconds);
    const snapshot=async label=>{const state=await page.evaluate(()=>window.contactExceptionProbe?.snapshot());snapshots.push({label,...state});return state;};
    try {
     const anchor='\tconst _PENA_TIME_CONTROL = window.__PENA_TIME_CONTROL__ || null;';
@@ -183,12 +201,30 @@ try {
      };`);
     const fixtureHtml=readFileSync(new URL('./native-consistency-harness.html',import.meta.url),'utf8')
      .replace('{ version:1, all:true, ids:[], includeUnassigned:true }','{ version:1, all:false, ids:["1"], includeUnassigned:false }')
+     // Journal rows have seconds. The module already reports whole minutes per task.
+     .replaceAll("SECONDS: '3600'","SECONDS: '3635'").replaceAll("SECONDS: '1800'","SECONDS: '1835'")
+     .replaceAll("'time-1'","'2001'").replaceAll("'time-2'","'2002'")
+     .replace('window.timeAddCalls = [];','window.timeAddCalls = window.__contactAcceptedBackend?.calls || [];')
+     .replace('window.timeAddedItems = [];','window.timeAddedItems = window.__contactAcceptedBackend?.added || [];')
      .replace('window.timeFixtureTaskGroup =','window.timeTaskGroupOverrides={"5":"2"}; window.timeFixtureTaskGroup =');
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/,route=>route.abort());
+    await page.route('**/services/timecontrol-new/**',async route=>{
+     const params=new URL(route.request().url()).searchParams;
+     const day=params.get('date_from'),user=params.get('user_id[]');
+     const waiting=gate;
+     const saved=await page.evaluate(()=>window.timeAddedItems?.some(item=>item.ID==='900001'&&item.TASK_ID==='5'&&item.USER_ID==='7'&&item.SECONDS==='600'));
+     moduleReads.push({day,to:params.get('date_to'),user,saved});
+     if(waiting)await waiting.promise;
+     const rows=[['101','1','1 : 00'],['102','1','0 : 30']];
+     if(saved)rows.push(['5','2','0 : 10']);
+     await route.fulfill({contentType:'text/html',body:moduleReport(day,'7',rows,saved?'1 : 40':'1 : 30')});
+    });
     await page.route('**/extension/injected.js*',route=>route.fulfill({contentType:'application/javascript',body:exposed}));
     await page.route('**/tests/native-consistency-harness.html*',route=>route.fulfill({contentType:'text/html',body:fixtureHtml}));
     await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=tasks');
     await page.locator('.pena-native-time-button').click();
-    await page.waitForFunction(()=>window.contactExceptionProbe.record()?.hasCompleteSnapshot && window.contactExceptionProbe.record()?.data?.totalSeconds===5400);
+    await waitForReport(5400);
+    const reportDay=await page.evaluate(()=>window.contactExceptionProbe.record().range.from.split('-').reverse().join('.'));
     await page.evaluate(()=>{
      window.contactExtraCatalogCalls=0;
      window.contactExceptionTrace=[];
@@ -229,47 +265,57 @@ try {
      const queued=await snapshot('queued-Y-doubleclick');
      assert.equal(queued.inFlight,true);assert.equal(queued.ui.submitDisabled,true);assert.equal(queued.addCalls.length,0);
      assert.equal(queued.trace.filter(x=>x.method==='tasks.task.get').length,before.trace.filter(x=>x.method==='tasks.task.get').length,'Queued writes must validate after acquiring the lock');
+     const nextReport=holdReport();
      await page.evaluate(()=>window.contactTestLockRelease());
-     await page.waitForFunction(()=>window.timeAddCalls.length===1 && window.contactExceptionProbe.record()?.data?.totalSeconds===6000);
+     await nextReport;
+     const accepted=await snapshot('awaiting-module-after-ack');
+     assert.equal(accepted.addCalls.length,1);assert.equal(accepted.backend.length,1);
+     assert.equal(accepted.backend[0].TASK_ID,'5');assert.equal(accepted.backend[0].SECONDS,'600');
+     assert.equal(accepted.record.data.totalSeconds,5400,'An ADD acknowledgement alone cannot change the module total');
+     assert.equal(accepted.ui.total,'1 ч 30 мин');
+     releaseReport();
+     await waitForReport(6000);
      const finished=await snapshot('held-Y-accepted');
+     assert.equal(finished.addCalls.length,1);
+     assert.deepEqual(finished.record.data.items.map(item=>item.seconds).sort((a,b)=>a-b),[600,1835,3635]);
+     assert.equal(finished.record.data.items.filter(item=>item.id==='900001'&&item.taskId==='5').length,1);
+     assert.equal(finished.ui.total,'1 ч 40 мин');
      assert.equal(finished.trace.filter(x=>x.method==='tasks.task.get'&&x.fixtureFlag==='Y').length,1);
      return {queuedBusy:true,writesBeforeUnlock:0,acceptedWrites:1};
     });
+    const readsBeforeRefresh=moduleReads.length;
     await page.evaluate(()=>window.contactExceptionProbe.reloadRange());
+    await waitForReport(6000);
+    assert.ok(moduleReads.length>readsBeforeRefresh&&moduleReads.at(-1).saved);
     assert.equal(await page.evaluate(()=>window.contactExceptionProbe.record()?.data?.totalSeconds),6000,'Reconciliation must retain foreign contact time');
     assert.equal(await page.evaluate(()=>window.contactExceptionProbe.project('5')),false);
     assert.equal(await page.evaluate(()=>window.contactExtraCatalogCalls),0,'Contact and ADD must not broaden the selected catalog');
-    const backend=await page.evaluate(()=>({seed:window.timeSeedItems,added:window.timeAddedItems}));
+    await page.waitForFunction(()=>window.contactExceptionProbe.visits().some(v=>v.taskId==='5'&&v.accountedEntries?.some(item=>item.id==='900001')));
+    const backend=await page.evaluate(()=>({calls:window.timeAddCalls,added:window.timeAddedItems}));
     // The harness backend is page-local. Preserve its accepted server rows when
     // reloading the client, without manufacturing extension cache or contacts.
     await page.addInitScript(state=>{window.__contactAcceptedBackend=state;},backend);
-    const reloadHtml=fixtureHtml.replace('window.timeAddedItems = [];','window.timeAddedItems = window.__contactAcceptedBackend?.added || []; window.timeSeedItems=window.__contactAcceptedBackend?.seed;');
-    await page.unroute('**/tests/native-consistency-harness.html*');
-    await page.route('**/tests/native-consistency-harness.html*',route=>route.fulfill({contentType:'text/html',body:reloadHtml}));
+    const readsBeforeReload=moduleReads.length;
     await page.reload();await page.locator('.pena-native-time-button').click();
-    await page.waitForFunction(()=>window.contactExceptionProbe.record()?.hasCompleteSnapshot && window.contactExceptionProbe.record()?.data?.totalSeconds===6000);
+    await waitForReport(6000);
+    assert.ok(moduleReads.length>readsBeforeReload&&moduleReads.at(-1).saved);
+    assert.equal(await page.evaluate(()=>window.timeAddCalls.length),1);
     assert.equal(await page.evaluate(()=>window.contactExceptionProbe.project('5')),false);
     assert.ok((await page.evaluate(()=>window.contactExceptionProbe.working())).includes('5'));
     const visitsBeforeSave=await page.evaluate(()=>window.contactExceptionProbe.visits());
+    const visit=visitsBeforeSave.find(row=>row.taskId==='5');
+    assert.equal(visit.sessionActive,false);
+    assert.deepEqual(visit.accountedEntries.map(item=>item.id),['900001']);
     await page.locator('.pena-native-time-project-button').click();
     await page.locator('.pena-native-time-project-save:enabled').waitFor();
     await page.locator('.pena-native-time-project-all input').check();
-    await page.evaluate(()=>{
-     const held=window.contactHeldRefresh={active:true,callbacks:[]};
-     const method=BX.rest.callMethod,batch=BX24.callBatch;
-     BX.rest.callMethod=function(name,params,callback){
-      return method.call(this,name,params,result=>{if(held.active&&['tasks.task.list','task.elapseditem.getlist'].includes(name))held.callbacks.push(()=>callback(result));else callback(result);});
-     };
-     BX24.callBatch=function(calls,callback){
-      return batch.call(this,calls,result=>{if(held.active&&Object.values(calls).some(call=>['tasks.task.list','task.elapseditem.getlist'].includes(call?.method)))held.callbacks.push(()=>callback(result));else callback(result);});
-     };
-    });
+    const expandedReport=holdReport();
     await page.locator('.pena-native-time-project-save').click();
-    await page.waitForFunction(()=>window.contactHeldRefresh.callbacks.length>0);
+    await expandedReport;
     const pendingSave=await page.evaluate(()=>{window.contactExceptionProbe.sync();return{seconds:window.contactExceptionProbe.record()?.data?.totalSeconds,verified:window.contactExceptionProbe.record()?.hasVerifiedData,total:document.querySelector('.pena-native-time-total-value')?.textContent,visits:window.contactExceptionProbe.visits()};});
     assert.equal(pendingSave.seconds,6000);assert.equal(pendingSave.verified,true);assert.equal(pendingSave.total,'≥ 1 ч 40 мин','Retain the confirmed lower bound while the expanded scope is pending');assert.deepEqual(pendingSave.visits,visitsBeforeSave);
-    await page.evaluate(()=>{window.contactHeldRefresh.active=false;for(const fn of window.contactHeldRefresh.callbacks.splice(0))fn();});
-    await page.waitForFunction(()=>window.contactExceptionProbe.record()?.hasCompleteSnapshot && window.contactExceptionProbe.record()?.data?.totalSeconds===6000);
+    releaseReport();
+    await waitForReport(6000);
     assert.deepEqual(await page.evaluate(()=>window.contactExceptionProbe.visits()),visitsBeforeSave);
     await phase('Chromium: changing project selection cancels a queued ADD before validation or mutation',async()=>{
      await page.evaluate(()=>window.contactExceptionProbe.prepare({taskId:'5',title:'Задача 5'}));await minutes.fill('10');
@@ -287,6 +333,8 @@ try {
      assert.equal(after.taskGetCalls.length,before.taskGetCalls.length);
      return {extraWrites:0,extraEligibilityReads:0};
     });
+    assert.equal(await page.evaluate(()=>window.timeAddCalls.length),1);
+    assert.ok(moduleReads.every(r=>r.user==='7'&&r.day===reportDay&&r.to===reportDay));
     assert.deepEqual(errors,[]);
     report.browserSnapshots=snapshots;
     return {initialSeconds:5400,acceptedSeconds:6000,reloadedSeconds:6000,pendingSaveAllSeconds:6000,finalSaveAllSeconds:6000,addCalls:1,additionalCatalogRequestsBeforeSettings:0};
@@ -295,7 +343,7 @@ try {
     report.browserSnapshots=snapshots;report.browserErrors=errors;
     await page.screenshot({path:new URL('./artifacts/time-contact-project-exception-failure.png',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1')}).catch(()=>{});
     throw error;
-   } finally {await browser.close();await server.close();}
+   } finally {releaseReport();report.moduleReads=moduleReads;await browser.close();await server.close();}
   });
  }
 } finally {

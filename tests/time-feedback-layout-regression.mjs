@@ -20,9 +20,11 @@ const injected = source.replace(boot, boot + `
     sync: () => _syncDialogTimeUi(_dialogControlNativeSwitcherNode),
     show(partial, failures = false) {
       const range = _getDialogTimeSelectedRange();
-      const data = _PENA_TIME_CONTROL.aggregateElapsedItems([
-        {ID:'4001', TASK_ID:'101', USER_ID:'7', SECONDS:5400, CREATED_DATE:range.from+'T12:00:00+03:00'}
+      const data = _PENA_TIME_CONTROL.reportSummary([{taskId:'101', seconds:5400}], range);
+      const journal = _PENA_TIME_CONTROL.aggregateElapsedItems([
+        {ID:'4001', TASK_ID:'101', USER_ID:'7', SECONDS:5435, CREATED_DATE:range.from+'T12:00:00+03:00'}
       ]);
+      Object.assign(data, {items:journal.items, entryCount:1, detailsPending:false});
       data.coverage = {complete:!partial, checkedTasks:partial ? 2 : 3, totalTasks:3};
       const taskFreshness = failures ? {'102':{unavailable:true, failure:{message:'Нет доступа к задаче',code:'ACCESS_DENIED'}}} : {};
       // Pin only the synthetic report during the measurement. Background

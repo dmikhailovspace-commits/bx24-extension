@@ -33,7 +33,10 @@ const raw = (id, taskId, seconds = 60, date = '2026-09-07', userId = '7') => ({
 });
 
 function loadFixture() {
-  const state = { now: 1000000, scope: 'portal:7', rows: [raw(1, '40', 600), raw(2, '41', 1200)], calls: [], denied: new Set(), missing: false, hold: null };
+  // The report and the editable entries are independent responses.
+  const state = { now: Date.parse('2026-09-07T12:00:00Z'), scope: 'portal:7',
+    report: new Map([['40',600],['41',1200]]), reports: 0, rows: [raw(1,'40',635),raw(2,'41',1235)],
+    calls: [], denied:new Set(), missing:false, hold:null };
   class Clock extends Date { static now() { return state.now; } }
   const range = { from: '2026-09-07', to: '2026-09-07' };
   const eligibility = new Map(Array.from({ length: 41 }, (_, i) => [String(i + 1), i !== 40]));
@@ -41,10 +44,22 @@ function loadFixture() {
     _PENA_TIME_CONTROL: time, _dialogTimeRange: range, _dialogTimePortalDateKey: range.from, _dialogTimeView: 'day', _dialogControlNativeWorkspaceTab: 'time',
     _dialogTimeCache: new Map(), _dialogTimeInFlight: new Map(), _dialogTimeRangeRevisions: new Map(), _dialogTimeTaskRevisions: new Map(), _dialogTimeTaskLogEvidence:new Map(),
     _dialogTimeForcedRefreshes: new Map(), _dialogTimeRangeRechecks: new Map(), _dialogTimePanelRefreshes: new Map(),
-    // This low-level elapsed oracle starts after project selection and catalog commit.
+    // Simulate a selected project with 41 eligible or historical tasks.
     // Actual first-run/settings gates are covered by time-project-scope-regression.
     _dialogTimeCatalogCursor: 1, _dialogTimeCatalogScope: 'portal:7',
     _getDialogTimeProjectScopeKey: () => state.scope,
+    _getDialogTimeCalendarZone: () => ({utcOffsetMinutes:180}),
+    _readDialogTimeProjectPreference: () => ({all:false,ids:['10']}),
+    _dialogTimeBootstrapToken:null, _dialogTimeProjectCatalogDirty:false, _scheduleDialogTimeElapsedRefresh:()=>{},
+    _fetchDialogDayReport: async (end,user,from,period) => {
+      assert.equal(from,range.from); assert.equal(end,range.to); assert.equal(user,'7'); assert.equal(period,false);
+      state.reports++;
+      const rows = Array.from(state.report,([taskId,seconds])=>({taskId,seconds,groupId:'10'}));
+      rows.push({taskId:'5000',seconds:3600,groupId:'15'});
+      if (state.hold) {const hold=state.hold;state.hold=null;await hold;}
+      if (state.error) return {error:state.error};
+      return {rows};
+    },
     _dialogTimeProjectTaskIds: new Set(eligibility.keys()),
     _isDialogTimeProjectTask: id => eligibility.has(String(id)),
     _isDialogTimeWritableTask: id => eligibility.has(String(id)),
@@ -66,7 +81,6 @@ function loadFixture() {
         const rows = state.rows.filter(r => String(r.TASK_ID) === String(p[0]) && r.CREATED_DATE >= p[2]['>=CREATED_DATE'] && r.CREATED_DATE < p[2]['<CREATED_DATE'] && Number(r.USER_ID) === p[2].USER_ID);
         return { data: structuredClone(rows.slice((p[4].NAV_PARAMS.iNumPage - 1) * 50, p[4].NAV_PARAMS.iNumPage * 50)) };
       });
-      if (state.hold) { const hold = state.hold; state.hold = null; await hold; }
       if (state.missing) return pages.map((page, i) => i === 0 ? undefined : page);
       if (paramsList.some(p => state.denied.has(String(p[0])))) throw Object.assign(new Error('Denied'), {
         code: 'ACCESS_DENIED', partialPages: pages.map((p, i) => state.denied.has(String(paramsList[i][0])) ? undefined : p),
@@ -76,14 +90,21 @@ function loadFixture() {
     }
   });
   installTimeVmDependencies(context, injected);
-  const names = ['_getDialogTimeEligibleTaskIds', '_getDialogTimeWorkingTaskIds', '_getDialogTimeCacheKey', '_setDialogTimeCacheRecord', '_hasDialogTimeVerifiedData', '_loadDialogTimeRange', '_invalidateDialogTimeCachesForDates', '_applyDialogTimeOptimisticEntry'];
+  context._dialogTimeTaskRevisions.version = 0;
+  const names = ['_conflictingDialogDayReport','_readDialogDayReport','_loadDialogReportEntries', '_getDialogTimeWorkingTaskIds', '_getDialogTimeCacheKey', '_setDialogTimeCacheRecord', '_hasDialogTimeVerifiedData', '_loadDialogTimeRange', '_invalidateDialogTimeCachesForDates'];
   for (const name of names) {
     const marker = new RegExp(`\\t(?:async )?function ${name}\\(`).exec(injected);
     assert.ok(marker, `Missing function ${name}`);
     const end = injected.indexOf('\n\t}', marker.index) + 4;
     vm.runInContext(injected.slice(marker.index, end), context);
   }
-  return { state, context, range, record: () => context._dialogTimeCache.get(context._getDialogTimeCacheKey(range)) };
+  const load = async options => {
+    const data = await context._loadDialogTimeRange(range,options);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(!data?.reading, 'Editor should settle on this turn');
+    return data;
+  };
+  return { state, context, range, load, record: () => context._dialogTimeCache.get(context._getDialogTimeCacheKey(range)) };
 }
 
 await run('legacy getlist accepts positional payload and reaches all 127 own entries without pagination hints', async () => {
@@ -117,10 +138,14 @@ await run('defensive author/date filtering does not count foreign or out-of-rang
 await run('confirmed historical elapsed remains visible when task time tracking is now disabled', async () => {
   const context = vm.createContext({ _getDialogTimeIdentityScopeKey:()=> 'portal:7', _PENA_TIME_CONTROL: time, _getDialogTimeTaskEligibilityForDisplay: id => id !== '401' });
   installTimeVmDependencies(context, injected);
-  vm.runInContext(section('\tfunction _filterDialogTimeDataByEligibility(', '\n\tfunction _readDialogTimeManualDraft('), context);
-  const actual = context._filterDialogTimeDataByEligibility(time.aggregateElapsedItems([raw(1, '400', 600), raw(2, '401', 1200)]));
-  assert.equal(actual.entryCount, 2, 'Changing ALLOW_TIME_TRACKING to N must not erase existing own time');
-  assert.equal(actual.totalSeconds, 1800);
+  vm.runInContext(section('\tfunction _hasDialogTimeVerifiedData(', '\n\tfunction _formatDialogTimeDate('), context);
+  const actual = time.reportSummary([{taskId:'400',seconds:600},{taskId:'401',seconds:1200}],{from:'2026-09-07',to:'2026-09-07'});
+  const journal = time.aggregateElapsedItems([raw(1, '400', 635), raw(2, '401', 1235)]);
+  assert.equal(context._hasDialogTimeVerifiedData({data:journal,hasVerifiedData:true}),false);
+  Object.assign(actual,{items:journal.items,entryCount:journal.entryCount,detailsPending:false});
+  assert.equal(context._hasDialogTimeVerifiedData({data:actual,hasVerifiedData:true}),true);
+  assert.equal(actual.entryCount,2,'Changing ALLOW_TIME_TRACKING to N must not erase existing own time');
+  assert.equal(actual.totalSeconds,1800);
   return { enabledTaskSeconds: 600, historicalDisabledTaskSeconds: 1200, totalSeconds: actual.totalSeconds };
 });
 
@@ -130,65 +155,72 @@ if (!baseline) {
     await assert.rejects(time.loadElapsedItems({ from: '2026-09-07', to: '2026-09-07', userId: '7', taskIds: ['400'], callPages: async jobs => jobs.map(() => { calls++; return { data: Array.from({ length: 50 }, (_, i) => raw(i + 1, '400')) }; }) }));
     assert.equal(calls, 2); return { requestsBeforeFailure: calls, baselineRequests: 100 };
   });
-  await run('public range load covers all 41 accessible tasks including unseen contributor and historical N', async () => {
+  await run('one module report covers 41 tasks including unseen and historical; only reported rows need an editor read', async () => {
     const f = loadFixture();
-    const data = await f.context._loadDialogTimeRange(f.range);
-    assert.equal(data.totalSeconds, 1800); assert.equal(data.entryCount, 2);
-    assert.equal(data.coverage.complete, true); assert.equal(data.coverage.checkedTasks, 41);
-    assert.deepEqual([...new Set(f.state.calls.flat())].map(Number).sort((a,b) => a-b), Array.from({ length: 41 }, (_, i) => i + 1));
-    const calls = f.state.calls.length; await f.context._loadDialogTimeRange(f.range);
-    assert.equal(f.state.calls.length, calls, 'Fresh reopening must not repeat empty-task reads');
-    return { expectedSeconds: 1800, actualSeconds: data.totalSeconds, tasksRead: 41, coldBatches: calls, freshReopenRequests: 0 };
+    const data = await f.load();
+    assert.equal(data.totalSeconds,1800); assert.equal(data.entryCount,2);
+    assert.equal(data.coverage.complete,true); assert.equal(data.coverage.checkedTasks,2);
+    assert.equal(f.state.reports,1);
+    assert.deepEqual([...new Set(f.state.calls.flat())].sort(),['40','41']);
+    assert.equal(data.items.reduce((n,item)=>n+item.seconds,0),1870);
+    const calls=f.state.calls.length; await f.load();
+    assert.equal(f.state.reports,1);assert.equal(f.state.calls.length,calls);
+    return {expectedSeconds:1800,actualSeconds:data.totalSeconds,reportedTasks:2,projectTasks:41,freshReopenRequests:0};
   });
-  await run('fresh journals reuse confirmed tasks; expiry and manual refresh catch missed events', async () => {
-    const f = loadFixture(); await f.context._loadDialogTimeRange(f.range);
-    f.state.rows[0].SECONDS = 900; f.state.rows.push(raw(3, '30', 300));
-    const before=f.state.calls.length;f.state.now += 119999;
-    const retained=await f.context._loadDialogTimeRange(f.range);
-    assert.equal(retained.totalSeconds,1800);assert.equal(f.state.calls.length,before);
-    f.context._dialogTimeTaskRevisions.set('40',1);
-    const changed=await f.context._loadDialogTimeRange(f.range);
-    assert.equal(changed.totalSeconds,2100);assert.deepEqual([...f.state.calls.at(-1)],['40']);
-    const callsBeforeExpiry=f.state.calls.length;
-    f.state.now++;
-    const renewed=await f.context._loadDialogTimeRange(f.range);
+  await run('fresh report is reused, then a revision, expiry and manual refresh catch missed events', async () => {
+    const f=loadFixture();await f.load();
+    f.state.rows[0].SECONDS=900; f.state.report.set('40',900);
+    f.state.now+=29999;
+    assert.equal((await f.load()).totalSeconds,1800); assert.equal(f.state.reports,1);
+    f.context._dialogTimeTaskRevisions.version++;
+    assert.equal((await f.load()).totalSeconds,2100); assert.equal(f.state.reports,2);
+    f.state.rows.push(raw(3,'30',300)); f.state.report.set('30',300);
+    f.state.now+=30000;
+    const renewed=await f.load();
     assert.equal(renewed.totalSeconds,2400);assert.equal(renewed.entryCount,3);
-    assert.deepEqual(f.state.calls.slice(callsBeforeExpiry).flat().map(Number).sort((a,b)=>a-b),Array.from({length:41},(_,i)=>i+1));
-    f.state.rows.push(raw(4,'29',60));
-    const manual=await f.context._loadDialogTimeRange(f.range,{force:true});assert.equal(manual.totalSeconds,2460);assert.equal(manual.entryCount,4);
-    return { freshRequests:0,eventRequests:1,auditDiscoveredSeconds:300,manualDiscoveredSeconds:60,actualFinalSeconds:manual.totalSeconds };
+    f.state.rows.push(raw(4,'29',60)); f.state.report.set('29',60);
+    const manual=await f.load({force:true}); assert.equal(manual.totalSeconds,2460); assert.equal(manual.entryCount,4);
+    assert.equal(f.state.reports,4);
+    return {moduleReads:f.state.reports, freshRequests:0, actualFinalSeconds:manual.totalSeconds};
   });
-  await run('access-denied task does not erase other available records or claim complete coverage', async () => {
-    const f = loadFixture(); f.state.denied.add('1');
-    await assert.rejects(f.context._loadDialogTimeRange(f.range));
-    assert.equal(f.record().data.totalSeconds, 1800); assert.equal(f.record().data.coverage.complete, false);
-    assert.equal(f.record().status, 'error'); assert.equal(f.record().data.coverage.checkedTasks, 40);
-    return { availableSeconds: 1800, checkedTasks: 40, deniedTasks: 1, status: f.record().status };
+  for (const failure of ['denied','missing']) await run(failure+' editor responses never replace the module total or present partial edits', async () => {
+    const f=loadFixture();
+    if (failure==='missing') f.state.missing=true; else f.state.denied.add('40');
+    const data=await f.load();
+    assert.equal(data.totalSeconds,1800); assert.equal(data.detailsError,true);
+    assert.equal(data.items.length,0); assert.equal(data.entryCount,null);
+    assert.equal(f.record().status,'ready');assert.equal(f.state.reports,1);
+    return {totalSeconds:1800,editorAvailable:false};
   });
-  await run('missing batch response is an error rather than an empty successful task', async () => {
-    const f = loadFixture(); f.state.missing = true;
-    await assert.rejects(f.context._loadDialogTimeRange(f.range), 'Undefined response must not advance coverage');
-    assert.notEqual(f.record()?.data?.coverage?.complete, true);
-    return { rejectedMissingResponse: true };
+  await run('a module failure never falls back to journal data or a false zero', async () => {
+    const f=loadFixture();f.state.error='REPORT_INVALID';
+    await assert.rejects(f.load()); assert.equal(f.record().status,'error');
+    assert.ok(!f.record().data);assert.equal(f.state.calls.length,0);
+    f.state.error='';assert.equal((await f.load()).totalSeconds,1800);
+    f.state.error='REPORT_INVALID';await assert.rejects(f.load({force:true}));
+    assert.equal(f.record().status,'error');assert.equal(f.record().data.totalSeconds,1800);
+    return {retained:1800};
   });
-  await run('late pre-write snapshot cannot erase a confirmed entry or overwritten total', async () => {
-    const f = loadFixture(); await f.context._loadDialogTimeRange(f.range);
-    let release; f.state.hold = new Promise(resolve => { release = resolve; });
-    const oldRead = f.context._loadDialogTimeRange(f.range, { force: true });
-    await Promise.resolve();
-    f.context._invalidateDialogTimeCachesForDates(f.range.from, { taskId: '40' });
-    f.context._applyDialogTimeOptimisticEntry('40', 900, f.range.from, '1');
-    release(); await oldRead;
-    assert.equal(f.record().data.totalSeconds, 2100); assert.equal(f.record().data.entryCount, 2);
-    return { expectedConfirmedSeconds: 2100, actualConfirmedSeconds: f.record().data.totalSeconds };
+  await run('a late read cannot erase a post-write module confirmation', async () => {
+    const f=loadFixture(); await f.load();
+    let release;f.state.hold=new Promise(resolve=>{release=resolve;});
+    const oldRead=f.context._loadDialogTimeRange(f.range,{force:true});
+    await Promise.resolve(); assert.equal(f.state.reports,2);
+    f.context._invalidateDialogTimeCachesForDates(f.range.from,{taskId:'40'});
+    assert.equal(f.record().data.totalSeconds,1800);assert.equal(f.record().data.entryCount,null);
+    f.state.rows[0].SECONDS=900; f.state.report.set('40',900);
+    assert.equal((await f.load({force:true})).totalSeconds,2100);
+    release(); assert.equal(await oldRead,null);
+    assert.equal(f.record().data.totalSeconds,2100);assert.equal(f.record().data.entryCount,2);
+    return {expectedConfirmedSeconds:2100,actualConfirmedSeconds:f.record().data.totalSeconds};
   });
   await run('identity switch during a read discards the old response', async () => {
-    const f = loadFixture(); await f.context._loadDialogTimeRange(f.range);
+    const f = loadFixture(); await f.load();
     const previousKey = f.context._getDialogTimeCacheKey(f.range);
-    f.state.rows[0].SECONDS = 900;
+    f.state.rows[0].SECONDS = 900; f.state.report.set('40',900);
     let release; f.state.hold = new Promise(resolve => { release = resolve; });
     const oldRead = f.context._loadDialogTimeRange(f.range, { force: true });
-    await Promise.resolve(); f.state.scope = 'portal:8'; release(); await oldRead;
+    await Promise.resolve(); assert.equal(f.state.reports,2); f.state.scope = 'portal:8'; release(); assert.equal(await oldRead,null);
     assert.equal(f.context._dialogTimeCache.get(previousKey).data.totalSeconds, 1800);
     assert.equal(f.record(), undefined, 'New identity must not inherit the old confirmed total');
     return { previousConfirmedSeconds: 1800, lateDataPublished: false };

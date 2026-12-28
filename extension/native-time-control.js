@@ -942,9 +942,23 @@
 			request.then(value => finish(null, value), error => finish(error));
 			pump();
 		};
+		// A typed ID can join a background task lookup before it starts.
+		// Change only the waiting job's priority. Never dispatch a copy.
+		const promote = key => {
+			const job = queue.find(entry => entry.key === key);
+			if (!job || job.interactiveRead) return;
+			job.interactiveRead = true;
+			pump();
+		};
 		return {
 			run(method, key, run, options = {}) {
-				if (key && pending.has(key)) { deduplicated++; return pending.get(key); }
+				if (key && method === 'tasks.task.get') options.onQueued?.(() => promote(key));
+				if (key && pending.has(key)) {
+					const shared = pending.get(key);
+					deduplicated++;
+					if (options.interactiveRead) promote(key);
+					return shared;
+				}
 				if (options.liveEdit) liveQueued++;
 				const promise = new Promise((resolve, reject) => queue.push({ method, key, run, resolve, reject, queuedAt: Date.now(), ...options }));
 				if (key) pending.set(key, promise);
