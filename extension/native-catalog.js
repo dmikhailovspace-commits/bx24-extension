@@ -835,6 +835,7 @@
 		const makeId=()=>globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
 		const id=makeId(), ttl=10500;
 		let stopped=false, timer, token='', owner='', reader='', channel, database, privateLease;
+		let storageSignals=false;
 		let sequence=0, seen=0, flushQueued=false, started=false, needSnapshot=0, nextHello=0;
 		const rows=new Map(), changes=new Map(), events=new Map(), checks=new Map();
 		const own=()=>!!token && owner===token;
@@ -923,12 +924,16 @@
 		function send(body) {
 			if(stopped || privateLease || !hooks.current())return false;
 			const message={...body,sender:id};
+			// Some embedded browsers create a channel but reject sends later.
+			// Keep receiving both transports. A peer without a working channel
+			// must also receive replies, including the final verification.
+			if(channel && !storageSignals) {
+				try {channel.postMessage(message);return true;}
+				catch {storageSignals=true;}
+			}
 			try {
-				if(channel)channel.postMessage(message);
-				else {
-					localStorage.setItem(signalKey,JSON.stringify(message));
-					localStorage.removeItem(signalKey);
-				}
+				localStorage.setItem(signalKey,JSON.stringify(message));
+				localStorage.removeItem(signalKey);
 				return true;
 			} catch {return false;}
 		}
@@ -976,6 +981,7 @@
 				// If the last delta is lost there may be no later message to
 				// expose a gap. Reuse the normal heartbeat to advertise it.
 				lease={token:candidate,reader:id,until:Date.now()+ttl,seq:renewed ? sequence : 0};
+				if(!channel || storageSignals)lease.storage=true;
 				try {
 					localStorage.setItem(leaseKey,JSON.stringify(lease));
 					lease=read();
@@ -988,6 +994,7 @@
 			}
 			owner=lease?.token || '';
 			reader=lease?.reader || '';
+			if(lease?.storage===true)storageSignals=true;
 			if(before!==owner) {
 				resetGeneration();
 				if(own()) {
@@ -1125,7 +1132,12 @@
 		}
 		function onStorage(event) {
 			if(event.key===leaseKey || !event.key)elect();
-			else if(!channel && event.key===signalKey && event.newValue)try{onMessage(JSON.parse(event.newValue));}catch{}
+			else if(event.key===signalKey && event.newValue)try {
+				const message=JSON.parse(event.newValue);
+				if(!message || typeof message.sender!=='string' || message.sender===id)return;
+				storageSignals=true;
+				onMessage(message);
+			} catch {}
 		}
 		function visibility() {
 			if(document.hidden){release();return;}

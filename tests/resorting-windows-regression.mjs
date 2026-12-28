@@ -97,9 +97,11 @@ function portal({ seed, userId, count, changed, work, done, hold, packets }) {
     const records = Object.entries(jobs).map(([k, job]) => [k, query(job.method, job.params)]);
     if (records.some(([,value]) => !value)) return batch(jobs, callback, ...args);
     const pages = Object.fromEntries(records.map(([k, value]) => [k, answer(value)]));
-    if (packets) {
-      const size = records.reduce((n, [, value]) => n + (value.tasks?.length || 1), 0);
-      batches.push({size, reply: () => callback(pages)});
+    // Only the initial reader's responses are held. A successor can request
+    // missing tasks normally, even before the old page has finished closing.
+    if (packets && seed) {
+      const ids = records.flatMap(([, value]) => (value.tasks || [value.task]).map(row => row.ID));
+      batches.push({ids, reply: () => callback(pages)});
     } else deliver(() => callback(pages));
   };
   const moves = [], failures = [];
@@ -366,11 +368,11 @@ async function observeSelection(bx) {
   await review(bx);
 }
 
-async function largePackets(context, size, late) {
+async function largePackets(context, {size, late = false, handoff = false}) {
   const first = await openPortal(context, {seed: true, packets: true});
   await observeSelection(first);
   await first.waitForFunction(() => testPortal.batches.length === 2);
-  const release = n => first.evaluate(n => testPortal.batches.find(batch => batch.size === n).reply(), n);
+  const release = n => first.evaluate(n => testPortal.batches.find(batch => batch.ids.length === n).reply(), n);
   if (late) {
     await release(size);
     await first.waitForFunction(n => document.querySelectorAll('.pena-automation-ticket-heading input:enabled').length === n, size);
@@ -396,29 +398,43 @@ async function largePackets(context, size, late) {
     await bx.bringToFront();
     await status(bx).filter({hasText: /^Выбрано: 0$/}).waitFor();
     layout.push(await widths(bx));
-    const box = i ? bulk(bx).locator('input') : bx.locator('.pena-automation-ticket-heading input:enabled').first();
+    const selectAll = handoff ? bx === first : bx === second;
+    const box = selectAll ? bulk(bx).locator('input') : bx.locator('.pena-automation-ticket-heading input:enabled').first();
     await box.check();
     const ids = await selected(bx);
-    assert.equal(ids.length, i ? size : 1);
+    assert.equal(ids.length, selectAll ? size : 1);
     choices.push(ids);
     assert.equal(await status(bx).innerText(), 'Выбрано: ' + ids.length);
     assert.deepEqual(await widths(bx), layout[i], 'Selection changed the panel width');
   }
-  await release(650 - size);
+  let missing = [], calls;
+  if (handoff) {
+    // Lose the owner's outstanding response. The second tab must preserve
+    // both the already verified rows and its own selection.
+    calls = await readLog(first);
+    assert.deepEqual(await readLog(second), []);
+    missing = await first.evaluate(n => testPortal.batches.find(batch => batch.ids.length === n).ids, 650 - size);
+    await first.close();
+  } else await release(650 - size);
   for (const [i, bx] of tabs.entries()) {
+    if (handoff && bx === first) continue;
     const final = 'Выбрано: ' + choices[i].length + ' из 650';
     await status(bx).filter({hasText: final}).waitFor();
     assert.equal(await bx.locator('.pena-automation-ticket-heading input:enabled').count(), 650);
     assert.deepEqual(await selected(bx), choices[i], 'The last packet changed the selected tasks');
     assert.deepEqual(await widths(bx), layout[i], 'The last packet changed the panel width');
     const states = await bx.evaluate(() => testPortal.states);
-    console.log(JSON.stringify({size, late, tab: i + 1, states}));
+    console.log(JSON.stringify({size, late, handoff, tab: i + 1, states}));
     assert.deepEqual(states, ['Выбрано: 0', 'Выбрано: ' + choices[i].length, final], 'A partial packet was shown as a final result');
   }
-  const calls = await readLog(first);
+  calls ||= await readLog(first);
   assert.equal(calls.length, 13);
   assert.equal(new Set(reads(calls)).size, 650);
-  assert.deepEqual(await readLog(second), []);
+  const successor = await readLog(second);
+  if (handoff) console.log(JSON.stringify({received: size, late, successor: summarize(successor)}));
+  assert.deepEqual(reads(successor).sort(), missing.sort(), 'A successor should read exactly the missing task IDs, once each');
+  assert.equal(successor.length, missing.length / 50);
+  assert.deepEqual(await second.evaluate(() => [testPortal.moves, testPortal.failures]), [[], []]);
 }
 
 async function launchProfile() {
@@ -441,9 +457,12 @@ try {
     mkdirSync(dirname(path), {recursive: true});
     writeFileSync(path, bytes);
   }
-  for (const [size, late] of [[350, false], [300, true]]) {
+  for (const scenario of [
+    {size: 350}, {size: 300, late: true},
+    {size: 350, handoff: true}, {size: 300, late: true, handoff: true}
+  ]) {
     await launchProfile();
-    await largePackets(context, size, late);
+    await largePackets(context, scenario);
     await context.close();
   }
   await launchProfile();

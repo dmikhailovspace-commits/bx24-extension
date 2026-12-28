@@ -11,9 +11,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '10.0.3';
+	window.__ANITREC_RUNNING__ = '10.0.4';
 
-	const VER = '10.0.3';
+	const VER = '10.0.4';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -5931,6 +5931,7 @@
 			const previous = _getDialogRecentMeta(id) || {};
 			const taskKey = scope+':'+rawTaskId;
 			const changedAt = window.__PENA_NATIVE_CATALOG__.automationChangedAt(task);
+			if(automationEvidence && (_reviewDenied.get(taskKey)?.at||0)>automationEvidence.readAt)continue;
 			const priorVersion = _dialogAutomationVerifiedTasks.get(taskKey)?.changedAt || 0;
 			if (automationEvidence && changedAt && changedAt<priorVersion) continue;
 			const changedAfterRead = automationEvidence && ((_dialogAutomationTaskRevisions.get(taskKey)||0) !== (automationEvidence.revisions.get(taskKey)||0) ||
@@ -5968,6 +5969,10 @@
 			if (automationEvidence?.readAt) {
 				if (_dialogAutomationVerifiedTasks.get(taskKey)?.id !== id && (aliases ||= _dialogAutomationAliases()).has(rawTaskId)) {
 					automationEvidence.changedIds?.add(id);
+				}
+				if(_reviewDenied.delete(taskKey)) {
+					automationEvidence.changedIds?.add(id);
+					_reviewInputRevision++;
 				}
 				const proof={at:automationEvidence.readAt,id,changedAt:changedAt || priorVersion};
 				_dialogAutomationVerifiedTasks.set(taskKey,proof);
@@ -13518,6 +13523,26 @@ if (_presetChannel) {
 	let _reviewSync=null;
 	let _dialogDeferredTaskHead='';
 	const _reviewInvalidatedAt=new Map();
+	// A denial belongs to this task and account. An omitted list row, a
+	// transport failure or a method-level restriction is never such a proof.
+	const _reviewDenied=new Map();
+	function _reviewTaskDenied(error) {
+		return _PENA_TIME_CONTROL?.isTaskNotAccessibleError?.(error) ||
+			(error?.code==='ACCESS_DENIED' && /^(?:access denied|доступ запрещ[её]н)\.?$/i.test(String(error.description || '').trim()));
+	}
+	function _denyReviewTask(scope,taskId,at,publish=false) {
+		const key=scope+':'+taskId;
+		if(!(at>0) || scope!==_getDialogTimeIdentityScopeKey() || _dialogAutomationDeleted.has(key) ||
+			at<(_reviewInvalidatedAt.get(key)||0) || at<(_dialogAutomationVerifiedTasks.get(key)?.at||0) ||
+			at<=(_reviewDenied.get(key)?.at||0))return false;
+		const row={taskId,at,denied:true};
+		_reviewDenied.set(key,row);
+		_dialogAutomationVerifiedTasks.delete(key);
+		_dialogAutomationRefreshAttempts.set(key,at+60000);
+		_reviewInputRevision++;
+		if(publish && _reviewSync?.scope===scope && _reviewSync.own())_reviewSync.publish(row);
+		return true;
+	}
 	function _reviewProof(scope,taskId,proof) {
 		const key=scope+':'+taskId;
 		if(!proof || _dialogAutomationDeleted.has(key) || _dialogAutomationDirtyTasks.has(key))return null;
@@ -13529,6 +13554,14 @@ if (_presetChannel) {
 		return meta?.availability==='checking' && !meta.availabilityReason &&
 			!meta.availabilityCheckedAt && !meta.detailBlockedUntil;
 	}
+	// A cold replica can inherit an unfinished list. Only the explicit
+	// task/chat pair may replace its startup placeholder. A denied source,
+	// conflict or backoff marker is never a candidate for this recovery.
+	function _reviewWaitingSource(item,meta,key) {
+		return _reviewPlaceholder(meta) && _dialogHasPlacement(item) &&
+			/^chat[1-9]\d*$/.test(item.id) && /^[1-9]\d*$/.test(item.taskId) &&
+			(!meta.taskId || String(meta.taskId)===String(item.taskId)) && !_dialogAutomationVerifiedTasks.has(key);
+	}
 	function _applyReviewReplica(scope,batch) {
 		if(_getDialogTimeIdentityScopeKey()!==scope || !_isPenaExtensionEnabled())return;
 		const now=Date.now();
@@ -13536,7 +13569,11 @@ if (_presetChannel) {
 		for(const row of batch) {
 			if(!row || !/^[1-9]\d*$/.test(row.taskId) || !Number.isFinite(row.at) || row.at>now)continue;
 			const key=scope+':'+row.taskId, prior=_dialogAutomationVerifiedTasks.get(key);
-			if(row.at<(prior?.at||0) || row.at<(_reviewInvalidatedAt.get(key)||0))continue;
+			if(row.at<(prior?.at||0) || row.at<(_reviewInvalidatedAt.get(key)||0) || row.at<(_reviewDenied.get(key)?.at||0))continue;
+			if(row.denied===true) {
+				if(_denyReviewTask(scope,row.taskId,row.at))changed=true;
+				continue;
+			}
 			if(row.invalidated) {
 				if(row.deleted && !_dialogAutomationDeleted.has(key)) {
 					_receiveDialogAutomationTask(row.taskId,null,{deleted:true,remote:true,at:row.at});
@@ -13565,6 +13602,7 @@ if (_presetChannel) {
 			_dialogAutomationDirtyTasks.delete(key);
 			_dialogAutomationExpected.delete(key);
 			_reviewInvalidatedAt.delete(key);
+			_reviewDenied.delete(key);
 			_dialogAutomationRefreshAttempts.delete(key);
 			_dialogAutomationAttempts.delete(key);
 			_dialogAutomationRetryDelays.delete(key);
@@ -13595,6 +13633,7 @@ if (_presetChannel) {
 				verify:(ids,current,progress)=>_verifyReviewTasks(scope,ids,current,progress),
 				invalidate:change=>_receiveDialogAutomationTask(change.id,change.fields,{...change,remote:true}),
 				seed:publish=>{
+					for(const [key,row] of _reviewDenied)if(key.startsWith(scope+':'))publish(row);
 					for(const [key,proof] of _dialogAutomationVerifiedTasks) {
 						if(!key.startsWith(scope+':'))continue;
 						const row=_reviewProof(scope,key.slice(scope.length+1),proof);
@@ -13617,7 +13656,8 @@ if (_presetChannel) {
 			fields:window.__PENA_NATIVE_CATALOG__.taskAutomationFacts(fields||{})}))return;
 		if(invalidate || deleted || added) {
 			const observed=remote && Number.isFinite(at) && at>0 ? Math.min(Date.now(),at) : Date.now();
-			if(remote && observed<(_dialogAutomationVerifiedTasks.get(taskKey)?.at||0))return;
+			if(remote && (observed<(_dialogAutomationVerifiedTasks.get(taskKey)?.at||0) || observed<(_reviewDenied.get(taskKey)?.at||0)))return;
+			if(deleted || added)_reviewDenied.delete(taskKey);
 			_reviewInvalidatedAt.set(taskKey,observed);
 		}
 		_reviewInputRevision++;
@@ -14394,7 +14434,10 @@ if (_presetChannel) {
 		return edits.length ? edits : null;
 	}
 	function _dialogAutomationSourceMissing(item,mode,meta = _getDialogRecentMeta(item.id),aliases = null,scope = null) {
-		if (mode==='tasks' && item.taskId && _dialogAutomationDeleted.size && _dialogAutomationDeleted.has((scope ?? _getDialogTimeIdentityScopeKey())+':'+item.taskId)) return true;
+		if (mode==='tasks' && item.taskId && (_dialogAutomationDeleted.size || _reviewDenied.size)) {
+			const key=(scope ?? _getDialogTimeIdentityScopeKey())+':'+item.taskId;
+			if (_dialogAutomationDeleted.has(key) || _reviewDenied.has(key)) return true;
+		}
 		if (!meta || _isDialogControlItemUnavailable(item,meta)) return true;
 		if (mode==='tasks' && item.taskId && meta.taskId && String(item.taskId)!==String(meta.taskId)) return true;
 		if (mode==='tasks' && item.taskId && (aliases || _dialogAutomationAliases()).has(String(item.taskId)) &&
@@ -14573,6 +14616,11 @@ if (_presetChannel) {
 					delete reviews[item.id];
 					continue;
 				}
+				if (mode==='tasks' && _reviewDenied.has(scope+':'+item.taskId)) {
+					if (reviews[item.id]) reviews[item.id].ticket=null;
+					if (unresolved && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId) && !locked.has(item.id)) unresolved.push(item);
+					continue;
+				}
 				// Pull can arrive before the catalog. Require Bitrix to supply the chat ID.
 				if (unresolved && !locked.has(item.id) && !_isDialogControlItemUnavailable(item,meta) &&
 					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId)) {
@@ -14581,7 +14629,8 @@ if (_presetChannel) {
 				// A replica initially knows the placement but only has a placeholder
 				// for the source. Count it as pending until the owner's proof arrives.
 				if (!previewRules && mode === 'tasks' && !locked.has(item.id) && _dialogHasPlacement(item) && item.taskId &&
-					(!meta || (following && _reviewPlaceholder(meta) && !_dialogAutomationVerifiedTasks.has(scope+':'+item.taskId)))) {
+					(!meta || ((following || sameRules && last.waiting?.has(item.id)) &&
+						_reviewWaitingSource(item,meta,scope+':'+item.taskId)))) {
 					collect(item,_dialogAutomationDirtyTasks.has(scope+':'+item.taskId));
 				} else if (reviews[item.id]) reviews[item.id].ticket = null;
 				continue;
@@ -14948,6 +14997,7 @@ if (_presetChannel) {
 	function _dialogAutomationRefreshCandidates(scope, nextDueOnly = false, batchLimit = Infinity) {
 		const items = _getDialogControlItemsForMode('tasks');
 		const pending = _dialogAutomationPending(scope,items);
+		const review = _dialogAutomationReviewed.get('tasks');
 		if (_dialogAutomationRefreshCursor.scope !== scope || _dialogAutomationRefreshCursor.items !== items) {
 			_dialogAutomationRefreshCursor = {scope, items, index:0};
 		}
@@ -14966,11 +15016,14 @@ if (_presetChannel) {
 			const due = _dialogAutomationDue(key,pending?.has(taskId));
 			if (Number.isFinite(batchLimit) && due > now &&
 				(due > joinUntil || pending?.has(taskId) || (_dialogAutomationRefreshAttempts.get(key)||0) > now)) return;
-			if (_isDialogControlItemUnavailable(item)) return;
+			const meta = _getDialogRecentMeta(item.id);
+			const inherited = _isDialogControlItemUnavailable(item,meta);
+			if (inherited && !(review?.scope===scope && (review.waiting?.has(item.id) || _reviewDenied.has(key)) &&
+				_reviewWaitingSource(item,meta,key))) return;
 			if (nextDueOnly) {
 				earliest = Math.min(earliest, due);
 			} else {
-				candidates.set(taskId, {item,key,due});
+				candidates.set(taskId, {item,key,due,inherited});
 			}
 		};
 		// Renew proposals in the existing list request before the hard expiry.
@@ -14992,7 +15045,6 @@ if (_presetChannel) {
 		}
 		// Unresolved placements precede the rolling missed-event audit. Both
 		// paths share the same per-task deduplication and eligibility checks.
-		const review = _dialogAutomationReviewed.get('tasks');
 		if (Number.isFinite(batchLimit) && review?.scope===scope && review.items===items && review.awaitingRefresh.size) {
 			for (const item of items) {
 				if (candidates.size>=batchLimit) break;
@@ -15052,7 +15104,7 @@ if (_presetChannel) {
 		}
 		for(const id of ids) {
 			const key=scope+':'+id;
-			if(!expected.has(id) || _dialogAutomationDirtyTasks.has(key) || _dialogAutomationDeleted.has(key))fail();
+			if(!expected.has(id) || _dialogAutomationDirtyTasks.has(key) || _dialogAutomationDeleted.has(key) || _reviewDenied.has(key))fail();
 			revisions.set(key,_dialogAutomationTaskRevisions.get(key)||0);
 		}
 		const pages=[], found=new Map(), rows=[];
@@ -15098,7 +15150,7 @@ if (_presetChannel) {
 			if(!valid() || found.size!==ids.length)fail();
 			for(const [key,revision] of revisions) {
 				if((_dialogAutomationTaskRevisions.get(key)||0)!==revision || _dialogAutomationDirtyTasks.has(key) ||
-					_dialogAutomationDeleted.has(key) || (_dialogAutomationVerifiedTasks.get(key)?.at||0)>started)fail();
+					_dialogAutomationDeleted.has(key) || _reviewDenied.has(key) || (_dialogAutomationVerifiedTasks.get(key)?.at||0)>started)fail();
 			}
 			const changedIds=new Set();
 			if(_mergeDialogTaskCatalogRows(rows,{scope,revisions,readAt:started,changedIds})!==ids.length)fail();
@@ -15148,11 +15200,19 @@ if (_presetChannel) {
 			try { answers=await _callBxRestPagesFast(jobs,Math.max(...active.map(([,entry])=>timeout(entry.key))),request); }
 			catch (error) { answers=error.partialPages || []; failure=error; }
 			singles=[];
+			const anySuccess=answers.some(Boolean);
+			// Some clients copy one transport rejection to every subcommand.
+			// Without a successful sibling, verify task access individually,
+			// bounded by the same small card budget as a sparse list gap.
+			let confirmBudget=!anySuccess && !failure?.batchTransportUnavailable && !_isBxRestBatchPressureError(failure) ? 5 : 0;
 			for (const [i,[id,entry]] of active.entries()) {
 				const error=failure?.partialErrors?.[i] || failure;
 				if (answers[i]) accept(answers[i].data,id,entry,rows);
 				else if (failure?.batchTransportUnavailable || error?.code==='BATCH_PARTIAL_RESPONSE') singles.push([id,entry]);
-				else fail(error,id,entry.key);
+				else if (confirmBudget && failure?.partialErrors?.[i] && _reviewTaskDenied(error)) {
+					confirmBudget--;
+					singles.push([id,entry]);
+				} else fail(error,id,entry.key,!!failure?.partialErrors?.[i] && anySuccess);
 			}
 			if (current() && rows.size) publishRows(rows,readAt);
 		}
@@ -15405,7 +15465,7 @@ if (_presetChannel) {
 				if (!entry || (_dialogAutomationTaskRevisions.get(entry.key)||0)!==(evidence.revisions.get(entry.key)||0)) continue;
 				if (accepted.has(taskId)) { conflicts.add(taskId); continue; }
 				const aliases = taskAliases.get(taskId);
-				const requirePair = aliases || entry.item.importAwaitingSource || delta || _dialogAutomationVerifiedTasks.get(entry.key)?.changedAt;
+				const requirePair = aliases || entry.inherited || _reviewDenied.has(entry.key) || entry.item.importAwaitingSource || delta || _dialogAutomationVerifiedTasks.get(entry.key)?.changedAt;
 				const chatId = _dialogAutomationTaskChatId(task,taskId,requirePair ? '' : entry.item.id);
 				if (!chatId) continue;
 				if (!(aliases ? aliases.has(chatId) : chatId === entry.item.id) ||
@@ -15428,7 +15488,7 @@ if (_presetChannel) {
 				for (const [id,task] of records) {
 					const {key}=requested.get(id);
 					if (conflicts.has(id) || (_dialogAutomationTaskRevisions.get(key)||0)!==(evidence.revisions.get(key)||0) ||
-						(_dialogAutomationVerifiedTasks.get(key)?.at||0)>readAt) continue;
+						(_dialogAutomationVerifiedTasks.get(key)?.at||0)>readAt || (_reviewDenied.get(key)?.at||0)>readAt) continue;
 					rows.push(task);
 				}
 				const changedIds=new Set();
@@ -15479,7 +15539,12 @@ if (_presetChannel) {
 				const valid = key => current() &&
 					(_dialogAutomationTaskRevisions.get(key)||0)===(evidence.revisions.get(key)||0) &&
 					(_dialogAutomationVerifiedTasks.get(key)?.at||0)<=evidence.readAt;
-				const fail = (error,id,key) => {
+				const fail = (error,id,key,individual=true) => {
+					if (individual && valid(key) && _reviewTaskDenied(error)) {
+						held.delete(id);
+						_denyReviewTask(scope,id,_dialogAutomationCardReads.get(key)||evidence.readAt,true);
+						return;
+					}
 					if (error?.localTimeout && valid(key) && firstAttempts.has(key)) _dialogAutomationRefreshAttempts.set(key,Date.now()+2000);
 					else if (!recordPressure(error) && valid(key) && review?.pending.has(id) && _isBxRestReadRetryable(error)) retryBeforeExpiry(key);
 				};
@@ -15833,7 +15898,7 @@ if (_presetChannel) {
 						const task = _extractTaskRecordFromData(data);
 						const aliases = _dialogAutomationAliases().get(taskId);
 						const stamped = _dialogAutomationVerifiedTasks.get(taskKey)?.changedAt;
-						const chatId = _dialogAutomationTaskChatId(task,taskId,aliases || stamped ? '' : item.id);
+						const chatId = _dialogAutomationTaskChatId(task,taskId,aliases || stamped || _reviewDenied.has(taskKey) ? '' : item.id);
 						// A successful transport can still return an empty task. Use the
 						// same fenced list fallback once, never for a conflicting ID.
 						if (!chatId && !(task?.ID ?? task?.id) && liveEdit && item.id && item.taskId && !aliases &&
@@ -15876,6 +15941,8 @@ if (_presetChannel) {
 							_dialogAutomationAttempts.delete(key);
 							return;
 						}
+						if (item.taskId && readAt && coordinator.valid(generation) && _reviewTaskDenied(error))
+							_denyReviewTask(scope,String(item.taskId),readAt,true);
 						_dialogAutomationAttempts.set(key,Date.now());
 						const previous = _dialogAutomationRetryDelays.get(key);
 						if (error?.localTimeout && item.taskId && _dialogAutomationDirtyTasks.has(key)) {

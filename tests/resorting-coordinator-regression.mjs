@@ -29,7 +29,7 @@ function fixture({ quota = false, fallback = false } = {}) {
   function facts(taskId) {
     return { taskId, id: 'chat' + taskId, at: now, changedAt: now - 3000, facts: { status: '5' } };
   }
-  function open(account = scope) {
+  function open(account = scope, available = !fallback) {
     const window = new EventTarget();
     const document = Object.assign(new EventTarget(), { hidden: false });
     const navigator = { onLine: true };
@@ -46,6 +46,7 @@ function fixture({ quota = false, fallback = false } = {}) {
     class Channel {
       constructor(name) { this.name = name; channels.add(this); }
       postMessage(value) {
+        if(state.broken)throw new Error('Transport closed');
         messages.push(structuredClone(value));
         for (const target of channels) {
           if (target === this || target.name !== this.name || bus.drop(value)) continue;
@@ -60,7 +61,7 @@ function fixture({ quota = false, fallback = false } = {}) {
       crypto: { randomUUID: () => 'id-' + ++serial },
       Date: class extends Date { static now() { return now; } },
       localStorage: { getItem: key => keys.get(key) ?? null, setItem: store, removeItem: key => store(key, null) },
-      BroadcastChannel: fallback ? undefined : Channel,
+      BroadcastChannel: available ? Channel : undefined,
       setTimeout: schedule, setInterval: (fn, ms) => schedule(fn, ms, true),
       clearTimeout: key => timers.delete(key), clearInterval: key => timers.delete(key)
     };
@@ -103,6 +104,26 @@ function fixture({ quota = false, fallback = false } = {}) {
   assert.equal(state.changes, 1);
   c.close();
   assert.equal(timers.size, 0);
+}
+
+for (const failure of ['request', 'reply', 'no reader channel', 'no follower channel']) {
+  const { open, facts, keys, timers }=fixture();
+  const lead=open(scope, failure!=='no reader channel');
+  const follower=open(scope, failure!=='no follower channel');
+  await settle();
+  lead.state.broken=failure==='reply';
+  follower.state.broken=failure==='request';
+  const rows=await follower.c.verify(['103','104']);
+  assert.deepEqual(Array.from(rows,row=>row.taskId),['103','104'],failure);
+  assert.deepEqual(lead.state.reads,[['103','104']],failure);
+  assert.deepEqual(follower.state.reads,[]);
+  lead.c.publish(facts('105'));
+  await settle();
+  assert.equal(follower.state.applied.at(-1).taskId,'105');
+  assert.equal([...keys.keys()].some(key=>key.endsWith('.signal')),false);
+  lead.c.close();
+  follower.c.close();
+  assert.equal(timers.size,0);
 }
 
 for (const fallback of [false, true]) {

@@ -36,15 +36,29 @@ function seedTasks(count) {
     && params.filter.ID.every(id => tasks.has(String(id))) && params.filter.ID.map(String);
   const hold = (keys, resolve) => {
     calls.push(keys);
-    held.push(() => resolve({error: () => null, data: () => ({tasks: keys.map(id => tasks.get(id))})}));
+    held.push(() => resolve({error: () => null, data: () => ({tasks: keys.filter(id=>!window.progressPortal.hidden.has(id)).map(id => tasks.get(id))})}));
   };
   BX.rest.callMethod = (name, params, callback, ...rest) => {
     const group = ids(name, params);
     if (group) return hold(group, callback);
-    if (name === 'tasks.task.get' && tasks.has(String(params.taskId))) calls.push([String(params.taskId)]);
+    if (name === 'tasks.task.get' && tasks.has(String(params.taskId))) {
+      const id=String(params.taskId);
+      calls.push([id]);
+      if(window.progressPortal.hidden.has(id)) {
+        const error=window.progressPortal.hidden.get(id);
+        return setTimeout(()=>callback({error:()=>error}),45);
+      }
+    }
     return method(name, params, callback, ...rest);
   };
   BX24.callBatch = (jobs, callback, ...rest) => {
+    const hidden=window.progressPortal.hidden;
+    if (Object.values(jobs).every(job=>job.method==='tasks.task.get' && hidden.has(String(job.params.taskId)))) {
+      const results={};
+      for(const [key,job] of Object.entries(jobs))results[key]={error:()=>hidden.get(String(job.params.taskId))};
+      window.progressPortal.accessBatches++;
+      return setTimeout(()=>callback(results),40);
+    }
     const pages = Object.entries(jobs).map(([key, job]) => [key, ids(job.method, job.params)]);
     if (pages.some(([,group]) => !group)) return batch(jobs, callback, ...rest);
     const result = {};
@@ -53,7 +67,7 @@ function seedTasks(count) {
       if (Object.keys(result).length === pages.length) callback(result);
     });
   };
-  window.progressPortal = {calls, held,
+  window.progressPortal = {calls, held, hidden:new Map(), accessBatches:0,
     append(count) {
       const rows=JSON.parse(localStorage.getItem(storage));
       add(rows,count);
@@ -103,6 +117,57 @@ async function loadCatalog(page,count,errors) {
   await page.clock.pauseAt(new Date(now));
   await page.goto(server.baseUrl+'/tests/native-consistency-harness.html?mode=tasks&nativeCatalog=1&nativeFirst=1&passThrough=1&lazyNative=1');
   await page.clock.runFor(420);
+}
+
+async function accessChanges() {
+  for (const count of [1,3,0]) {
+    const denied=count>0, available=12-count;
+    const page=await browser.newPage({viewport:{width:920,height:700}});
+    const errors=collectPageErrors(page);
+    page.setDefaultTimeout(4500);
+    try {
+      await loadCatalog(page,12,errors);
+      await open(page);
+      await page.evaluate(count=>{
+        for(let i=0;i<Math.max(count,1);i++)progressPortal.hidden.set(String(940000+i),count ?
+          {error:'ACCESS_DENIED',error_description:'Access denied'} :
+          {error:'ACCESS_DENIED',error_description:'Access denied to this method'});
+        progressPortal.held.splice(0).forEach(reply=>reply());
+      },count);
+      await page.clock.runFor(1200);
+      const panel=page.getByRole('dialog',{name:'Автосортировка'});
+      const auto=panel.locator('.pena-automation-auto-accept input');
+      const status=panel.locator('.pena-automation-bulk [role=status]');
+      const cards=panel.locator('.pena-automation-ticket-heading input:enabled');
+      assert.equal(await cards.count(),12-Math.max(count,1));
+      assert.equal(await page.evaluate(()=>progressPortal.accessBatches),count===3 ? 1 : 0);
+      assert.equal(await page.evaluate(()=>progressPortal.calls.filter(ids=>ids.length===1).length),Math.max(count,1));
+      assert.equal(await auto.isChecked(),false);
+      assert.equal(await auto.isEnabled(),denied);
+      assert.equal(await status.innerText(),denied ? 'Выбрано: 0 из '+available : 'Выбрано: 0');
+      if(!denied){ assert.deepEqual(errors,[]); continue; }
+      await cards.first().check();
+      assert.equal(await page.locator('.pena-review-toast:visible').count(),0);
+      const reads=await page.evaluate(()=>progressPortal.calls.length);
+      await panel.getByRole('button',{name:'Закрыть',exact:true}).click();
+      await open(page);
+      await page.clock.runFor(900);
+      assert.equal(await page.evaluate(()=>progressPortal.calls.length),reads);
+      assert.equal(await status.innerText(),'Выбрано: 0 из '+available);
+      await cards.first().check();
+      await page.evaluate(()=>progressPortal.hidden.clear());
+      await page.clock.fastForward(61000);
+      await page.clock.runFor(450);
+      await page.evaluate(()=>progressPortal.held.splice(0).forEach(reply=>reply()));
+      await page.clock.runFor(500);
+      assert.equal(await status.innerText(),'Выбрано: 1 из 12');
+      assert.equal(await cards.count(),12);
+      assert.equal(await page.evaluate(()=>progressPortal.moved()),0);
+      assert.equal(await auto.isChecked(),false);
+      assert.deepEqual(errors,[]);
+    } finally {await page.close();}
+  }
+  console.log('PASS: isolated task denial, method denial, warm reopen, recovery without automatic moves');
 }
 
 async function changingRulesView() {
@@ -428,6 +493,7 @@ try {
   assert.equal(await panel.locator('.pena-automation-ticket-heading input:enabled').count(),108,'Closing mid-check must not move any selected task');
   assert.equal(await panel.locator('progress').count(),0);
   assert.deepEqual(errors, []);
+  await accessChanges();
   await changingRulesView();
   await coldPackets(350,false);
   await coldPackets(300,false);
