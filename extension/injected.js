@@ -5970,7 +5970,7 @@
 				if (_dialogAutomationVerifiedTasks.get(taskKey)?.id !== id && (aliases ||= _dialogAutomationAliases()).has(rawTaskId)) {
 					automationEvidence.changedIds?.add(id);
 				}
-				if(_reviewDeferred.delete(taskKey))automationEvidence.changedIds?.add(id);
+				if(_reviewSources.delete(taskKey))automationEvidence.changedIds?.add(id);
 				if(_reviewDenied.delete(taskKey)) {
 					automationEvidence.changedIds?.add(id);
 					_reviewInputRevision++;
@@ -13527,16 +13527,43 @@ if (_presetChannel) {
 	// A denial belongs to this task and account. An omitted list row, a
 	// transport failure or a method-level restriction is never such a proof.
 	const _reviewDenied=new Map();
-	// A saved placement with no current chat is different from a pending
-	// request. Tell replicas which placeholders the reader had to skip.
-	const _reviewDeferred=new Map();
-	function _deferReviewSource(scope,taskId,id,at) {
-		const key=scope+':'+taskId;
-		if(!/^chat[1-9]\d*$/.test(id) || _reviewDeferred.get(key)?.id===id ||
+	// Only the active reader knows which saved task/chat pairs it actually
+	// requested. A placeholder alone must never authorize a read on handoff.
+	const _reviewSources=new Map();
+	function _reviewSource(key,id) {
+		const row=_reviewSources.get(key);
+		if(!row || row.id!==id)return '';
+		if(row.source==='queued' && Date.now()-row.at>=_DIALOG_AUTOMATION_REFRESH_MS)return '';
+		return row.source;
+	}
+	function _setReviewSource(scope,taskId,id,at,source) {
+		const key=scope+':'+taskId, prior=_reviewSources.get(key);
+		if(!/^chat[1-9]\d*$/.test(id) || !/^[1-9]\d*$/.test(taskId) ||
+			(prior && (prior.at>at || prior.id===id && prior.source===source && (source==='deferred' || prior.at===at))) ||
 			_reviewDenied.has(key) || _dialogAutomationVerifiedTasks.has(key) || _dialogAutomationDeleted.has(key))return false;
-		const row={taskId,id,at,deferred:true};
-		_reviewDeferred.set(key,row);
+		const row={taskId,id,at,source};
+		_reviewSources.set(key,row);
 		if(_reviewSync?.scope===scope && _reviewSync.own())_reviewSync.publish(row);
+		return true;
+	}
+	const _reviewCatalogWaits=new WeakSet();
+	function _reviewAwaitingCatalog(scope,key,id) {
+		const source=_reviewSource(key,id);
+		if (source==='deferred') return true;
+		if (source==='queued' || _isDialogNativeLazyMode()) return false;
+		// Reuse a catalog request already in flight. If there is none,
+		// a newly added placement still needs its normal bounded ID lookup.
+		const flight=_dialogRecentSyncPromise ||
+			(_dialogTaskCatalogSyncScopeKey.startsWith(scope+':') && _dialogTaskCatalogSyncPromise);
+		if (!flight) return _dialogDeferredTaskHead===scope;
+		if (!_reviewCatalogWaits.has(flight)) {
+			_reviewCatalogWaits.add(flight);
+			const resume=()=>{
+				if (_reviewSync?.scope===scope && _reviewSync.own() && _getDialogTimeIdentityScopeKey()===scope)
+					_scheduleDialogAutomation(0);
+			};
+			flight.then(resume,resume);
+		}
 		return true;
 	}
 	function _reviewTaskDenied(error) {
@@ -13549,7 +13576,7 @@ if (_presetChannel) {
 			at<(_reviewInvalidatedAt.get(key)||0) || at<(_dialogAutomationVerifiedTasks.get(key)?.at||0) ||
 			at<=(_reviewDenied.get(key)?.at||0))return false;
 		const row={taskId,at,denied:true};
-		_reviewDeferred.delete(key);
+		_reviewSources.delete(key);
 		_reviewDenied.set(key,row);
 		_dialogAutomationVerifiedTasks.delete(key);
 		_dialogAutomationRefreshAttempts.set(key,at+60000);
@@ -13584,8 +13611,8 @@ if (_presetChannel) {
 			if(!row || !/^[1-9]\d*$/.test(row.taskId) || !Number.isFinite(row.at) || row.at>now)continue;
 			const key=scope+':'+row.taskId, prior=_dialogAutomationVerifiedTasks.get(key);
 			if(row.at<(prior?.at||0) || row.at<(_reviewInvalidatedAt.get(key)||0) || row.at<(_reviewDenied.get(key)?.at||0))continue;
-			if(row.deferred===true) {
-				if(_deferReviewSource(scope,row.taskId,row.id,row.at))changed=true;
+			if(row.source==='queued' || row.source==='deferred') {
+				if(_setReviewSource(scope,row.taskId,row.id,row.at,row.source))changed=true;
 				continue;
 			}
 			if(row.denied===true) {
@@ -13621,7 +13648,7 @@ if (_presetChannel) {
 			_dialogAutomationExpected.delete(key);
 			_reviewInvalidatedAt.delete(key);
 			_reviewDenied.delete(key);
-			_reviewDeferred.delete(key);
+			_reviewSources.delete(key);
 			_dialogAutomationRefreshAttempts.delete(key);
 			_dialogAutomationAttempts.delete(key);
 			_dialogAutomationRetryDelays.delete(key);
@@ -13653,7 +13680,7 @@ if (_presetChannel) {
 				invalidate:change=>_receiveDialogAutomationTask(change.id,change.fields,{...change,remote:true}),
 				seed:publish=>{
 					for(const [key,row] of _reviewDenied)if(key.startsWith(scope+':'))publish(row);
-					for(const [key,row] of _reviewDeferred)if(key.startsWith(scope+':'))publish(row);
+					for(const [key,row] of _reviewSources)if(key.startsWith(scope+':'))publish(row);
 					for(const [key,proof] of _dialogAutomationVerifiedTasks) {
 						if(!key.startsWith(scope+':'))continue;
 						const row=_reviewProof(scope,key.slice(scope.length+1),proof);
@@ -13679,7 +13706,7 @@ if (_presetChannel) {
 			if(remote && (observed<(_dialogAutomationVerifiedTasks.get(taskKey)?.at||0) || observed<(_reviewDenied.get(taskKey)?.at||0)))return;
 			if(deleted || added) {
 				_reviewDenied.delete(taskKey);
-				_reviewDeferred.delete(taskKey);
+				_reviewSources.delete(taskKey);
 			}
 			_reviewInvalidatedAt.set(taskKey,observed);
 		}
@@ -14557,12 +14584,7 @@ if (_presetChannel) {
 		let outstanding = 0, unavailable = 0, listCount = 0, lastTask = '', verifying = false;
 		// Keep the age of each unresolved dialog across Pull events and retries.
 		// It affects presentation only. Never grant permission on a stale read.
-		const waiting = new Map(), background = new Set(), handoff = new Map();
-		// Only a real replica inherits pending reads. A first window may also
-		// have placeholders for saved chats absent from the current catalog.
-		const replica=following && !document.hidden && navigator.onLine!==false;
-		const inherited=item=>sameRules && last.handoff?.get(item.id)===String(item.taskId) &&
-			_reviewDeferred.get(scope+':'+item.taskId)?.id!==item.id;
+		const waiting = new Map(), background = new Set();
 		// Progress belongs to the rules and account, not to the panel or a
 		// particular array of dialogs. Only a resolved, verified task counts.
 		const pass = sameRules ? last.pass : null;
@@ -14590,7 +14612,6 @@ if (_presetChannel) {
 		const collect = (item, detail = false) => {
 			if (mode !== 'tasks' || !_dialogHasPlacement(item) || visible.has(item.id) || !/^[1-9]\d*$/.test(item.taskId)) return;
 			const key = _dialogAutomationRequestKey(scope,item);
-			if (replica || inherited(item)) handoff.set(item.id,String(item.taskId));
 			const retry = detail ? _dialogAutomationRetryAt(key) : _dialogAutomationRefreshAttempts.get(key);
 			const active = (detail ? _dialogAutomationDetailSteps : _dialogAutomationListSteps).has(key);
 			remainingIds.add(String(item.taskId));
@@ -14640,7 +14661,7 @@ if (_presetChannel) {
 		for (const item of items) {
 			if (_isDialogControlFolder(item)) { delete reviews[item.id]; continue; }
 			const meta = _getDialogRecentMeta(item.id);
-			if(following && _reviewDeferred.get(scope+':'+item.taskId)?.id===item.id)continue;
+			if((following || !meta) && mode==='tasks' && _reviewSource(scope+':'+item.taskId,item.id)==='deferred')continue;
 			if (_dialogAutomationSourceMissing(item,mode,meta,aliases,scope)) {
 				if (mode==='tasks' && _dialogAutomationDeleted.has(scope+':'+item.taskId)) {
 					delete reviews[item.id];
@@ -14653,13 +14674,14 @@ if (_presetChannel) {
 				}
 				// Pull can arrive before the catalog. Require Bitrix to supply the chat ID.
 				if (unresolved && !locked.has(item.id) && !_isDialogControlItemUnavailable(item,meta) &&
+					(meta || !_dialogHasPlacement(item) || !_reviewAwaitingCatalog(scope,scope+':'+item.taskId,item.id)) &&
 					/^[1-9]\d*$/.test(item.taskId) && _dialogAutomationDirtyTasks.has(scope+':'+item.taskId)) {
 					unresolved.push({id:'',taskId:String(item.taskId)});
 				}
 				// A replica initially knows the placement but only has a placeholder
 				// for the source. Count it as pending until the owner's proof arrives.
 				if (!previewRules && mode === 'tasks' && !locked.has(item.id) && _dialogHasPlacement(item) && item.taskId &&
-					(!meta || ((following || inherited(item)) &&
+					(!meta || ((following || _reviewSource(scope+':'+item.taskId,item.id)==='queued') &&
 						_reviewWaitingSource(item,meta,scope+':'+item.taskId)))) {
 					collect(item,_dialogAutomationDirtyTasks.has(scope+':'+item.taskId));
 				} else {
@@ -14667,7 +14689,7 @@ if (_presetChannel) {
 					const key=scope+':'+item.taskId;
 					if (coordinator?.own() && !locked.has(item.id) && _reviewWaitingSource(item,meta,key) &&
 						!_dialogAutomationListSteps.has(key) && !_dialogAutomationDetailSteps.has(key)) {
-						_deferReviewSource(scope,String(item.taskId),item.id,now);
+						_setReviewSource(scope,String(item.taskId),item.id,now,'deferred');
 					}
 				}
 				continue;
@@ -14867,7 +14889,7 @@ if (_presetChannel) {
 					meter={left:batch,total:batch.size+done,done};
 				}
 			}
-			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,pass:progress,meter,collecting,advancedAt,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,handoff,background,confirmedProposals});
+			_dialogAutomationReviewed.set(mode,{key:reviewKey,rulesSig,visible,visibleItems,revision,checking,awaitingRefresh,notices,noticeRaw:notices.size ? after : '',scope,items,pending,pass:progress,meter,collecting,advancedAt,total,unavailable,outstanding,listCount,lastTask,verifying,settled,initial,busySince,waiting,background,confirmedProposals});
 			if(!fields.includes('deadline') && !waiting.size && !changed && !config.baselinePending) {
 				const prefix=_dialogAutomationKey(mode);
 				_dialogAutomationReviewed.get(mode).snapshot={
@@ -15054,9 +15076,12 @@ if (_presetChannel) {
 			if (Number.isFinite(batchLimit) && due > now &&
 				(due > joinUntil || pending?.has(taskId) || (_dialogAutomationRefreshAttempts.get(key)||0) > now)) return;
 			const meta = _getDialogRecentMeta(item.id);
+			// Full catalog clients have an authoritative list of chat sources.
+			// Let it settle before checking saved IDs. A windowed client can
+			// discover an offscreen chat by its exact live task/chat pair.
+			if (!meta && _reviewAwaitingCatalog(scope,key,item.id)) return;
 			const inherited = _isDialogControlItemUnavailable(item,meta);
-			if (inherited && !(review?.scope===scope && ((review.handoff?.get(item.id)===taskId &&
-				_reviewDeferred.get(key)?.id!==item.id) || _reviewDenied.has(key)) &&
+			if (inherited && !(review?.scope===scope && (_reviewSource(key,item.id)==='queued' || _reviewDenied.has(key)) &&
 				_reviewWaitingSource(item,meta,key))) return;
 			if (nextDueOnly) {
 				earliest = Math.min(earliest, due);
@@ -15434,7 +15459,11 @@ if (_presetChannel) {
 			group.every(id=>firstAttempts.has(entries.get(id).key)) ? 6000 : 12000);
 		// Missing/inaccessible rows are not successful reads. Keep their last
 		// facts, and retry later without starving the remaining tasks.
-		for (const {key} of batch) {
+		for (const {key,item} of batch) {
+			if (!delta && !_dialogAutomationVerifiedTasks.has(key) && _dialogHasPlacement(item) &&
+				!_reviewDenied.has(key) && _reviewSync?.scope===scope && _reviewSync.own()) {
+				_reviewSync.publish({taskId:String(item.taskId),id:item.id,at:evidence.readAt,source:'queued'});
+			}
 			_dialogAutomationRefreshAttempts.set(key,Date.now()+60000);
 			_setDialogAutomationStep(_dialogAutomationListSteps,key,1);
 		}
@@ -15503,7 +15532,8 @@ if (_presetChannel) {
 				if (!entry || (_dialogAutomationTaskRevisions.get(entry.key)||0)!==(evidence.revisions.get(entry.key)||0)) continue;
 				if (accepted.has(taskId)) { conflicts.add(taskId); continue; }
 				const aliases = taskAliases.get(taskId);
-				const requirePair = aliases || entry.inherited || _reviewDenied.has(entry.key) || entry.item.importAwaitingSource || delta || _dialogAutomationVerifiedTasks.get(entry.key)?.changedAt;
+				const requirePair = aliases || entry.inherited || !_getDialogRecentMeta(entry.item.id) ||
+					_reviewDenied.has(entry.key) || entry.item.importAwaitingSource || delta || _dialogAutomationVerifiedTasks.get(entry.key)?.changedAt;
 				const chatId = _dialogAutomationTaskChatId(task,taskId,requirePair ? '' : entry.item.id);
 				if (!chatId) continue;
 				if (!(aliases ? aliases.has(chatId) : chatId === entry.item.id) ||

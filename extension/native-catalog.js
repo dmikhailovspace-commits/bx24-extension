@@ -835,7 +835,7 @@
 		const makeId=()=>globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
 		const id=makeId(), ttl=10500;
 		let stopped=false, timer, token='', owner='', reader='', channel, database, privateLease;
-		let storageSignals=false;
+		let storageSignals=false, hasPeers=false;
 		let sequence=0, seen=0, flushQueued=false, started=false, needSnapshot=0, nextHello=0;
 		const rows=new Map(), changes=new Map(), events=new Map(), checks=new Map();
 		const own=()=>!!token && owner===token;
@@ -950,6 +950,9 @@
 		function publish(row) {
 			if(!own() || stopped)return;
 			rows.set(row.taskId,row);
+			// Pending pairs are needed only by another open window. A late join
+			// gets them in the normal snapshot without a second local write.
+			if(row.source==='queued' && !hasPeers)return;
 			changes.set(row.taskId,row);
 			if(!flushQueued) {flushQueued=true;queueMicrotask(flush);}
 		}
@@ -960,7 +963,7 @@
 		}
 		function resetGeneration() {
 			for(const check of checks.values())check.fail();
-			seen=sequence=needSnapshot=nextHello=0;
+			seen=sequence=needSnapshot=nextHello=0;hasPeers=false;
 			changes.clear();rows.clear();events.clear();
 		}
 		function elect() {
@@ -1126,6 +1129,7 @@
 			if(message.type==='change' && taskId(message.change?.id)) {
 				if(update(message.change,true))hooks.invalidate(message.change);
 			} else if(message.type==='hello' && message.owner===token && valid(token)) {
+				hasPeers=true;
 				send({type:'rows',owner:token,to:message.sender,full:true,seq:sequence,rows:[...rows.values()]});
 			} else if(message.type==='rows' && (!reader || message.sender===reader) && (!message.to || message.to===id))accept(message);
 			else if(['verify','cancel','progress','verified'].includes(message.type))verificationMessage(message);

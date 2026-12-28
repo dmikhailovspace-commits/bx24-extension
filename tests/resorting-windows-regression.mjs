@@ -57,7 +57,7 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
     waiting = null;
     queued.forEach(deliver);
   };
-  const calls = [], catalogStarts = [], original = BX.rest.callMethod.bind(BX.rest), batch = BX24.callBatch.bind(BX24);
+  const calls = [], catalogStarts = [], catalogIds = [], original = BX.rest.callMethod.bind(BX.rest), batch = BX24.callBatch.bind(BX24);
   const query = (method, params) => {
     if (method === 'tasks.task.get') {
       const id = String(params.taskId ?? params.id);
@@ -86,8 +86,21 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
     const copy = structuredClone(payload);
     return {error: () => null, data: () => copy, answer: {}};
   };
+  const captureCatalog = (params, response) => {
+    if (params?.order?.ACTIVITY_DATE && !response?.error?.()) {
+      for (const task of response?.data?.()?.tasks || []) {
+        const id = String(task.ID);
+        if (byId.has(id) && String(task.CHAT_ID) === id && task.STATUS === byId.get(id).STATUS) catalogIds.push(id);
+      }
+    }
+    return response;
+  };
   BX.rest.callMethod = (method, params, callback, ...args) => {
     const payload = query(method, params);
+    if (method === 'tasks.task.list' && params?.order?.ACTIVITY_DATE) {
+      const receive = callback;
+      callback = value => receive(captureCatalog(params, value));
+    }
     if (!payload && waiting && method === 'tasks.task.list') {
       return deliver(() => original(method, params, callback, ...args));
     }
@@ -97,7 +110,10 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
   };
   BX24.callBatch = (jobs, callback, ...args) => {
     const records = Object.entries(jobs).map(([k, job]) => [k, query(job.method, job.params)]);
-    if (records.some(([,value]) => !value)) return batch(jobs, callback, ...args);
+    if (records.some(([,value]) => !value)) return batch(jobs, result => {
+      for (const [key, job] of Object.entries(jobs)) captureCatalog(job.params, result?.[key]);
+      callback(result);
+    }, ...args);
     const pages = Object.fromEntries(records.map(([k, value]) => [k, answer(value)]));
     // Only the initial reader's responses are held. A successor can request
     // missing tasks normally, even before the old page has finished closing.
@@ -119,7 +135,7 @@ function portal({ seed, userId, count, changed, work, done, hold, packets, missi
       if (prior.get(id) && prior.get(id) !== folderId) moves.push([id, prior.get(id), folderId]);
     }
   });
-  window.testPortal = { rows, calls, batches, catalogStarts, moves, failures, releaseResponses,
+  window.testPortal = { rows, calls, batches, catalogStarts, catalogIds, moves, failures, releaseResponses,
     async restore(id) {
       const chat = absent.get(id);
       recentEntries.unshift(chat);
@@ -194,7 +210,7 @@ async function watch(bx, primary = false) {
     testPortal.finish = () => {
       observer.disconnect();
       record(true);
-      return {trace, calls: testPortal.calls, catalogStarts: testPortal.catalogStarts};
+      return {trace, calls: testPortal.calls, catalogStarts: testPortal.catalogStarts, catalogIds: testPortal.catalogIds};
     };
     return testPortal.rows;
   });
@@ -324,7 +340,14 @@ async function checkBothWindows(tabs, initial, scenario) {
     assert.deepEqual(trace[0].missing, []);
     assert.equal(trace[0].text, 'Выбрано: 0 из ' + count);
   }
-  assert.deepEqual(reads(windows[0].calls).sort(), initial.map(row => row.ID).sort(), 'Each task should be read once');
+  // The head may have arrived before the first ID batch. Check the actual
+  // task/chat pairs from both paths and reject repeated ID reads.
+  const ids = reads(windows[0].calls);
+  const covered = new Set([...ids, ...windows[0].catalogIds]);
+  assert.deepEqual([...covered].sort(), initial.map(row => row.ID).sort(), 'Missing portal proof');
+  assert.equal(ids.length, new Set(ids).size, 'Duplicate ID read');
+  assert.equal(windows[0].catalogIds.length, new Set(windows[0].catalogIds).size, 'Duplicate catalog ID');
+  assert.deepEqual(windows[1].catalogIds, []);
   assert.equal(windows[0].calls.filter(c => c.kind === 'detail').length, 0);
   assert.deepEqual(windows[1].calls, [], 'The second window should reuse the existing result');
   const starts = windows[0].catalogStarts;
@@ -335,7 +358,7 @@ async function checkBothWindows(tabs, initial, scenario) {
 async function coldStart(context) {
   const first = await openPortal(context, {seed: true, hold: true});
   const second = await openPortal(context);
-  await first.waitForFunction(() => testPortal.calls.length && testPortal.catalogStarts.length);
+  await first.waitForFunction(() => testPortal.catalogStarts.length);
   const initial = await watch(second);
   await first.evaluate(() => testPortal.releaseResponses());
   await first.bringToFront();
@@ -391,6 +414,20 @@ async function largePackets(context, {size, late = false, handoff = false}) {
   }
   const second = await openPortal(context, {packets: true});
   await observeSelection(second);
+  if (handoff && size === 0) {
+    assert.deepEqual(await readLog(second), []);
+    await first.close();
+    const label = second.locator('.pena-automation-bulk [role=status]');
+    await label.filter({hasText: 'Выбрано: 0 из 650'}).waitFor();
+    const ids = reads(await readLog(second));
+    assert.equal(ids.length, 650);
+    assert.equal(new Set(ids).size, 650);
+    assert.equal(await second.locator('.pena-automation-ticket-heading input:enabled').count(), 650);
+    assert.deepEqual(await second.evaluate(() => testPortal.states.filter(text => text.includes(' из '))), ['Выбрано: 0 из 650']);
+    assert.deepEqual(await second.evaluate(() => [testPortal.moves, testPortal.failures]), [[], []]);
+    console.log('PASS first window closed before any of its 650 answers arrived');
+    return;
+  }
   if (late) {
     const progress = second.locator('.pena-review-toast progress:visible');
     await progress.waitFor({timeout: 4500});
@@ -452,13 +489,15 @@ async function largePackets(context, {size, late = false, handoff = false}) {
 // An ordinary startup can have placeholders for saved chats absent from
 // the current portal. It must not inherit a different window's privileges.
 async function missingChat(context, missing, handoff) {
-  const lead = await openPortal(context, {seed: true, missing});
-  await lead.waitForFunction(() => testPortal.calls.filter(r => r.kind === 'list').length >= 14);
+  const early = handoff === 'immediate';
+  const lead = await openPortal(context, {seed: true, missing, hold: early});
+  if (!early) await lead.waitForFunction(() => testPortal.catalogStarts.length);
   const bx = handoff ? await openPortal(context, {missing}) : lead;
-  if (handoff) await review(lead);
+  if (early) await lead.close();
+  else if (handoff) await review(lead);
   await bx.waitForTimeout(1150);
   const panel = await review(bx);
-  if (handoff) {
+  if (handoff && !early) {
     const status = panel.locator('.pena-automation-bulk [role=status]');
     await status.filter({hasText: 'Выбрано: 0 из 0'}).waitFor({state: 'attached'});
     assert.equal(await panel.locator('.pena-automation-auto-accept input').isEnabled(), true);
@@ -469,6 +508,7 @@ async function missingChat(context, missing, handoff) {
     assert.equal(await status.innerText(), 'Выбрано: 0 из 0');
   }
   const id = await bx.evaluate(() => testPortal.rows.at(-1).ID);
+  assert.ok(!reads(await readLog(bx)).includes(id), 'An absent chat must not be inherited as an unfinished check');
   const moved = () => bx.evaluate(done => JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks'))
     .filter(item => item.folderId === done).map(item => item.taskId), done);
   await bx.evaluate(id => testPortal.change(id, '5', new Date(Date.now() - 300).toISOString(), true), id);
@@ -508,14 +548,16 @@ try {
     mkdirSync(dirname(path), {recursive: true});
     writeFileSync(path, bytes);
   }
-  for (const [missing, handoff] of [['manual', false], ['manual', true], ['auto', true]]) {
+  for (const [missing, handoff] of [
+    ['manual', false], ['manual', true], ['auto', true], ['manual', 'immediate'], ['auto', 'immediate']
+  ]) {
     await launchProfile();
     await missingChat(context, missing, handoff);
     await context.close();
   }
   for (const scenario of [
     {size: 350}, {size: 300, late: true},
-    {size: 350, handoff: true}, {size: 300, late: true, handoff: true}
+    {size: 0, handoff: true}, {size: 350, handoff: true}, {size: 300, late: true, handoff: true}
   ]) {
     await launchProfile();
     await largePackets(context, scenario);
