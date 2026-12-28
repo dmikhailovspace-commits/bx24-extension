@@ -11,9 +11,9 @@
 	(function () {
 
 	if (window.__ANITREC_RUNNING__) { return; }
-	window.__ANITREC_RUNNING__ = '10.0.4';
+	window.__ANITREC_RUNNING__ = '10.0.5';
 
-	const VER = '10.0.4';
+	const VER = '10.0.5';
 	// Google Material Icons / Refresh (Apache-2.0).
 	const _PENA_RELOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 	const _PENA_NATIVE_ONLY = true;
@@ -11435,7 +11435,7 @@ let _dialogControlTitleLastSyncAt = 0;
 	const _dialogTimeTaskLogEvidence = new Map();
 	const _dialogTimeTaskChangedAt = new Map();
 	const _dialogTimeChangedTaskTimers = new Map();
-	const _dialogTimeNativeActionNamespaces = new WeakMap();
+	const _dialogEventSources = new WeakMap();
 	const _dialogTimeNativeActionReceipts = new WeakSet();
 	const _dialogTimePendingTaskTitles = new Map();
 	let _dialogTimeTaskTitleTimer = null;
@@ -11497,10 +11497,7 @@ let _dialogControlTitleLastSyncAt = 0;
 	const _dialogTimeTrackerSearch = { scope:'', query:'', selectedTask:null, results:[], loading:false, error:'', activeIndex:-1, token:0, timer:null };
 	let _dialogTimeTrackedExpanded = true;
 	let _dialogTimeVisitTrackingArmed = false;
-	const _dialogTimeSidePanelEventNamespaces = new WeakSet();
 	let _dialogTimeActiveSidePanelTaskId = '';
-	let _dialogTimeSidePanelArmTimer = null;
-	let _dialogTimeGlobalEventsArm = null;
 	let _dialogTimeCoordinatorRuntimeSync = null;
 	let _dialogTimeOutgoingIntentAt = 0;
 	const _dialogTimeOutgoingPullSeen = new Map();
@@ -17537,7 +17534,11 @@ if (_presetChannel) {
 	window.addEventListener('online',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-request',()=>_scheduleDialogAutomation());
 	document.addEventListener('pena-extension-enabled-applied',()=>_scheduleDialogAutomation());
-	document.addEventListener('visibilitychange',()=>{if(!document.hidden)_scheduleDialogAutomation(_dialogAutomationDirtyTasks.size ? 0 : 300);});
+	document.addEventListener('visibilitychange', () => {
+		if (document.hidden) return;
+		if (!_dialogTimeVisitTrackingArmed) _armDialogTimeVisitTracking();
+		_scheduleDialogAutomation(_dialogAutomationDirtyTasks.size ? 0 : 300);
+	});
 
 	function _makeDialogControlFolderId() {
 		return `folder:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
@@ -22036,57 +22037,124 @@ if (_presetChannel) {
 		if (_dialogControlNativeWorkspaceTab === 'time' || known || daily) _scheduleDialogTimeElapsedRefresh();
 	}
 
-	function _armDialogTimeNativeActionEvents(BXNS, fallbackTaskId = '', isCurrent = () => true) {
-		if (!BXNS || typeof BXNS.addCustomEvent !== 'function') return;
-		const existing = _dialogTimeNativeActionNamespaces.get(BXNS);
-		if (existing) {
-			if (existing.fallbackTaskId) { existing.fallbackTaskId = fallbackTaskId; existing.isCurrent = isCurrent; }
-			return;
+	function _dialogEventSource(BXNS) {
+		let add;
+		try { add = BXNS?.addCustomEvent; } catch { return null; }
+		if (typeof add !== 'function') return null;
+		let source = _dialogEventSources.get(BXNS);
+		if (!source) {
+			source = { BXNS, add, handlers:new Map(), complete:false, context:null };
+			_dialogEventSources.set(BXNS, source);
+		} else if (source.add !== add) {
+			source.add = add;
+			source.complete = false;
 		}
-		const context = { fallbackTaskId, isCurrent };
-		try {
-			BXNS.addCustomEvent('onAjaxSuccess', (result, config) => {
-				// Bitrix emits this inside its own request completion. No observer
-				// exception may abort native onsuccess or the following subscribers.
-				try {
-					if (!config || typeof config !== 'object' || _dialogTimeNativeActionReceipts.has(config)) return;
-					const elapsed = _getDialogTimeNativeElapsedMutation(result, config, context.fallbackTaskId);
-					if (elapsed && _isDialogTimeLocalCoordinator() && context.isCurrent()) {
-						_dialogTimeNativeActionReceipts.add(config);
-						if (elapsed.deleted) _receiveDialogAutomationTask(elapsed.taskId,null,{deleted:true});
-						_receiveDialogTimeElapsedMutation(elapsed.taskId, elapsed);
-						return;
-					}
-					const action = _getDialogTimeNativeTaskMutation(result, config, context.fallbackTaskId);
-					if (!action || !_isDialogTimeLocalCoordinator() || !context.isCurrent()) return;
+		return source;
+	}
+
+	function _bindDialogEvent(source, name, handler) {
+		const { BXNS, add, handlers } = source;
+		const previous = handlers.get(name);
+		if (previous?.add === add) return true;
+		// Some portals replace the registration method without replacing BX.
+		// If removal is unavailable, the stale callable must still become inert.
+		const listener = (...args) => {
+			const current = handlers.get(name);
+			if (current?.listener === listener) return current.handler(...args);
+		};
+		try { add.call(BXNS, name, listener); } catch { return false; }
+		handlers.set(name, { add, listener, handler });
+		if (previous) {
+			try { BXNS.removeCustomEvent?.(name, previous.listener); } catch {}
+		}
+		return true;
+	}
+
+	function _armDialogTimeNativeActionEvents(source, fallbackTaskId = '', isCurrent = () => true) {
+		if (!source) return false;
+		if (!source.context) source.context = { fallbackTaskId, isCurrent };
+		else if (source.context.fallbackTaskId) Object.assign(source.context, { fallbackTaskId, isCurrent });
+		const context = source.context;
+		return _bindDialogEvent(source, 'onAjaxSuccess', (result, config) => {
+			// Bitrix emits this inside its own request completion. No observer
+			// exception may abort native onsuccess or the following subscribers.
+			try {
+				if (!config || typeof config !== 'object' || _dialogTimeNativeActionReceipts.has(config)) return;
+				const elapsed = _getDialogTimeNativeElapsedMutation(result, config, context.fallbackTaskId);
+				if (elapsed && _isDialogTimeLocalCoordinator() && context.isCurrent()) {
 					_dialogTimeNativeActionReceipts.add(config);
-					const scope = _getDialogTimeIdentityScopeKey();
-					if (action.title) _queueDialogTimeTaskTitle(action.taskId, action.title);
-					// A successful save can be the only signal. The response is a
-					// freshness fence, never a substitute for the full rule read.
-					if (scope && action.reason==='task-edit' && _readDialogAutomation('tasks').some(rule=>rule.enabled)) {
-						_receiveDialogAutomationTask(action.taskId,action.task,{invalidate:true,transition:action.transition});
-					}
-					setTimeout(() => {
-						try {
-							if (scope !== _getDialogTimeIdentityScopeKey() || !_isDialogTimeLocalCoordinator() || !context.isCurrent()) return;
-							_rememberDialogTimeTaskVisit(action.taskId, action.title, _getDialogTimeTaskChatDialogId(action.taskId), { qualify:true, reason:action.reason });
-						} catch { _reportDialogTimeContactError('NATIVE_ACTION_OBSERVER_FAILED'); }
-					}, 0);
-				} catch { _reportDialogTimeContactError('NATIVE_ACTION_OBSERVER_FAILED'); }
-			});
-			_dialogTimeNativeActionNamespaces.set(BXNS, context);
-		} catch { /* Native namespace can disappear while a slider is closing. */ }
+					if (elapsed.deleted) _receiveDialogAutomationTask(elapsed.taskId,null,{deleted:true});
+					_receiveDialogTimeElapsedMutation(elapsed.taskId, elapsed);
+					return;
+				}
+				const action = _getDialogTimeNativeTaskMutation(result, config, context.fallbackTaskId);
+				if (!action || !_isDialogTimeLocalCoordinator() || !context.isCurrent()) return;
+				_dialogTimeNativeActionReceipts.add(config);
+				const scope = _getDialogTimeIdentityScopeKey();
+				if (action.title) _queueDialogTimeTaskTitle(action.taskId, action.title);
+				// A successful save can be the only signal. The response is a
+				// freshness fence, never a substitute for the full rule read.
+				if (scope && action.reason==='task-edit' && _readDialogAutomation('tasks').some(rule=>rule.enabled)) {
+					_receiveDialogAutomationTask(action.taskId,action.task,{invalidate:true,transition:action.transition});
+				}
+				setTimeout(() => {
+					try {
+						if (scope !== _getDialogTimeIdentityScopeKey() || !_isDialogTimeLocalCoordinator() || !context.isCurrent()) return;
+						_rememberDialogTimeTaskVisit(action.taskId, action.title, _getDialogTimeTaskChatDialogId(action.taskId), { qualify:true, reason:action.reason });
+					} catch { _reportDialogTimeContactError('NATIVE_ACTION_OBSERVER_FAILED'); }
+				}, 0);
+			} catch { _reportDialogTimeContactError('NATIVE_ACTION_OBSERVER_FAILED'); }
+		});
 	}
 
 	function _armDialogTimeVisitTracking() {
-		if (IS_OL_FRAME || !_PENA_TIME_CONTROL || !_isDialogTimeLocalCoordinator()) return;
+		if (IS_OL_FRAME || !_PENA_TIME_CONTROL) return;
 		if (_dialogTimeVisitTrackingArmed) {
 			_dialogTimeCoordinatorRuntimeSync?.();
-			_dialogTimeGlobalEventsArm?.();
 			return;
 		}
+		if (!_isDialogTimeLocalCoordinator()) return;
 		_dialogTimeVisitTrackingArmed = true;
+		let suspended = false;
+		let probe = null, fastProbe = false, retries = 0;
+		const captures = new Map();
+		let attached = new Set();
+		const releaseEvents = (keep = new Set()) => {
+			for (const BXNS of attached) {
+				if (keep.has(BXNS)) continue;
+				const source = _dialogEventSources.get(BXNS);
+				if (!source) continue;
+				_dialogEventSources.delete(BXNS);
+				for (const [name, {listener}] of source.handlers) {
+					source.handlers.delete(name);
+					try { BXNS.removeCustomEvent?.(name, listener); } catch {}
+				}
+			}
+			attached = keep;
+		};
+		const stopProbes = () => {
+			if (_dialogTimeActivityTick) {
+				clearInterval(_dialogTimeActivityTick);
+				_dialogTimeActivityTick = null;
+			}
+			if (probe !== null) clearTimeout(probe);
+			probe = null;
+			retries = 0;
+			for (const timer of captures.values()) clearTimeout(timer);
+			captures.clear();
+		};
+		const scheduleCapture = (delay, sync = false) => {
+			if (captures.has(delay)) {
+				if (sync) return;
+				clearTimeout(captures.get(delay));
+			}
+			captures.set(delay, setTimeout(() => {
+				captures.delete(delay);
+				if (!_isDialogTimeLocalCoordinator()) return;
+				_captureActiveDialogTimeActivity();
+				if (sync) _syncActiveDialogTimeActivity();
+			}, delay));
+		};
 		const markOutgoingIntent = event => {
 			const target = event.target instanceof Element ? event.target : null;
 			if (!target) return;
@@ -22135,9 +22203,9 @@ if (_presetChannel) {
 			_rememberTaskChatDialogVisit(dialogId, title, _dialogTimeTaskIdsByChatDialogId.get(normId(dialogId)) || _getDialogRecentMeta(dialogId)?.taskId || meta?.taskId || '', { takeover: true });
 		}, true);
 		const captureAfterRoute = () => {
-			_dialogTimeCoordinatorRuntimeSync?.();
-			setTimeout(_captureActiveDialogTimeActivity, 120);
-			setTimeout(_captureActiveDialogTimeActivity, 600);
+			if (!_dialogTimeCoordinatorRuntimeSync?.()) return;
+			scheduleCapture(120);
+			scheduleCapture(600);
 		};
 		window.addEventListener('popstate', captureAfterRoute, true);
 		window.addEventListener('hashchange', captureAfterRoute, true);
@@ -22160,11 +22228,18 @@ if (_presetChannel) {
 				_syncDialogTimePortalDay();
 				_reconcileDialogTimeVisible();
 				if (_dialogControlNativeWorkspaceTab === 'time') _refreshDialogTimeTaskCatalog().catch(() => {});
-				_dialogTimeCoordinatorRuntimeSync?.();
 				captureAfterRoute();
 			}
 		}, true);
+		window.addEventListener('pageshow', event => {
+			if (!event.persisted) return;
+			suspended = false;
+			_dialogTimeCoordinatorRuntimeSync?.();
+		}, true);
 		window.addEventListener('pagehide', () => {
+			suspended = true;
+			stopProbes();
+			releaseEvents();
 			if (_isDialogTimeLocalCoordinator()) _finishDialogTimePendingActivity();
 			_journalDialogTimeContactEvents(Infinity);
 			const lease = _readDialogTimeActivityLease();
@@ -22202,20 +22277,22 @@ if (_presetChannel) {
 				_queueDialogTimeUiSync();
 			}
 		}, true);
-		const armSidePanelEvents = () => {
-			_dialogTimeSidePanelArmTimer = null;
-			// content.js runs in every Bitrix frame. Only the realm that currently owns
-			// the visible internal Messenger may subscribe to shared top.BX events.
-			if (!_isDialogTimeFrameActive()) return;
-			let ready = false;
+		const connectEvents = () => {
+			let retry = false;
 			const topWin = _getSafeTopWindow();
+			const current = new Set();
 			new Set([window, topWin].filter(Boolean)).forEach(root => {
-				const BXNS = root.BX;
-				if (typeof BXNS?.addCustomEvent !== 'function') return;
-				ready = true;
-				if (_dialogTimeSidePanelEventNamespaces.has(BXNS)) return;
-				_dialogTimeSidePanelEventNamespaces.add(BXNS);
-				_armDialogTimeNativeActionEvents(BXNS);
+				let BXNS;
+				try { BXNS = root.BX; } catch { retry = true; return; }
+				if (current.has(BXNS)) return;
+				if (BXNS) current.add(BXNS);
+				const source = _dialogEventSource(BXNS);
+				if (!source) { retry = true; return; }
+				if (source.complete) return;
+				let complete = _armDialogTimeNativeActionEvents(source);
+				const subscribe = (name, handler) => {
+					if (!_bindDialogEvent(source, name, handler)) complete = false;
+				};
 				const captureSlider = event => {
 					if (!_isDialogTimeFrameActive()) return;
 					let url = '';
@@ -22224,7 +22301,7 @@ if (_presetChannel) {
 					const dialogId = taskId ? _getDialogTimeTaskChatDialogId(taskId) : '';
 					_dialogTimeActiveSidePanelTaskId = taskId || '';
 					if (taskId) {
-						try { _armDialogTimeNativeActionEvents(event?.getSlider?.()?.getWindow?.()?.BX, taskId, () => _dialogTimeActiveSidePanelTaskId === taskId); } catch {}
+						try { _armDialogTimeNativeActionEvents(_dialogEventSource(event?.getSlider?.()?.getWindow?.()?.BX), taskId, () => _dialogTimeActiveSidePanelTaskId === taskId); } catch {}
 					}
 					if (taskId) _rememberDialogTimeTaskVisit(taskId, '', dialogId, { takeover: true });
 					captureAfterRoute();
@@ -22286,10 +22363,10 @@ if (_presetChannel) {
 						} finally { _dialogTimeChangedTaskTimers.delete(id); }
 					}, 350));
 				};
-				BXNS.addCustomEvent('onPullEvent-tasks', taskChanged);
-				BXNS.addCustomEvent('SidePanel.Slider:onOpenComplete', captureSlider);
-				BXNS.addCustomEvent('SidePanel.Slider:onLoad', captureSlider);
-				BXNS.addCustomEvent('SidePanel.Slider:onCloseComplete', () => {
+				subscribe('onPullEvent-tasks', taskChanged);
+				subscribe('SidePanel.Slider:onOpenComplete', captureSlider);
+				subscribe('SidePanel.Slider:onLoad', captureSlider);
+				subscribe('SidePanel.Slider:onCloseComplete', () => {
 					_finishDialogTimePendingActivity();
 					_dialogTimeActiveSidePanelTaskId = '';
 					if (_isDialogTimeFrameActive()) _closeDialogTimeActivitySession();
@@ -22380,34 +22457,42 @@ if (_presetChannel) {
 						..._getDialogTimeMessageContactIdentity(message, params, dialogId, stableMessageId, pullNow)
 					});
 				};
-				BXNS.addCustomEvent('onPullEvent-im', captureOutgoingTaskMessage);
-				BXNS.addCustomEvent('onPullEvent-im-v2', captureOutgoingTaskMessage);
+				subscribe('onPullEvent-im', captureOutgoingTaskMessage);
+				subscribe('onPullEvent-im-v2', captureOutgoingTaskMessage);
+				source.complete = complete;
+				if (!complete) retry = true;
 			});
-			// Bitrix initializes this namespace lazily and may replace it after sleep.
-			// Keep one deduplicated probe alive; WeakSet prevents duplicate handlers.
-			if (!_dialogTimeSidePanelArmTimer) {
-				_dialogTimeSidePanelArmTimer = setTimeout(armSidePanelEvents, ready ? 5000 : 500);
+			releaseEvents(current);
+			// A route change can request an immediate recheck while a probe is pending.
+			// Keep its deadline unless a partially initialized namespace needs a faster retry.
+			if (!retry) retries = 0;
+			const fast = retry && retries < 10;
+			if (probe !== null) {
+				if (!fast || fastProbe) return;
+				clearTimeout(probe);
 			}
+			fastProbe = fast;
+			if (fast) retries++;
+			probe = setTimeout(function armSidePanelEvents() {
+				probe = null;
+				if (_isDialogTimeLocalCoordinator()) connectEvents();
+			}, fast ? 500 : 5000);
 		};
-		_dialogTimeGlobalEventsArm = armSidePanelEvents;
 		const syncCoordinatorRuntime = () => {
-			if (!_isDialogTimeLocalCoordinator()) {
-				if (_dialogTimeActivityTick) {
-					clearInterval(_dialogTimeActivityTick);
-					_dialogTimeActivityTick = null;
-				}
+			if (suspended || !_isDialogTimeLocalCoordinator()) {
+				stopProbes();
 				const lease = _readDialogTimeActivityLease();
 				if (lease?.frameId === _dialogTimeFrameId) _closeDialogTimeActivitySession({ force: true });
 				return false;
 			}
-			if (_isDialogTimeFrameActive()) armSidePanelEvents();
+			connectEvents();
 			if (!_dialogTimeActivityTick) {
 				_dialogTimeActivityTick = setInterval(() => {
 					if (_isDialogTimeLocalCoordinator()) { _syncActiveDialogTimeActivity(); _reconcileDialogTimeVisible(); }
 					else _dialogTimeCoordinatorRuntimeSync?.();
 				}, 60000);
 			}
-			setTimeout(() => { _captureActiveDialogTimeActivity(); _syncActiveDialogTimeActivity(); }, 500);
+			scheduleCapture(500, true);
 			return true;
 		};
 		_dialogTimeCoordinatorRuntimeSync = syncCoordinatorRuntime;

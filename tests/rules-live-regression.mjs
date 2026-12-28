@@ -75,7 +75,7 @@ async function scenario(name,run){
    liveConfigure();
   });
   await run(page);assert.deepEqual(errors,[]);results.push({name,passed:true});
- }catch(error){results.push({name,passed:false,error:String(error.stack),errors:errors.slice(0,3),state:await page.evaluate(()=>({requests:window.liveRequests,lists:window.liveListRequests?.slice(-2),items:window.liveRules?.items('tasks').filter(x=>/^chat99/.test(x.id)).map(x=>({...x,meta:liveRules.get(x.id)}))})).catch(()=>null)});}finally{await page.close();console.log(JSON.stringify(results.at(-1)));}
+ }catch(error){results.push({name,passed:false,error:String(error.stack),errors:errors.slice(0,3),state:await page.evaluate(()=>({visibility:document.visibilityState,boot:!!window.liveRules,time:!!window.__PENA_TIME_CONTROL__,pull:window.nativeCustomEventHandlers?.get('onPullEvent-tasks')?.length||0,requests:window.liveRequests,lists:window.liveListRequests?.slice(-2),items:window.liveRules?.items('tasks').filter(x=>/^chat99/.test(x.id)).map(x=>({...x,meta:liveRules.get(x.id)}))})).catch(()=>null)});}finally{await page.close();console.log(JSON.stringify(results.at(-1)));}
 }
 const placed=(page,id,folder)=>page.waitForFunction(({id,folder})=>liveRules.items('tasks').find(x=>x.id===id)?.folderId===folder,{id,folder},{timeout:10000});
 try{

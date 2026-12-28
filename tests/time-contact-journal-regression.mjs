@@ -5,6 +5,11 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const model = require('../extension/native-time-control.js');
 const source = fs.readFileSync(process.env.PENA_CONTACT_SOURCE || new URL('../extension/injected.js', import.meta.url), 'utf8');
+function outgoingMessageHandler() {
+ const match=source.match(/^([ \t]*)const captureOutgoingTaskMessage = \(\.\.\.eventArgs\) => \{[\s\S]*?^\1\};/m);
+ assert.ok(match,'Outgoing message observer missing');
+ return match[0];
+}
 function extract(name) {
  const begin = source.indexOf(`\n\tfunction ${name}(`) >= 0 ? source.indexOf(`\n\tfunction ${name}(`) : source.indexOf(`\n\tasync function ${name}(`);
  if (begin < 0) return '';
@@ -65,12 +70,10 @@ await check('pausing a short visit preserves only its pre-panel visible duration
  assert.equal(f.total(),0);return{visibleBeforePanel:20,hiddenInPanel:120,visibleAfterPanel:40,contacts:0};
 });
 await check('structured system notifications from the employee cannot qualify a contact; real time-related text and attachments can',()=>{
- const start=source.indexOf('const captureOutgoingTaskMessage = (...eventArgs) => {');
- const end=source.indexOf("BXNS.addCustomEvent('onPullEvent-im', captureOutgoingTaskMessage);",start);
  const contacts=[];let metaReads=0;
  const ctx=vm.createContext({Date,Map,String,Number,Array,normId:x=>String(x||''),_isDialogTimeFrameActive:()=>true,_currentPanelMode:'tasks',_getCurrentBitrixUserId:()=> '7',_dialogTimeOutgoingIntentAt:Date.now(),_dialogTimeOutgoingPullSeen:new Map(),
   _getDialogRecentMeta:()=>{metaReads++;return{taskId:'101',isTask:true}},_getActiveDialogTimeActivity:()=>({taskId:'101',dialogId:'chat101'}),_dialogTimePendingActivities:new Map(),_dialogTimeTaskIdsByChatDialogId:new Map([['chat101','101']]),_dialogTimeTaskTitles:new Map(),_rememberDialogTimeTaskChat:()=>{},_rememberTaskChatDialogVisit:(dialogId,title,taskId,options)=>contacts.push({taskId,...options})});
- vm.runInContext(extract('_isDialogTimeSystemMessage')+extract('_getDialogTimeMessageContactIdentity')+source.slice(start,end)+'\nglobalThis.capture=captureOutgoingTaskMessage;',ctx);
+ vm.runInContext(extract('_isDialogTimeSystemMessage')+extract('_getDialogTimeMessageContactIdentity')+outgoingMessageHandler()+'\nglobalThis.capture=captureOutgoingTaskMessage;',ctx);
  let id=900;const emit=(extra={},outer={})=>ctx.capture('messageAdd',{...outer,message:{id:String(++id),author_id:'7',dialog_id:'chat101',...extra}});
  for(const system of [{system:true},{SYSTEM:'Y'},{isSystem:1},{is_system:'true'},{params:{SYSTEM:['Y']}},{PARAMS:{CLASS:'bx-messenger-content-item-system'}},{params:{componentId:'SystemMessage'}}])emit(system);
  emit({}, {SYSTEM:'Y'});emit({}, {PARAMS:{IS_SYSTEM:true}});
@@ -81,13 +84,11 @@ await check('structured system notifications from the employee cannot qualify a 
  assert.equal(contacts.length,3);return{systemEventsIgnored:9,realMessages:3,systemMetadataReads:0};
 });
 await check('task messages with a proven mapping qualify while the main list shows Chats; ordinary and incoming messages do not',()=>{
- const start=source.indexOf('const captureOutgoingTaskMessage = (...eventArgs) => {');
- const end=source.indexOf("BXNS.addCustomEvent('onPullEvent-im', captureOutgoingTaskMessage);",start);
  const contacts=[];let coordinator=true;
  const ctx=vm.createContext({Date,Map,String,Number,Array,normId:x=>String(x||''),_isDialogTimeFrameActive:()=>coordinator,_currentPanelMode:'chats',_getCurrentBitrixUserId:()=> '7',_dialogTimeOutgoingIntentAt:Date.now(),_dialogTimeOutgoingPullSeen:new Map(),
   _getDialogRecentMeta:()=>null,_getActiveDialogTimeActivity:()=>null,_dialogTimePendingActivities:new Map(),_dialogTimeTaskIdsByChatDialogId:new Map([['chat101','101']]),_dialogTimeTaskTitles:new Map(),_rememberDialogTimeTaskChat:()=>{},_rememberTaskChatDialogVisit:(dialogId,title,taskId,options)=>contacts.push({taskId,...options}),
   _getDialogControlItemsForMode:()=>[],findChatElementById:()=>null,_extractTaskIdFromTaskUrl:()=>'',_isDialogControlFolder:()=>false});
- vm.runInContext(extract('_isDialogTimeSystemMessage')+extract('_getDialogTimeMessageContactIdentity')+source.slice(start,end)+'\nglobalThis.capture=captureOutgoingTaskMessage;',ctx);
+ vm.runInContext(extract('_isDialogTimeSystemMessage')+extract('_getDialogTimeMessageContactIdentity')+outgoingMessageHandler()+'\nglobalThis.capture=captureOutgoingTaskMessage;',ctx);
  let id=1000;const emit=(extra={})=>ctx.capture('messageAdd',{message:{id:String(++id),author_id:'7',dialog_id:'chat101',...extra}});
  emit();emit({author_id:'8'});emit({dialog_id:'chat909'});emit({system:true});coordinator=false;emit();
  assert.equal(contacts.length,1);assert.equal(contacts[0].taskId,'101');assert.equal(contacts[0].qualify,true);
@@ -148,11 +149,10 @@ await check('unknown portal timezone: pre-midnight qualification survives next-d
 await check('unresolved date failure is one request per bounded flush, never per event',async()=>{const f=frame();f.unknownPortal(-300,true);for(let i=0;i<20;i++)f.stage({taskId:String(400+i)},{qualify:true});await f.flush();assert.equal(f.portalCalls(),1);assert.equal(f.total(),0);assert.equal([...f.storage.keys()].filter(x=>x.startsWith('pena.timeContactOutbox')).length,20);return{events:20,serverTimeCalls:f.portalCalls()};});
 await check('confirmed title for the event task replaces an unrelated side-panel caption before commit',async()=>{const f=frame();f.stage({taskId:'5',dialogId:'chat5',title:'Задача 405'},{qualify:true});f.delay();const pending=f.flush();await Promise.resolve();f.titles.set('405','Задача 405');f.titles.set('5','Задача 5');f.resolve();await pending;const row=JSON.parse(f.storage.get('pena.timeVisitedTasks.v1.7.2026-09-06'))[0];assert.equal(row.taskId,'5');assert.equal(row.title,'Задача 5');return{taskId:row.taskId,title:row.title};});
 await check('foreign side panel cannot suppress native task lookup for an outgoing dialog',()=>{
- const start=source.indexOf('const captureOutgoingTaskMessage = (...eventArgs) => {');const end=source.indexOf("BXNS.addCustomEvent('onPullEvent-im', captureOutgoingTaskMessage);",start);assert.ok(start>=0&&end>start);
  let reads=0,contact=null;const context=vm.createContext({Date,Map,String,Number,normId:x=>String(x||''),_isDialogTimeFrameActive:()=>true,_currentPanelMode:'tasks',_getCurrentBitrixUserId:()=> '7',_dialogTimeOutgoingIntentAt:0,_dialogTimeOutgoingPullSeen:new Map(),_getDialogRecentMeta:()=>null,
   _getActiveDialogTimeActivity:()=>({taskId:'405',dialogId:'chat405',title:'Задача 405'}),_dialogTimePendingActivities:new Map(),_dialogTimeTaskIdsByChatDialogId:new Map(),_dialogTimeTaskTitles:new Map([['5','Задача 5']]),
   _getDialogControlItemsForMode:()=>{reads++;return[{id:'chat5',taskId:'5',title:'Чат 5'}]},_isDialogControlFolder:()=>false,_rememberDialogTimeTaskChat:()=>{},_rememberTaskChatDialogVisit:(dialogId,title,taskId)=>{contact={dialogId,title,taskId}}});
- vm.runInContext(extract('_isDialogTimeSystemMessage')+extract('_getDialogTimeMessageContactIdentity')+source.slice(start,end)+"\ncaptureOutgoingTaskMessage('message',{message:{author_id:'7',dialog_id:'chat5',id:'msg-contact-title'}});",context);
+ vm.runInContext(extract('_isDialogTimeSystemMessage')+extract('_getDialogTimeMessageContactIdentity')+outgoingMessageHandler()+"\ncaptureOutgoingTaskMessage('message',{message:{author_id:'7',dialog_id:'chat5',id:'msg-contact-title'}});",context);
  assert.equal(reads,1);assert.deepEqual(contact,{dialogId:'chat5',taskId:'5',title:'Задача 5'});return{nativeTaskLookups:reads,contact};
 });
 await check('legacy ledger taskId/id aliases persist as one canonical row without losing accounting metadata',async()=>{

@@ -96,6 +96,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/resorting-identity-regression.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/dialog-event-recovery.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/time-feedback-layout-regression.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/portal-data-boundary.mjs
@@ -264,6 +266,7 @@ jobs:
           node tests/resorting-progress-regression.mjs
           node tests/resorting-windows-regression.mjs
           node tests/resorting-identity-regression.mjs
+          node tests/dialog-event-recovery.mjs
           node tests/time-feedback-layout-regression.mjs
           node tests/portal-data-boundary.mjs
 
