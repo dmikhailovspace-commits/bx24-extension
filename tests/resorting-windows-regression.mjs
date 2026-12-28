@@ -16,20 +16,21 @@ const fixture = readFileSync(new URL('native-consistency-harness.html', import.m
 
 // Only the first fixture may seed the profile. Production scripts are loaded
 // by the MV3 worker and never instrumented or rewritten by the harness.
-function portal({ seed, userId, count, changed, work, done, hold, packets }) {
+function portal({ seed, userId, count, changed, work, done, hold, packets, missing }) {
   window.currentBitrixUserId = userId;
   // Keep delayed task pages separate from the general recent-task catalog.
   const rows = packets ? Array.from({length: count}, (_, i) =>
     ({ID: String(940000 + i), CHAT_ID: String(940000 + i), TITLE: 'Задача ' + (i + 1)}))
     : taskCatalogEntries.slice(0, count);
-  const batches = [];
+  const batches = [], absent = new Map();
   const byId = new Map(rows.map(row => [row.ID, row]));
   for (const row of rows) {
-    Object.assign(row, { STATUS: '5', CREATED_BY: '7', RESPONSIBLE_ID: '7', ACCOMPLICES: [], AUDITORS: [],
+    Object.assign(row, { STATUS: missing ? '3' : '5', CREATED_BY: '7', RESPONSIBLE_ID: '7', ACCOMPLICES: [], AUDITORS: [],
       GROUP_ID: '1', PRIORITY: '1', DEADLINE: '', CHANGED_DATE: changed });
     const chat = { dialog_id: 'chat' + row.ID, chat_id: Number(row.ID), type: 'chat', title: row.TITLE,
       entity_type: 'TASKS', entity_id: row.ID, chat: { id: row.ID, entity_type: 'TASKS', entity_id: row.ID },
       counter: 0, message: { id: Number(row.ID) + 40000, text: 'Обновлено', date: changed } };
+    if (missing) { absent.set(row.ID, chat); continue; }
     recentEntries.push(chat);
     apiRecentEntries.push(chat);
   }
@@ -39,7 +40,8 @@ function portal({ seed, userId, count, changed, work, done, hold, packets }) {
     const existing = JSON.parse(localStorage.getItem(storage));
     const rule = (folderId, value) => ({ id: 'status-' + value, enabled: true, folderId, name: 'Статус ' + value,
       match: 'all', conditions: [{field: 'status', op: 'eq', value}] });
-    localStorage.setItem(key, JSON.stringify({ version: 1, rules: [rule(work, '3'), rule(done, '5')], excludedIds: [] }));
+    localStorage.setItem(key, JSON.stringify({ version: 1, rules: [rule(work, '3'), rule(done, '5')], excludedIds: [],
+      ...(missing === 'auto' ? {autoAcceptTransfers: true} : {}) }));
     localStorage.setItem(key + '.locks', JSON.stringify(existing.map(item => item.id)));
     localStorage.setItem(storage, JSON.stringify([...existing,
       { id: work, type: 'folder', title: 'В работе' }, { id: done, type: 'folder', title: 'Завершены' },
@@ -117,22 +119,32 @@ function portal({ seed, userId, count, changed, work, done, hold, packets }) {
       if (prior.get(id) && prior.get(id) !== folderId) moves.push([id, prior.get(id), folderId]);
     }
   });
-  window.testPortal = { rows, calls, batches, catalogStarts, moves, failures, releaseResponses, change(id, status, date, notify) {
-    Object.assign(byId.get(id), { STATUS: status, CHANGED_DATE: date });
-    if (!notify) return;
-    for (const handler of nativeCustomEventHandlers.get('onPullEvent-tasks') || []) {
-      handler('task_update', {TASK_ID: id, FIELDS_AFTER: {ID: id, STATUS: status}});
+  window.testPortal = { rows, calls, batches, catalogStarts, moves, failures, releaseResponses,
+    async restore(id) {
+      const chat = absent.get(id);
+      recentEntries.unshift(chat);
+      apiRecentEntries.unshift(chat);
+      absent.delete(id);
+      await window.__PENA_NATIVE_PREFETCH__.refreshHead();
+    },
+    change(id, status, date, notify) {
+      Object.assign(byId.get(id), { STATUS: status, CHANGED_DATE: date });
+      if (!notify) return;
+      for (const handler of nativeCustomEventHandlers.get('onPullEvent-tasks') || []) {
+        handler('task_update', {TASK_ID: id, FIELDS_AFTER: {ID: id, STATUS: status}});
+      }
     }
-  }};
+  };
 }
 
 const errors = [];
-async function openPortal(context, {seed = false, userId = user, hold = false, packets = false} = {}) {
+async function openPortal(context, {seed = false, userId = user, hold = false, packets = false, missing = false} = {}) {
   const bx = await context.newPage();
   bx.setDefaultTimeout(15_000);
   bx.on('pageerror', e => errors.push(e.message));
   const template = seed ? fixture : fixture.replaceAll('localStorage.setItem(', 'void (').replaceAll('localStorage.removeItem(', 'void (');
-  const args = JSON.stringify({seed, userId, count: packets ? 650 : count, changed, work, done, hold, packets});
+  const size = packets ? 650 : missing ? 850 : count;
+  const args = JSON.stringify({seed, userId, count: size, changed, work, done, hold, packets, missing});
   const html = template.replace('</body>', () => '<script>(' + portal.toString() + ')(' + args + ')</script></body>');
   await bx.route(/^https?:/, route => {
     const url = new URL(route.request().url());
@@ -146,7 +158,7 @@ async function openPortal(context, {seed = false, userId = user, hold = false, p
     errors.push('Unexpected request: ' + url.href);
     return route.abort();
   });
-  const catalog = packets ? 'nativeFirst=1' : 'taskCatalogRows=' + count;
+  const catalog = packets ? 'nativeFirst=1' : 'taskCatalogRows=' + size;
   await bx.goto(origin + '/online/?mode=tasks&nativeCatalog=1&lazyNative=1&passThrough=1&' + catalog);
   await bx.waitForFunction(() => window.__ANITREC_RUNNING__ && window.nativeCustomEventHandlers.get('onPullEvent-tasks')?.length);
   assert.equal(await bx.evaluate(() => window.__ANITREC_RUNNING__), manifest.version);
@@ -437,6 +449,45 @@ async function largePackets(context, {size, late = false, handoff = false}) {
   assert.deepEqual(await second.evaluate(() => [testPortal.moves, testPortal.failures]), [[], []]);
 }
 
+// An ordinary startup can have placeholders for saved chats absent from
+// the current portal. It must not inherit a different window's privileges.
+async function missingChat(context, missing, handoff) {
+  const lead = await openPortal(context, {seed: true, missing});
+  await lead.waitForFunction(() => testPortal.calls.filter(r => r.kind === 'list').length >= 14);
+  const bx = handoff ? await openPortal(context, {missing}) : lead;
+  if (handoff) await review(lead);
+  await bx.waitForTimeout(1150);
+  const panel = await review(bx);
+  if (handoff) {
+    const status = panel.locator('.pena-automation-bulk [role=status]');
+    await status.filter({hasText: 'Выбрано: 0 из 0'}).waitFor({state: 'attached'});
+    assert.equal(await panel.locator('.pena-automation-auto-accept input').isEnabled(), true);
+    assert.deepEqual(await readLog(bx), []);
+    await lead.close();
+    await bx.waitForTimeout(950);
+    assert.deepEqual(await readLog(bx), [], 'Unrequested placeholders turned into a second batch');
+    assert.equal(await status.innerText(), 'Выбрано: 0 из 0');
+  }
+  const id = await bx.evaluate(() => testPortal.rows.at(-1).ID);
+  const moved = () => bx.evaluate(done => JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks'))
+    .filter(item => item.folderId === done).map(item => item.taskId), done);
+  await bx.evaluate(id => testPortal.change(id, '5', new Date(Date.now() - 300).toISOString(), true), id);
+  await bx.waitForTimeout(950);
+  assert.deepEqual(await moved(), []);
+  assert.equal(await panel.locator('.pena-automation-ticket-heading').count(), 0);
+  await bx.evaluate(id => testPortal.restore(id), id);
+  if (missing === 'manual') {
+    await accept(bx, id).waitFor();
+    assert.deepEqual(await moved(), []);
+    await accept(bx, id).click();
+  }
+  await bx.waitForFunction(done => JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks'))
+    .some(item => item.folderId === done), done);
+  assert.deepEqual(await moved(), [id]);
+  assert.deepEqual(errors, []);
+  console.log('PASS missing chat restored once, ' + missing + ', handoff=' + handoff);
+}
+
 async function launchProfile() {
   context = await chromium.launchPersistentContext('', {channel: 'chromium', headless: true,
     args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir]});
@@ -456,6 +507,11 @@ try {
     const path = join(dir, name);
     mkdirSync(dirname(path), {recursive: true});
     writeFileSync(path, bytes);
+  }
+  for (const [missing, handoff] of [['manual', false], ['manual', true], ['auto', true]]) {
+    await launchProfile();
+    await missingChat(context, missing, handoff);
+    await context.close();
   }
   for (const scenario of [
     {size: 350}, {size: 300, late: true},

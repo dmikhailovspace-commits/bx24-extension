@@ -376,6 +376,41 @@ assert.equal(
   'stale confirmed snapshot deleted an ID created after its base snapshot'
 );
 
+// The worker may restart between the close and the next request. The
+// browser's tab/document identity is independent of the renderer token.
+{
+  const scope = {portalHost: 'handoff.example.test', userId: '404'};
+  const a = {tab: {id: 42}, frameId: 0, documentId: 'doc-one', documentLifecycle: 'active'};
+  const b = {tab: {id: 43}, frameId: 0, documentId: 'doc-two', documentLifecycle: 'active'};
+  const claim = (token, sender) => requestV2('sync.acquire', scope, {ownerToken: token, ttlMs: 120000}, sender);
+  const initial = await claim('first', a);
+  assert.equal(initial.acquired, true);
+  assert.equal((await claim('second', b)).acquired, false, 'No tab API is not proof of closure');
+  context.chrome.tabs = {get: async id => ({id, active: false})};
+  assert.equal((await claim('second', b)).acquired, false, 'A hidden tab still owns its lease');
+  for (const message of ['Unexpected error', 'No tab with id: 99.']) {
+    context.chrome.tabs.get = async () => { throw new Error(message); };
+    assert.equal((await claim('second', b)).acquired, false);
+  }
+  context.chrome.tabs.get = () => new Promise(() => {});
+  assert.equal((await claim('second', b)).acquired, false, 'An unresponsive API cannot release another tab');
+  context.chrome.tabs.get = async () => { throw new Error('No tab with id: 42.'); };
+  const next = await claim('second', b);
+  assert.ok(next.acquired && next.fence > initial.fence);
+  assert.equal((await claim('other-frame', {...b, frameId: 1, documentId: 'doc-frame'})).acquired, false);
+  assert.equal((await claim('same-doc', b)).acquired, false);
+  const reloaded = {...b, documentId: 'doc-three'};
+  assert.equal((await claim('pending', {...reloaded, documentLifecycle: 'prerender'})).acquired, false);
+  const active = await claim('active', reloaded);
+  assert.ok(active.acquired && active.fence > next.fence);
+  await assert.rejects(requestV2('catalog.commit', scope, {
+    records: [{id: 'chat1', title: 'Old tab'}], baseRevision: 0, operationId: 'late-packet',
+    leaseFence: next.fence, leaseOwnerToken: 'second'
+  }, b), error => error?.code === 'lease_fenced');
+  delete context.chrome.tabs;
+  console.log('PASS catalog owner survives unrelated failures and transfers on close or reload');
+}
+
 const leaseScope = { portalHost: 'portal-fence.example', userId: '707' };
 const leaseSenderA = { tab: { id: 11 }, frameId: 0 };
 const leaseSenderB = { tab: { id: 11 }, frameId: 1 };

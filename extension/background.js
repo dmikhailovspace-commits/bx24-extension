@@ -745,6 +745,33 @@ async function patchCatalogUnlocked(scope, payload = {}, context = {}) {
   };
 }
 
+// Reclaim a catalog writer only after the browser confirms its tab has
+// closed or replaced this exact frame. Never infer that from a timeout,
+// a hidden tab, another frame, or lack of support in an embedded browser.
+async function previousWriterGone(lease, sender) {
+  const match = /^(\d+):(\d+):/.exec(lease?.owner || '');
+  if (!match || !Number.isInteger(sender?.tab?.id)) return false;
+  const tabId = Number(match[1]);
+  if (tabId === sender.tab.id) {
+    return Number(match[2]) === (sender.frameId ?? 0) && sender.documentLifecycle === 'active' &&
+      !!lease.documentId && !!sender.documentId && lease.documentId !== sender.documentId;
+  }
+  if (typeof chrome.tabs?.get !== 'function') return false;
+  let timer;
+  try {
+    await Promise.race([
+      chrome.tabs.get(tabId),
+      new Promise(resolve => { timer = setTimeout(resolve, 750); })
+    ]);
+    return false;
+  } catch (error) {
+    const closed = /^No tab with id:\s*(\d+)\.?$/i.exec(String(error?.message || ''));
+    return !!closed && Number(closed[1]) === tabId;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function acquireSync(scope, payload, sender) {
   const ownerToken = String(payload?.ownerToken || '').trim();
   if (!ownerToken) throw new Error('sync.acquire requires ownerToken');
@@ -754,7 +781,8 @@ async function acquireSync(scope, payload, sender) {
   const now = Date.now();
   const leaseArea = leaseStorageArea();
   let current = await readLease(scope);
-  const acquired = !current || Number(current.expiresAt) <= now || current.owner === owner;
+  const acquired = !current || Number(current.expiresAt) <= now || current.owner === owner ||
+    await previousWriterGone(current, sender);
   if (acquired) {
     let fence = normalizeRevision(current?.fence);
     if (!current || Number(current.expiresAt) <= now || current.owner !== owner) {
@@ -762,7 +790,7 @@ async function acquireSync(scope, payload, sender) {
       const manifest = compactManifest(manifestValues[manifestKey(scope)]);
       fence = Math.max(fence, normalizeRevision(manifest?.leaseFence)) + 1;
     }
-    current = { owner, ownerToken, fence: Math.max(1, fence), touchedAt: now, expiresAt: now + ttlMs };
+    current = { owner, ownerToken, documentId: sender?.documentId || '', fence: Math.max(1, fence), touchedAt: now, expiresAt: now + ttlMs };
     memoryLeases.set(key, current);
     await storageSet(leaseArea, { [key]: current });
   }
