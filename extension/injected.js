@@ -13709,7 +13709,15 @@ if (_presetChannel) {
 		return {revision:_dialogControlDataRevision,values:keys.map(key=>[key,localStorage.getItem(key)])};
 	}
 	function _sortingTransferStateMatches(state) {
-		return state.revision===_dialogControlDataRevision&&state.values.every(([key,value])=>localStorage.getItem(key)===value);
+		let initialized=false;
+		const same=state.values.every(([key,before])=>{
+			const current=localStorage.getItem(key);
+			if(current===before)return true;
+			if(!_sortingTransferStartupMatch(key,before,current))return false;
+			initialized=true;
+			return true;
+		});
+		return same && (initialized || state.revision===_dialogControlDataRevision);
 	}
 	async function _sortingTransferSnapshotAsync(scope, checkpoint, progress) {
 		const modes={},model=window.__PENA_NATIVE_CATALOG__;
@@ -13806,25 +13814,34 @@ if (_presetChannel) {
 			tx.onabort=()=>{db.close();reject(failure||new Error('Не удалось сохранить резервную копию. Повторите попытку.'));};
 		});
 	}
-	function _sortingTransferEntriesMatch(entries) {return entries.every(([key,value])=>localStorage.getItem(key)===value);}
-	function _sortingTransferRestoreMatches(entries) {
+	function _sortingTransferStartupMatch(key,before,current,undo=false) {
+		if(!before || !current || !['chats','tasks'].some(mode=>key===_dialogControlItemsKey(mode)))return false;
+		try {
+			const rows=JSON.parse(before);
+			if(!Array.isArray(rows))return false;
+			if(undo) {
+				// Undo also tolerates Bitrix refreshing a title or a task link.
+				const strip=items=>{
+					for(const row of items)if(row.type!=='folder' && /^(chat|user)[1-9]\d*$/.test(row.id)){
+						delete row.title;delete row.taskUrl;
+					}
+					return JSON.stringify(items);
+				};
+				current=strip(JSON.parse(current));
+				if(strip(rows)===current)return true;
+			}
+			// A delayed first render fills in missing root columns. Require the
+			// exact result of that migration, including order and folder fields.
+			return _ensureDialogControlColumnAssignments(rows) && JSON.stringify(rows)===current;
+		} catch {return false;}
+	}
+	function _sortingTransferEntriesMatch(entries,undo=false) {
 		return entries.every(([key,before])=>{
 			const current=localStorage.getItem(key);
-			if(current===before)return true;
-			if(!['chats','tasks'].some(mode=>key===_dialogControlItemsKey(mode)))return false;
-			// Bitrix refreshes dialog titles and task links during startup.
-			// Folder titles, IDs, assignments and all other settings must still match.
-			const settings=raw=>{
-				const rows=JSON.parse(raw);
-				if(!Array.isArray(rows))throw new Error();
-				for(const row of rows)if(row.type!=='folder' && /^(chat|user)[1-9]\d*$/.test(row.id)){
-					delete row.title;delete row.taskUrl;
-				}
-				return JSON.stringify(rows);
-			};
-			try{return settings(before)===settings(current);}catch{return false;}
+			return current===before || _sortingTransferStartupMatch(key,before,current,undo);
 		});
 	}
+	function _sortingTransferRestoreMatches(entries) {return _sortingTransferEntriesMatch(entries,true);}
 	function _sortingTransferRecordBackup(record, scope) {
 		if(record?.pending){
 			if(_sortingTransferEntriesMatch(record.pending.after))return record.pending.nextBackup;
@@ -15886,7 +15903,7 @@ if (_presetChannel) {
 		};
 	}
 	function _withDialogReviewLock(scope,entries,prepare,commit) {
-		const name='pena-sorting-transfer:'+scope;
+		const name='pena-sorting-transfer:'+scope, submitted=Date.now();
 		const run=async locked=>{
 			// Releasing a Web Lock can beat storage events in another renderer.
 			// Keep only the last committed ticket timestamps per user and mode.
@@ -15904,11 +15921,14 @@ if (_presetChannel) {
 				let result=0,failure;
 				request.onsuccess=()=>{
 					try {
-						const last=new Map(request.result || []);
-						if(entries.some(({id,ticket})=>last.has(id)&&last.get(id)===ticket.updatedAt))return;
+						const last=request.result;
+						// Only overlapping decisions can be duplicates. A later Undo
+						// or retry is allowed to restore the same ticket timestamps.
+						if(last?.at>=submitted && last.at<=Date.now() &&
+							entries.some(({id,ticket})=>last.tickets.has(id)&&last.tickets.get(id)===ticket.updatedAt))return;
 						if(!write){result=1;return;}
 						result=commit();
-						if(result)store.put(entries.map(({id,ticket})=>[id,ticket.updatedAt]),key);
+						if(result)store.put({at:Date.now(),tickets:new Map(entries.map(({id,ticket})=>[id,ticket.updatedAt]))},key);
 					} catch(error){failure=error;tx.abort();}
 				};
 				tx.oncomplete=()=>resolve(result);
@@ -16618,6 +16638,7 @@ if (_presetChannel) {
 					localStorage.setItem(activeKey,next);if(reviewMode===mode)base=next;
 					_scheduleDialogAutomation();drawTickets();
 					if(!tickets.hidden)tickets.querySelector('.pena-automation-auto-accept input')?.focus({preventScroll:true});
+					return true;
 				}catch{autoAccept.checked=_readDialogAutomationConfig(reviewMode).autoAcceptTransfers===true;autoStatus.textContent='Не удалось сохранить настройку. Повторите попытку.';}
 				};
 				if(!enabled)return commit();
@@ -16637,16 +16658,19 @@ if (_presetChannel) {
 							if (now.length!==choices.length || !now.every(([id,record],i)=>
 								id===choices[i].id && record.ticket.signature===choices[i].ticket.signature))return 0;
 							bulkBusy=false;
-							commit();
-							saved=true;
-							return 1;
+							saved=commit();
+							// Changing the setting does not itself resolve any tickets.
+							return 0;
 						});
+					} catch {
+						autoStatus.textContent='Не удалось изменить настройку. Повторите попытку.';
 					} finally {
 						bulkBusy=false;
 						tickets.removeAttribute('aria-busy');
 						if(!saved && overlay.isConnected) {
+							const message=autoStatus.textContent;
 							drawTickets();
-							autoStatus.textContent='Список изменился или ещё проверяется. Автоматический перенос выключен.';
+							autoStatus.textContent=message || 'Список изменился или ещё проверяется. Автоматический перенос выключен.';
 						}
 					}
 				};

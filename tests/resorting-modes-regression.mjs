@@ -253,6 +253,34 @@ try {
       assert.deepEqual(await state(),{...after,[other]:{...after[other],auto:false}});
     });
 
+    if (mode === 'tasks') await check(mode, 'A rejected automation setting cannot consume the pending tickets', async ({
+      bx,auto,enable,all,bulk,state,before,done,verifyRequests
+    }) => {
+      await bx.evaluate(() => {
+        const save = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key,value) {
+          if (key === modeProbe.config('tasks') && JSON.parse(value).autoAcceptTransfers) {
+            Storage.prototype.setItem = save;
+            throw new DOMException('Fixture quota','QuotaExceededError');
+          }
+          return save.call(this,key,value);
+        };
+      });
+      await auto.click();
+      await enable();
+      await done();
+      await verifyRequests('tasks',['81000','81001']);
+      assert.equal(await auto.isChecked(),false);
+      assert.equal(await auto.isEnabled(),true);
+      await bx.getByText('Не удалось сохранить настройку. Повторите попытку.',{exact:true}).waitFor();
+      assert.deepEqual(await state(),before);
+      await all.check();
+      await bulk.getByRole('button',{name:'Подтвердить всё',exact:true}).click();
+      await done();
+      await verifyRequests('tasks',['81000','81001']);
+      assert.deepEqual(await state(),{...before,tasks:{...before.tasks,folders:transferred}});
+    });
+
     await check(mode, 'Stale automatic confirmation is rejected', async ({
       bx,other,auto,enable,choose,state,before,done
     }) => {

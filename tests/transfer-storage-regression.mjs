@@ -6,14 +6,14 @@ const {chromium}=createRequire(import.meta.url)('playwright');
 const source=readFileSync('extension/injected.js','utf8');
 const helpers=source.slice(source.indexOf('\tfunction _commitSortingTransfer('),source.indexOf('\tfunction _openSortingTransfer()'));
 // Exercise the real scoped key helpers, including the legacy owner's empty suffix.
-const keyHelpers = ['_dialogControlItemsKey','_dialogControlNativeFolderKey','_dialogControlActiveSegmentKey','_dialogControlSegmentOrderKey'].map(name=>{
+const keyHelpers = ['_sortingTransferStateMatches','_ensureDialogControlColumnAssignments','_isDialogControlFolder','_dialogControlItemsKey','_dialogControlNativeFolderKey','_dialogControlActiveSegmentKey','_dialogControlSegmentOrderKey'].map(name=>{
  const start=source.indexOf('\tfunction '+name+'(');
  assert.ok(start>=0);
  return source.slice(start,source.indexOf('\n\t}',start)+3);
 }).join('\n');
 const keyConstants = source.match(/const _LS_DIALOG_CONTROL(?:_NATIVE_FOLDER|_SEGMENTS)? = '[^']+';/g);
 assert.equal(keyConstants.length,3);
-const script=`(()=>{let suffix='';const _dialogControlStorageSuffix=()=>suffix;${keyConstants.join('')};${keyHelpers};let _dialogControlItems,_dialogControlStorageRaw,_dialogControlDataRevision=0,_dialogControlLastSig,_dialogControlNativeViewSig,_dialogControlNativeSwitcherSig;const _clearDialogControlMultiSelection=()=>{},_notifyDialogRecentDataChanged=()=>{},_syncDialogRulesButtons=()=>{};${helpers};window.transferTest={suffix:value=>suffix=value,commit:_commitSortingTransfer,persist:_persistSortingTransfer,read:_readSortingTransferBackup,record:_sortingTransferBackupRecord};})()`;
+const script=`(()=>{let suffix='';const _dialogControlStorageSuffix=()=>suffix;${keyConstants.join('')};${keyHelpers};let _dialogControlItems,_dialogControlStorageRaw,_dialogControlDataRevision=0,_dialogControlLastSig,_dialogControlNativeViewSig,_dialogControlNativeSwitcherSig;const _clearDialogControlMultiSelection=()=>{},_notifyDialogRecentDataChanged=()=>{},_syncDialogRulesButtons=()=>{};${helpers};window.transferTest={matches:_sortingTransferStateMatches,suffix:value=>suffix=value,commit:_commitSortingTransfer,persist:_persistSortingTransfer,read:_readSortingTransferBackup,record:_sortingTransferBackupRecord};})()`;
 const server=await startHarnessServer(),browser=await chromium.launch({headless:true});
 const results=[];
 try{
@@ -91,7 +91,19 @@ try{
   return {restored,blocked};
  });
  assert.deepEqual(navigation,{restored:true,blocked:true});results.push({name:'Ten-key undo restores settings, clears obsolete selection and rejects unrelated keys',passed:true});
- for(const field of ['title','taskUrl','folderId','folder title']){
+ const lateColumns=await page.evaluate(()=>{
+  const key='pena.dialogControl.v1.chats',rows=[{id:'folder:root',type:'folder',title:'Root'},{id:'chat41',title:'First',folderId:'folder:root'},{id:'chat42',title:'Other'}];
+  const state={revision:-1,values:[[key,JSON.stringify(rows)]]};
+  const matches=data=>{localStorage.setItem(key,JSON.stringify(data));return transferTest.matches(state);};
+  const [folder,child,free]=rows;
+  const assigned=[{...folder,column:1},child,{...free,column:2}];
+  return [matches(assigned),matches([assigned[0],child,{...free,column:1}]),
+    matches([assigned[0],{...child,folderId:''},assigned[2]]),matches([assigned[0],child,{...assigned[2],title:'Changed'}]),
+    matches([assigned[0],assigned[2],child])];
+ });
+ assert.deepEqual(lateColumns,[true,false,false,false,false]);
+ results.push({name:'Only initial default columns may change during import preview',passed:true});
+ for(const field of ['title','taskUrl','folderId','folder title','default column','manual column']){
   const outcome=await page.evaluate(async field=>{
    const scope='startup~7',key='pena.dialogControl.v1.tasks',entries=[[key,null]];
    const original=JSON.stringify([{id:'folder:original',type:'folder',title:'Original'}]);
@@ -101,14 +113,14 @@ try{
    let checks=0,blocked=false;
    try{await transferTest.persist(scope,entries,()=>{
     if(++checks!==2)return;
-    if(field==='folder title')rows[0].title='Rename';else rows[1][field]='Changed';
+    if(field==='folder title')rows[0].title='Rename';else if(field.endsWith('column'))rows[0].column=field==='default column'?1:2;else rows[1][field]='Changed';
     localStorage.setItem(key,JSON.stringify(rows));
    },true);}catch{blocked=true;}
    const preserved=localStorage.getItem(key)===JSON.stringify(rows);
    if(blocked)await transferTest.persist(scope,entries,()=>{},true);
    return {blocked,preserved,restored:localStorage.getItem(key)===original};
   },field);
-  const conflict=field==='folderId'||field==='folder title';
+  const conflict=field==='folderId'||field==='folder title'||field==='manual column';
   assert.deepEqual(outcome,{blocked:conflict,preserved:conflict,restored:true});
   results.push({name:'Startup undo with concurrent '+field,passed:true});
  }
