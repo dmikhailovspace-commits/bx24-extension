@@ -31,6 +31,17 @@ function seed(){
   window.currentBitrixUserId=user;
   localStorage.setItem('pena.timeProjects.v1.'+location.host.toLowerCase()+'~'+user,JSON.stringify({version:1,all:true,ids:[],includeUnassigned:true}));
  }
+ // Install malformed inputs inside the new document, after the old
+ // document's deferred save can no longer replace them.
+ const fixtureKey='preview-fixture-next-navigation';
+ const next=JSON.parse(sessionStorage.getItem(fixtureKey)||'null');
+ if(next){
+  sessionStorage.removeItem(fixtureKey);
+  const host=location.host.toLowerCase();
+  localStorage.setItem('pena.timeProjects.v1.'+host+'~7',JSON.stringify(next.projects));
+  localStorage.setItem('pena.timeToday.v1.'+host+'~'+user,JSON.stringify(next.saved));
+  window.previewSeed=next.mismatch;
+ }
  window.timeTaskGroupOverrides={'102':'2'};
  const day=window.timePortalDateKey();
  // The module reports whole minutes per task. Editable entries preserve seconds.
@@ -267,8 +278,8 @@ try{
  service.denied=false;
  for(const mismatch of ['projects','identity','host','journal-v1','non-minute','duplicate','wrong-total','zone','day'])await phase('reject preview with '+mismatch,async()=>{
   await page.evaluate(({saved,mismatch})=>{
-   const host=location.host.toLowerCase(),user=mismatch==='identity'?'8':'7';
-   localStorage.setItem('pena.timeProjects.v1.'+host+'~7',JSON.stringify({version:1,all:mismatch!=='projects',ids:mismatch==='projects'?['2']:[],includeUnassigned:mismatch!=='projects'}));
+   const host=location.host.toLowerCase();
+   const projects={version:1,all:mismatch!=='projects',ids:mismatch==='projects'?['2']:[],includeUnassigned:mismatch!=='projects'};
    if(mismatch==='identity')saved.scope=saved.scope.replace('~7:','~8:');
    if(mismatch==='host')saved.scope=saved.scope.replace(host,'foreign.example.test');
    if(mismatch==='journal-v1')Object.assign(saved,{version:1,items:[{id:'5001',taskId:'101',userId:'7',seconds:3635}]});
@@ -277,9 +288,10 @@ try{
    if(mismatch==='wrong-total')saved.totalSeconds=9000;
    if(mismatch==='zone')saved.zone='UTC';
    if(mismatch==='day')saved.day='2026-09-07';
-   localStorage.setItem('pena.timeToday.v1.'+host+'~'+user,JSON.stringify(saved));
+   sessionStorage.setItem('preview-fixture-next-navigation',JSON.stringify({projects,saved,mismatch}));
   },{saved:initialSaved,mismatch});
   const s=await held(page,()=>page.goto(url(mismatch==='identity'?'&previewUser=8':'')));
+  assert.equal(await page.evaluate(()=>window.previewSeed),mismatch);
   assert.equal(s.restored,false);assert.equal(s.seconds,null);
   assert.equal(service.requests.at(-1)['user_id[]'],mismatch==='identity'?'8':'7');
   service.resume();
