@@ -355,6 +355,47 @@ async function checkBothWindows(tabs, initial, scenario) {
   assert.deepEqual(windows[1].catalogStarts, [], 'A second window must not repeat the shared head scan');
 }
 
+async function restartWithoutPagehide(context) {
+  const id = '50007';
+  const first = await openPortal(context, {seed: true});
+  await watch(first, true);
+  const key = 'pena.sort.v1.' + new URL(origin).host + '~' + user + '.reader';
+  await first.waitForFunction(k => JSON.parse(localStorage.getItem(k))?.guarded === true, key);
+  const lease = await first.evaluate(k => JSON.parse(localStorage.getItem(k)), key);
+  const lock = 'pena-review-reader:' + lease.token;
+  assert.ok(await first.evaluate(async name => (await navigator.locks.query()).held.some(l => l.name === name), lock));
+  await first.close();
+  // Restore the exact record an interrupted process would leave behind.
+  // Its original Web Lock must now be free, even with time on the lease.
+  await context.addInitScript(({key, lease, origin}) => {
+    if (location.origin !== origin || window !== window.top) return;
+    localStorage.setItem(key, JSON.stringify({...lease, until: Date.now() + 10_000}));
+  }, {key, lease, origin});
+  const bx = await openPortal(context);
+  await bx.waitForFunction(({key, old}) => {
+    const next = JSON.parse(localStorage.getItem(key));
+    return next?.guarded && next.token !== old;
+  }, {key, old: lease.token}, {timeout: 4500});
+  await watch(bx, true);
+  await expectCount(bx, id, true);
+  // A silent server edit must be caught by the first click.
+  await serverChange([bx], id, '3', false);
+  const before = (await readLog(bx)).length;
+  await accept(bx, id).click();
+  await expectCount(bx, id, false);
+  assert.deepEqual(reads((await readLog(bx)).slice(before)), [id]);
+  assert.ok(await bx.evaluate(({id, work}) => JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks'))
+    .some(item => item.id === 'chat' + id && item.folderId === work), {id, work}));
+  // A different, still valid decision also needs just one click.
+  await accept(bx, '50008').click();
+  await expectCount(bx, '50008', false, count - 2);
+  assert.deepEqual(reads((await readLog(bx)).slice(before)), [id, '50008']);
+  assert.deepEqual(await bx.evaluate(done => JSON.parse(localStorage.getItem('pena.dialogControl.v1.tasks'))
+    .filter(item => item.folderId === done).map(item => item.taskId), done), ['50008']);
+  assert.deepEqual(errors, []);
+  console.log('PASS restart with interrupted reader, stale and current first clicks');
+}
+
 async function coldStart(context) {
   const first = await openPortal(context, {seed: true, hold: true});
   const second = await openPortal(context);
@@ -563,6 +604,9 @@ try {
     await largePackets(context, scenario);
     await context.close();
   }
+  await launchProfile();
+  await restartWithoutPagehide(context);
+  await context.close();
   await launchProfile();
   await coldStart(context);
   await context.close();

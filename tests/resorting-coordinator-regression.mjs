@@ -236,6 +236,50 @@ for (const fallback of [false, true]) {
   follower.c.close();
 }
 
+// A rapid restart can leave a reader record even though the previous
+// process is gone. Without a browser lock, the lease must expire normally.
+// A fresh verification can resume once, but no partial or stale decision.
+for (const mode of ['unchanged', 'stale', 'partial', 'closed', 'timeout', 'again']) {
+  const {open, advance, bus, messages, timers} = fixture();
+  const lead = open(), next = mode === 'again' ? open() : null, follower = open();
+  await settle();
+  const ids = ['18', '21'];
+  if (mode === 'partial') {
+    lead.hooks.verify = (ids, active, progress) => {
+      assert.ok(active());
+      progress(1, ids.length);
+      return new Promise(() => {});
+    };
+  } else bus.drop = message => message.type === 'verify';
+  let checks = 0;
+  const intent = () => { checks++; return mode !== 'stale'; };
+  const pending = follower.c.verify(ids, () => {}, intent);
+  const result = mode === 'unchanged' ? pending : assert.rejects(pending);
+  ids[0] = '99';
+  await settle();
+  assert.equal(follower.state.reads.length, 0);
+  if (mode === 'closed') follower.c.close();
+  if (mode === 'timeout') {
+    for (let n = 0; n < 6; n++) advance(5500);
+  }
+  lead.c.close();
+  await settle();
+  if (next) {
+    assert.ok(next.c.own());
+    next.c.close();
+    await settle();
+  }
+  const rows = await result;
+  if (mode === 'unchanged') {
+    assert.deepEqual(Array.from(rows, row => row.taskId), ['18', '21']);
+    assert.deepEqual(follower.state.reads, [['18', '21']]);
+  } else assert.deepEqual(follower.state.reads, []);
+  assert.equal(checks, ['unchanged', 'again', 'stale'].includes(mode) ? 1 : 0, mode);
+  assert.equal(messages.filter(m => m.type === 'verify').length, next ? 2 : 1);
+  follower.c.close();
+  assert.equal(timers.size, 0);
+}
+
 for (const reason of ['timeout', 'owner', 'account', 'offline', 'pull', 'closed', 'hidden']) {
   const { open, facts, advance, timers, channels, messages } = fixture();
   const lead = open(), follower = open();

@@ -884,10 +884,12 @@
 			if(reset)store.delete(range());
 			for(const row of batch)store.put({generation,revision,row},[scope,row.taskId]);
 		}
-		function snapshot() {
+		function snapshot(repair=true) {
 			nextHello=Date.now()+3000;
 			send({type:'hello',owner});
-			restore(owner).catch(()=>{});
+			// Wait for the live reader on first contact. Only repair missed
+			// messages from IndexedDB, never trust the last process on startup.
+			if(repair)restore(owner).catch(()=>{});
 		}
 		function accept(message) {
 			const {seq,full}=message;
@@ -961,12 +963,38 @@
 			token=owner=reader='';privateLease=null;
 			resetGeneration();
 		}
-		function resetGeneration() {
-			for(const check of checks.values())check.fail();
+		// A crashed renderer cannot send pagehide. Advertise the generation
+		// only after its browser lock is held. A follower gets that same lock
+		// when the reader exits, without polling or guessing from slow replies.
+		let readerGuard, firstDeadline=0;
+		function watchReader(lease) {
+			if(readerGuard || privateLease || !owner || (!own() && !lease.guarded))return;
+			try {
+				if(typeof navigator.locks?.request!=='function' || typeof AbortController!=='function')return;
+				const generation=owner, leader=own();
+				readerGuard=new AbortController();
+				const {signal}=readerGuard;
+				navigator.locks.request('pena-review-reader:'+generation,{signal},lock=>{
+					if(!lock || signal.aborted || !current(generation))return;
+					const latest=read();
+					if(latest?.token!==generation)return;
+					if(!leader) {
+						if(latest.guarded===true)elect(generation);
+						return;
+					}
+					localStorage.setItem(leaseKey,JSON.stringify({...latest,guarded:true}));
+					return new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+				}).catch(()=>{});
+			} catch { /* The time-limited lease still works without Web Locks. */ }
+		}
+		function resetGeneration(handover=false) {
+			readerGuard?.abort();
+			readerGuard=null;
+			for(const check of checks.values())check.fail(handover);
 			seen=sequence=needSnapshot=nextHello=0;hasPeers=false;
 			changes.clear();rows.clear();events.clear();
 		}
-		function elect() {
+		function elect(released='') {
 			if(stopped)return '';
 			if(!eligible()) {
 				if(owner)release();
@@ -978,12 +1006,15 @@
 			// A real reader always takes precedence over an in-memory lease.
 			if(live(lease))privateLease=null;
 			else if(live(privateLease))lease=privateLease;
-			if(!live(lease) || (lease.token===token && lease.until-Date.now()<ttl*0.7)) {
+			const gone=!!released && lease?.token===released && lease.guarded===true && released!==token;
+			if(gone || !live(lease) || (lease.token===token && lease.until-Date.now()<ttl*0.7)) {
 				const renewed=live(lease) && lease.token===token;
+				const guarded=renewed && lease.guarded===true;
 				const candidate=renewed ? token : makeId();
 				// If the last delta is lost there may be no later message to
 				// expose a gap. Reuse the normal heartbeat to advertise it.
 				lease={token:candidate,reader:id,until:Date.now()+ttl,seq:renewed ? sequence : 0};
+				if(guarded)lease.guarded=true;
 				if(!channel || storageSignals)lease.storage=true;
 				try {
 					localStorage.setItem(leaseKey,JSON.stringify(lease));
@@ -999,14 +1030,15 @@
 			reader=lease?.reader || '';
 			if(lease?.storage===true)storageSignals=true;
 			if(before!==owner) {
-				resetGeneration();
+				resetGeneration(true);
+				firstDeadline=lease?.until || 0;
 				if(own()) {
 					persist([],token,0,true).catch(()=>{});
 					hooks.seed(publish);
 				} else if(owner) {
 					token='';
 					if(Number.isSafeInteger(lease.seq) && lease.seq>0)needSnapshot=lease.seq;
-					snapshot();
+					snapshot(false);
 				}
 				if(started || hooks.ready?.())queueMicrotask(()=>{if(!stopped)hooks.changed();});
 				started=true;
@@ -1014,8 +1046,9 @@
 				if(Number.isSafeInteger(lease.seq) && lease.seq>Math.max(seen,needSnapshot)) {
 					needSnapshot=lease.seq;
 					snapshot();
-				} else if(nextHello && Date.now()>=nextHello)snapshot();
+				} else if(nextHello && Date.now()>=nextHello)snapshot(lease.until>firstDeadline);
 			}
+			watchReader(lease);
 			return own() ? token : '';
 		}
 		// Verification is independent of the replica sequence. A response must
@@ -1042,23 +1075,25 @@
 			}
 			return ids.every(key=>byId.has(key)) ? ids.map(key=>byId.get(key)) : null;
 		}
+		const readerChanged=new Error('Reader exited before verification started');
 		function checkRows(ids,generation,progress,request=makeId(),from='') {
 			const local=own(), after=Date.now(), target=reader;
 			return new Promise((resolve,reject)=>{
-				const failed=()=>reject(new Error('Task verification interrupted'));
+				const failed=(reason=new Error('Task verification interrupted'))=>reject(reason);
 				if(!selection(ids) || checks.has(request) || !current(generation))return failed();
 				const selected=ids.slice();
 				let timeout, reported=-1;
 				const active=()=>checks.get(request)===check && current(generation);
-				function finish(result) {
+				function finish(result,reason) {
 					if(checks.get(request)!==check)return;
 					checks.delete(request);
 					clearTimeout(timeout);
-					if(result)resolve(result);else failed();
+					if(result)resolve(result);else failed(reason);
 				}
-				function fail() {
+				function fail(handover) {
 					if(!local && target && checks.get(request)===check) {
 						send({type:'cancel',owner:generation,to:target,request});
+						if(handover===true && reported<0)return finish(null,readerChanged);
 					}
 					finish(null);
 				}
@@ -1088,10 +1123,17 @@
 				} else if(!target || !send({type:'verify',owner:generation,to:target,request,ids:selected}))fail();
 			});
 		}
-		async function verify(ids,progress) {
+		async function verify(ids,progress,stillWanted) {
 			if(!selection(ids))throw new Error('Invalid task selection');
+			const selected=ids.slice();
 			elect();
-			return checkRows(ids,owner,progress);
+			try { return await checkRows(selected,owner,progress); }
+			catch(error) {
+				// Only retry an unanswered read, never the decision or a
+				// partial, rejected or superseded selection.
+				if(error!==readerChanged || !eligible() || !stillWanted?.())throw error;
+				return checkRows(selected,owner,progress);
+			}
 		}
 		function verificationMessage(message) {
 			const {type,request,owner:generation,sender}=message;
@@ -1172,7 +1214,7 @@
 		window.addEventListener('offline',release);
 		document.addEventListener('visibilitychange',visibility);
 		timer=setInterval(elect,3000);
-		return {scope,elect,valid,own,publish,update,verify,close};
+		return {scope,elect:()=>elect(),valid,own,publish,update,verify,close};
 	}
 
 	return Object.freeze({
